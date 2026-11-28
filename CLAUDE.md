@@ -1,4 +1,4 @@
-# CLAUDE.md: Dot Map Maker
+﻿# CLAUDE.md: Dot Map Maker
 
 Procedural generator for top-down oblique pixel-art background maps. Standalone tool; its PNG outputs are copied into games (first user: the Unity tile puzzle "초월" in a separate repo). Talk to the user in Korean.
 
@@ -43,7 +43,7 @@ Procedural generator for top-down oblique pixel-art background maps. Standalone 
 - **Window lights:** window/door pixels are the pack colour `#302E29`.
   - Front lights are cones in the building's facing direction.
   - Side and back lights come from building rectangles (`bRects`).
-- **Layout:** `-RandomLayout` → `GenLayout(Random)` replaces the hand-made lakes, river, paths, bridges and buildings (`genB`) and moves the manor (`manorX/manorY`, core coords); the plaza never moves. `NoiseSalt` (= seed×1013 in random mode) changes every noise field. The default (no switch, seed 7) must keep producing the hand-made map; the README gallery images in `docs/images/` come from seed 7 and random seeds 101/202/303/404.
+- **Layout:** `-RandomLayout` → `GenLayout(Random)` replaces the hand-made lakes, river, paths, bridges and buildings (`genB`) and moves the manor (`manorX/manorY`, core coords). The plaza is optional (`Plaza`, `-NoPlaza`): `PlazaD` returns 99 when off, the manor may take the middle and roads start at the manor gate. `NoiseSalt` (= seed×1013 in random mode) changes every noise field. The default (no switch, seed 7) must keep producing the hand-made map; the README gallery images in `docs/images/` come from seed 7 and random seeds 101/202/303/404.
 - Tunables are public statics: `MaxClump`, `InnerShadeMax`, `LightLen`, `LightSpread`, `ToneStrength`, `ToneChroma`, `TiltBand`, `PaletteRule`, `Focus`, `StaticClouds`.
 
 ## Art rules (read docs/terrain_rules.md before changing visuals)
@@ -62,3 +62,4 @@ Procedural generator for top-down oblique pixel-art background maps. Standalone 
 - Files use CRLF. Multi-line `String.Replace` in PowerShell silently fails on line-ending mismatch, so prefer the Edit tool or single-line replacements, and grep afterwards to confirm.
 - `Save()` writes into the output folder, which `build.ps1` creates. If you call `Build` directly, create the folder first.
 - Commit messages: Korean, short summary line.
+

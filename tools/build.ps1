@@ -11,6 +11,7 @@ param(
   [switch]$Focus,                      # tilt-shift blur (off by default)
   [switch]$StaticClouds,               # paint cloud reflections into the water (off: the game moves them)
   [int]$MaxClump = 10,
+  [switch]$NoPlaza,                   # no stone court for a game board in the middle
   [switch]$RandomLayout                # lakes, river, villages, manor, paths and bridges from the seed (default: the hand-made layout)
 )
 $ErrorActionPreference = 'Stop'
@@ -24,9 +25,11 @@ if ($Tone) { [DotMapMaker]::ToneRef = [IO.Path]::GetFullPath("$PSScriptRoot\..\r
 [DotMapMaker]::StaticClouds = [bool]$StaticClouds
 [DotMapMaker]::MaxClump = $MaxClump
 [DotMapMaker]::RandomLayout = [bool]$RandomLayout
+[DotMapMaker]::Plaza = -not $NoPlaza
 if ($RandomLayout) { [DotMapMaker]::NoiseSalt = $Seed * 1013 }
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $r = [DotMapMaker]::Build($Out, $Seed)
 Copy-Item "$PSScriptRoot\..\preview\preview.html" "$Out\preview.html" -Force
 "$r  ($([int]$sw.Elapsed.TotalSeconds)s) -> $Out"
+
 

@@ -1,4 +1,4 @@
-# Dot Map Maker (도트 맵메이커)
+﻿# Dot Map Maker (도트 맵메이커)
 
 위에서 비스듬히 내려다보는 **픽셀(도트) 배경 맵**을 코드로 만드는 도구예요. 지형, 물, 숲, 마을을 규칙에 따라 그리고, 밤 불빛 레이어와 움직이는 구름용 데이터까지 함께 만들어요.
 
@@ -18,8 +18,15 @@
 | **`-Seed 303`** | **`-Seed 404`** |
 | ![seed 303](docs/images/map_seed303.png) | ![seed 404](docs/images/map_seed404.png) |
 
+가운데 돌 광장(게임 보드 자리)은 선택이에요. `-NoPlaza`를 주면 광장 없이 성채가 가운데로 오고, 길은 성채 문에서 마을로 이어져요.
+
+| `-RandomLayout -NoPlaza -Seed 505` | `-RandomLayout -NoPlaza -Seed 606` |
+|---|---|
+| ![seed 505 no plaza](docs/images/map_seed505_noplaza.png) | ![seed 606 no plaza](docs/images/map_seed606_noplaza.png) |
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 -RandomLayout -Seed 202 -Out out\seed202
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 -RandomLayout -NoPlaza -Seed 505 -Out out\seed505
 ```
 
 ## 특징
@@ -53,7 +60,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1
 | `-PaletteRule` | 켬 | 고정 팔레트(지형 14색, 나무 28색, 건물 8색) |
 | `-Focus` | 끔 | 틸트 시프트 흐림 |
 | `-StaticClouds` | 끔 | 물에 구름 반사를 그려 넣어요(끄면 게임에서 움직이는 구름으로 대신) |
-| `-RandomLayout` | 끔 | 씨앗값으로 호수, 강, 마을, 성채, 길, 다리를 새로 배치해요. 끄면 기본 구성을 써요. 가운데 돌 광장은 항상 같은 자리예요 |
+| `-RandomLayout` | 끔 | 씨앗값으로 호수, 강, 마을, 성채, 길, 다리를 새로 배치해요. 끄면 기본 구성을 써요 |
+| `-NoPlaza` | 끔 | 가운데 돌 광장(게임 보드 자리)을 그리지 않아요 |
 
 빌드는 5초 안팎이 걸려요.
 
@@ -100,3 +108,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
 ## 라이선스
 
 코드와 문서는 [MIT](LICENSE)예요. `packs/`와 `reference/`에 넣는 그림은 각자의 라이선스를 따르고, 이 저장소에는 들어 있지 않아요.
+

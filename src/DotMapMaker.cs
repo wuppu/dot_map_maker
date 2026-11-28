@@ -131,7 +131,7 @@ public static class DotMapMaker
         // manor: on one side of the plaza, on land
         for (int tries = 0; tries < 200; tries++)
         {
-            double a = r.NextDouble() < 0.5 ? Math.PI + (r.NextDouble() - 0.5) * 1.2 : (r.NextDouble() - 0.5) * 1.2; double d = 1.55 + r.NextDouble() * 0.3;
+            double a = r.NextDouble() < 0.5 ? Math.PI + (r.NextDouble() - 0.5) * 1.2 : (r.NextDouble() - 0.5) * 1.2; double d = Plaza ? 1.55 + r.NextDouble() * 0.3 : r.NextDouble() * 0.9; // no plaza: the manor can take the middle
             int mx = (int)(320 + Math.Cos(a) * 212 * d), my = (int)(140 + Math.Sin(a) * 100 * d);
             bool ok = true; for (int dy = -24; dy <= 24 && ok; dy += 8) for (int dx = -34; dx <= 34; dx += 8) if (WaterAt0(mx + dx, my + dy) || PlazaD(mx + dx, my + dy) < 1.05) { ok = false; break; }
             if (ok) { manorX = mx; manorY = my; break; }
@@ -163,11 +163,12 @@ public static class DotMapMaker
             }
         }
         // paths: plaza edge -> manor and each village, one bend; bridges where a path crosses a narrow water run
-        var targets = new List<int[]> { new[]{ manorX, manorY + 26 } }; targets.AddRange(vc);
+        var targets = new List<int[]>(); if (Plaza) targets.Add(new[]{ manorX, manorY + 26 }); targets.AddRange(vc);
         foreach (var t in targets)
         {
             double ang = Math.Atan2((t[1] - 140) / 100.0, (t[0] - 320) / 212.0);
             double sx = 320 + Math.Cos(ang) * 212 * 0.92, sy = 140 + Math.Sin(ang) * 100 * 0.92;
+            if (!Plaza) { sx = manorX; sy = manorY + 26; } // no plaza: roads start at the manor gate
             double mx = (sx + t[0]) / 2 + (r.NextDouble() - 0.5) * 50, my = (sy + t[1]) / 2 + (r.NextDouble() - 0.5) * 40;
             double[][] seg = { new[]{ sx, sy, mx, my }, new[]{ mx, my, t[0], t[1] } };
             foreach (var g in seg)
@@ -195,7 +196,8 @@ public static class DotMapMaker
 
     // plaza: top-down stone court where the board sits (matches the game board area, map px)
     const double PX = 320, PY = 140, PRX = 212, PRY = 100; // fits the largest board (8x8, step 23x9, centre 320,140) with a margin
-    static double PlazaD(int x, int y) { double dx = (x - PX) / PRX, dy = (y - PY) / PRY; return Math.Sqrt(dx * dx + dy * dy); }
+    public static bool Plaza = true; // the stone court for a game board is optional
+    static double PlazaD(int x, int y) { if (!Plaza) return 99; double dx = (x - PX) / PRX, dy = (y - PY) / PRY; return Math.Sqrt(dx * dx + dy * dy); }
 
     public static string Build(string outDir, int seed)
     {
@@ -413,7 +415,7 @@ public static class DotMapMaker
             if (wdist[yi * W + xi] < 2.5) continue;
             double pd = PlazaD((int)x, (int)y);
             double dens = Fbm(x * 0.018, y * 0.018, 21, 3);
-            double want = 0.05 + (dens - 0.42) * 2.6 + Math.Min(0.55, (pd - 1.15) * 0.7);
+            double want = 0.05 + (dens - 0.42) * 2.6 + (Plaza ? Math.Min(0.55, (pd - 1.15) * 0.7) : 0.3);
             if (Fbm(x * 0.04, y * 0.04, 23, 2) < 0.36) want -= 0.7;
             if (k == 4) want -= 0.6;
             if (nearHouse(x, y) || InField((int)x, (int)y) || nearPath(x, y) || focalClear(x, y)) continue;
@@ -1175,6 +1177,8 @@ public static class DotMapMaker
         }
     }
 }
+
+
 
 
 
