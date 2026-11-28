@@ -12,7 +12,10 @@ param(
   [switch]$StaticClouds,               # paint cloud reflections into the water (off: the game moves them)
   [int]$MaxClump = 10,
   [switch]$NoPlaza,                   # no stone court for a game board in the middle
-  [switch]$RandomLayout                # lakes, river, villages, manor, paths and bridges from the seed (default: the hand-made layout)
+  [switch]$RandomLayout,               # lakes, river, villages, manor, paths and bridges from the seed (default: the hand-made layout)
+  # size of each village (building clump) in -RandomLayout: one value for all (small/medium/large/xlarge/xxlarge),
+  # mixed (random small..xlarge per village), or a list naming each village in turn, e.g. xxlarge,small,small
+  [ValidatePattern('^(small|medium|large|xlarge|xxlarge|mixed)(,(small|medium|large|xlarge|xxlarge|mixed))*$')][string[]]$VillageSize = 'medium'
 )
 $ErrorActionPreference = 'Stop'
 $Out = [IO.Path]::GetFullPath($Out)
@@ -26,6 +29,7 @@ if ($Tone) { [DotMapMaker]::ToneRef = [IO.Path]::GetFullPath("$PSScriptRoot\..\r
 [DotMapMaker]::MaxClump = $MaxClump
 [DotMapMaker]::RandomLayout = [bool]$RandomLayout
 [DotMapMaker]::Plaza = -not $NoPlaza
+[DotMapMaker]::VillageSize = ($VillageSize -join ',').ToLower()
 if ($RandomLayout) { [DotMapMaker]::NoiseSalt = $Seed * 1013 }
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $r = [DotMapMaker]::Build($Out, $Seed)

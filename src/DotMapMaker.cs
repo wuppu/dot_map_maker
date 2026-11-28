@@ -94,6 +94,7 @@ public static class DotMapMaker
 
     // ---------- random layout (per seed): lakes, a river, villages, a manor, paths and bridges ----------
     public static bool RandomLayout = false;
+    public static string VillageSize = "medium"; // per village: small / medium / large / mixed, or a list "large,small,small" (random layout only)
     static List<object[]> genB = new List<object[]>(); // name, angle, x, y (core coords)
     static int manorX = 85, manorY = 84;               // manor court centre (core coords)
     static bool WaterAt0(double x, double y) { return IsWaterShape((int)x, (int)y); }
@@ -137,24 +138,39 @@ public static class DotMapMaker
             if (ok) { manorX = mx; manorY = my; break; }
         }
         // villages: near water, away from the plaza, the manor and each other
+        // each village (building clump) has its own size: 0 small, 1 medium, 2 large, 3 xlarge, 4 xxlarge. Per size: houses, spread,
+        // tries, and a half-gap; two villages keep apart by the sum of their half-gaps (medium+medium = the original 150x110).
+        int[] hMin = { 3, 6, 12, 20, 30 }, hRange = { 3, 6, 8, 10, 15 }, hTries = { 120, 120, 400, 700, 1200 }, halfGX = { 60, 75, 105, 140, 175 }, halfGY = { 45, 55, 75, 95, 120 };
+        double[] spX = { 60, 90, 140, 200, 260 }, spY = { 40, 60, 90, 120, 160 };
+        string[] sizeNames = { "small", "medium", "large", "xlarge", "xxlarge" };
+        string[] vsl = VillageSize.ToLower().Split(','); for (int k = 0; k < vsl.Length; k++) vsl[k] = vsl[k].Trim();
         var vc = new List<int[]>(); int nv = 3 + r.Next(2);
+        if (vsl.Length > 1) nv = vsl.Length;   // a list names every village in turn
+        var vsz = new int[nv];
+        for (int k = 0; k < nv; k++)
+        {
+            string s = vsl.Length > 1 ? vsl[k] : vsl[0];
+            int si = Array.IndexOf(sizeNames, s);
+            vsz[k] = si >= 0 ? si : s == "mixed" ? r.Next(4) : 1;   // mixed: small..xlarge. "medium" draws nothing (keeps old seeds)
+        }
         for (int tries = 0; tries < 800 && vc.Count < nv; tries++)
         {
             int x = -100 + r.Next(840), y = -250 + r.Next(860);
             if (WaterAt0(x, y) || PlazaD(x, y) < 1.7) continue;
             bool nearW = false; for (int k = 0; k < 12 && !nearW; k++) { double a = k * Math.PI / 6; if (WaterAt0(x + Math.Cos(a) * 45, y + Math.Sin(a) * 30)) nearW = true; }
             if (!nearW) continue;
-            bool far = Math.Abs(x - manorX) > 120 || Math.Abs(y - manorY) > 90; foreach (var v in vc) if (Math.Abs(v[0] - x) < 150 && Math.Abs(v[1] - y) < 110) far = false;
+            int sz = vsz[vc.Count];
+            bool far = Math.Abs(x - manorX) > 120 || Math.Abs(y - manorY) > 90; foreach (var v in vc) if (Math.Abs(v[0] - x) < halfGX[sz] + halfGX[v[2]] && Math.Abs(v[1] - y) < halfGY[sz] + halfGY[v[2]]) far = false;
             if (!far) continue;
-            vc.Add(new[]{ x, y });
+            vc.Add(new[]{ x, y, sz });
         }
         string[] names = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/sawmill_repaired", "buildings/coastal_outbuilding" };
         foreach (var v in vc)
         {
-            int n = 6 + r.Next(6), placed = 0;
-            for (int tries = 0; tries < 120 && placed < n; tries++)
+            int sz = v[2], n = hMin[sz] + r.Next(hRange[sz]), placed = 0;
+            for (int tries = 0; tries < hTries[sz] && placed < n; tries++)
             {
-                int x = v[0] + (int)((r.NextDouble() - 0.5) * 90), y = v[1] + (int)((r.NextDouble() - 0.5) * 60);
+                int x = v[0] + (int)((r.NextDouble() - 0.5) * spX[sz]), y = v[1] + (int)((r.NextDouble() - 0.5) * spY[sz]);
                 if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
                 bool clash = false; foreach (var b in genB) if (Math.Abs((int)b[2] - x) < 17 && Math.Abs((int)b[3] - y) < 13) clash = true;
                 if (clash) continue;

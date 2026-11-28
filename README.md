@@ -84,6 +84,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1
 | `-StaticClouds` | 끔 | 물에 구름 반사를 그려 넣어요(끄면 게임에서 움직이는 구름으로 대신) |
 | `-RandomLayout` | 끔 | 씨앗값으로 호수, 강, 마을, 성채, 길, 다리를 새로 배치해요. 끄면 기본 구성을 써요 |
 | `-NoPlaza` | 끔 | 가운데 돌 광장(게임 보드 자리)을 그리지 않아요 |
+| `-VillageSize` | `medium` | `-RandomLayout`에서 건물 뭉치(마을)마다의 규모. `small`은 집 3~5채, `medium`은 6~11채, `large`는 12~19채, `xlarge`는 20~29채, `xxlarge`는 30~44채예요. 값 하나면 모든 마을에, `mixed`면 마을마다 무작위로(small~xlarge), `large,small,small`처럼 목록을 주면 마을 하나씩 차례로 정해요(목록 길이 = 마을 수) |
 
 빌드는 5초 안팎이 걸려요.
 
