@@ -1,6 +1,18 @@
 ﻿# CLAUDE.md: Dot Map Maker
 
-Procedural generator for top-down oblique pixel-art background maps. Standalone tool; its PNG outputs are copied into games (first user: the Unity tile puzzle "초월" in a separate repo). Talk to the user in Korean.
+Procedural generator for top-down oblique pixel-art background maps. One generator file runs in two hosts: the Windows PowerShell build (PNG files) and Unity (as the local package `com.dotmapmaker.core` = the `src/` folder; Editor or a player). First user: the Unity tile puzzle "초월" in a separate repo. Talk to the user in Korean.
+
+## Two hosts, one core
+
+- `src/DotMapMaker.cs` is the whole generator and touches no image library. Pictures go through `DotMapMaker.Images` (`IImages`: `Load` / `Save` ARGB ints, top row first; `Save` creates the folder).
+  - PowerShell: `tools/DotMapImagesDrawing.cs` (System.Drawing). `build.ps1` compiles both files and sets `Images`.
+  - Unity: `src/Unity/DotMapImagesUnity.cs` (Texture2D, main thread) and `src/Unity/DotMapUnity.cs` (`Options`, `Generate(options, outDir or null, keep)`; null `outDir` keeps results in memory). Unity-only files may use modern C#; `DotMapMaker.cs` stays C# 5.
+  - `src/package.json` + `src/DotMapMaker.asmdef` make `src/` a Unity package. Unity writes `.meta` files next to them; keep those in git.
+- **Both hosts must give identical pixels.** Rules that keep it so:
+  - `Build` starts with `ResetState()`: Build may run many times in one process. Every new per-build static field goes into that list (it also restores `Trees` / `Roof`, which `Build` desaturates in place).
+  - Never use `List.Sort` (unstable; .NET Framework and Mono order ties differently). Use `SortNetFx`, a step-by-step copy of the legacy .NET quicksort the PowerShell host runs.
+  - Never let a result depend on `HashSet` / `Dictionary` enumeration order with ties; keep an ordered list (`spriteColOrder`).
+  - After a change, check: PowerShell output unchanged where intended, and the Unity output equals the PowerShell output (`DotMapUnity.Generate` into a folder, then compare PNG pixels).
 
 ## Build and check
 
@@ -14,7 +26,7 @@ Procedural generator for top-down oblique pixel-art background maps. Standalone 
 
 ## Code facts (src/DotMapMaker.cs)
 
-- C# 5 only: compiled by Windows PowerShell 5.1 `Add-Type`. No string interpolation `$""`, no `out var`, no tuples, no expression-bodied members with statements.
+- C# 5 only: compiled by Windows PowerShell 5.1 `Add-Type` (together with `tools/DotMapImagesDrawing.cs`). No string interpolation `$""`, no `out var`, no tuples, no expression-bodied members with statements.
 - **Coordinates:** layout is written in "core" coordinates (the original 640×360 design). The world canvas is 880×900 with core at `OX=120, OY=270`.
   - Terrain loops convert with `X = x - OX`.
   - `Stamp`, `Put` and `WaterAt` add the offset themselves.
@@ -63,7 +75,7 @@ Procedural generator for top-down oblique pixel-art background maps. Standalone 
 ## Editing gotchas
 
 - Files use CRLF. Multi-line `String.Replace` in PowerShell silently fails on line-ending mismatch, so prefer the Edit tool or single-line replacements, and grep afterwards to confirm.
-- `Save()` writes into the output folder, which `build.ps1` creates. If you call `Build` directly, create the folder first.
+- If you call `Build` directly, set `DotMapMaker.Images` and `PackDir` first (see `build.ps1` or `DotMapUnity.Generate`).
 - Commit messages: Korean, short summary line.
 
 

@@ -1,0 +1,7 @@
+{
+  "name": "com.dotmapmaker.core",
+  "version": "0.1.0",
+  "displayName": "Dot Map Maker",
+  "description": "Procedural top-down oblique pixel-art map generator. The same DotMapMaker.cs also runs in the Windows PowerShell build (tools/build.ps1).",
+  "unity": "6000.0"
+}

@@ -1,18 +1,82 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Imaging;
 
 // Dot Map Maker - original top-down oblique pixel background generator: autumn forest, lakes, river, bridge, village, manor, central stone plaza.
 // 640x360 native, layout leaves the board plaza (centre-top) clear. Everything is procedural (no external art).
+// The core touches no image library: reading and writing pictures goes through `Images`, so the same file runs in
+// Windows PowerShell (System.Drawing, tools/DotMapImagesDrawing.cs) and in Unity (Texture2D, the Unity package).
 public static class DotMapMaker
 {
+    // ---------- image I/O (set by the host before Build) ----------
+    // Pixels are ARGB ints, row-major, top row first.
+    public interface IImages
+    {
+        int[] Load(string path, out int w, out int h);
+        void Save(string path, int w, int h, int[] argb);   // creates the folder if needed
+    }
+    public static IImages Images;
+    static IImages Img { get { if (Images == null) throw new InvalidOperationException("DotMapMaker.Images is not set (System.Drawing or Unity adapter)"); return Images; } }
+
     static int W = 880, H = 900; // world canvas (2x native). The original 640x360 layout ("core") sits at OX,OY so phones in landscape AND portrait are covered
     public const int OX = 120, OY = 270; // core (0,0) in world px; board centre (320,140) core = (440,410) world
     static int[] px = new int[W * H];
     static byte[] kind = new byte[W * H];          // 0 land, 1 water, 2 plaza, 3 path, 4 clearing
     static float[] wdist = new float[W * H];       // distance to water (land) in px, capped
     static Random rnd;
+
+    // ---------- portable sort ----------
+    // List.Sort is unstable and the order of equal keys differs between hosts: Windows PowerShell 5.1 runs .NET Framework's
+    // legacy depth-limited quicksort, Unity's Mono runs introsort. Objects are drawn in y order with many equal y, so that
+    // order shows in the picture. This is the legacy quicksort (ArraySortHelper.DepthLimitedQuickSort, depth 32) copied
+    // step by step: every host draws exactly the map the PowerShell build always drew.
+    static void SortNetFx<T>(List<T> list, Comparison<T> cmp)
+    {
+        int n = list.Count; if (n < 2) return;
+        var a = list.ToArray();
+        QuickSort(a, 0, n - 1, cmp, 32);
+        for (int i = 0; i < n; i++) list[i] = a[i];
+    }
+    static void QuickSort<T>(T[] k, int left, int right, Comparison<T> cmp, int depth)
+    {
+        do
+        {
+            if (depth == 0) { HeapSort(k, left, right, cmp); return; }
+            int i = left, j = right, mid = i + ((j - i) >> 1);
+            SwapIfGreater(k, cmp, i, mid); SwapIfGreater(k, cmp, i, j); SwapIfGreater(k, cmp, mid, j);
+            T x = k[mid];
+            do
+            {
+                while (cmp(k[i], x) < 0) i++;
+                while (cmp(x, k[j]) < 0) j--;
+                if (i > j) break;
+                if (i < j) { T t = k[i]; k[i] = k[j]; k[j] = t; }
+                i++; j--;
+            } while (i <= j);
+            depth--;
+            if (j - left <= right - i) { if (left < j) QuickSort(k, left, j, cmp, depth); left = i; }
+            else { if (i < right) QuickSort(k, i, right, cmp, depth); right = j; }
+        } while (left < right);
+    }
+    static void SwapIfGreater<T>(T[] k, Comparison<T> cmp, int a, int b) { if (a != b && cmp(k[a], k[b]) > 0) { T t = k[a]; k[a] = k[b]; k[b] = t; } }
+    static void Swap<T>(T[] k, int i, int j) { if (i != j) { T t = k[i]; k[i] = k[j]; k[j] = t; } }
+    static void HeapSort<T>(T[] k, int lo, int hi, Comparison<T> cmp)
+    {
+        int n = hi - lo + 1;
+        for (int i = n >> 1; i >= 1; i--) DownHeap(k, i, n, lo, cmp);
+        for (int i = n; i > 1; i--) { Swap(k, lo, lo + i - 1); DownHeap(k, 1, i - 1, lo, cmp); }
+    }
+    static void DownHeap<T>(T[] k, int i, int n, int lo, Comparison<T> cmp)
+    {
+        T d = k[lo + i - 1];
+        while (i <= n >> 1)
+        {
+            int child = 2 * i;
+            if (child < n && cmp(k[lo + child - 1], k[lo + child]) < 0) child++;
+            if (!(cmp(d, k[lo + child - 1]) < 0)) break;
+            k[lo + i - 1] = k[lo + child - 1]; i = child;
+        }
+        k[lo + i - 1] = d;
+    }
 
     static int C(string hex) { return Convert.ToInt32(hex.TrimStart('#'), 16) | unchecked((int)0xFF000000); }
     static int R(int c) { return (c >> 16) & 255; } static int G(int c) { return (c >> 8) & 255; } static int B(int c) { return c & 255; }
@@ -291,8 +355,31 @@ public static class DotMapMaker
     public static bool Plaza = true; // the stone court for a game board is optional
     static double PlazaD(int x, int y) { if (!Plaza) return 99; double dx = (x - PX) / PRX, dy = (y - PY) / PRY; return Math.Sqrt(dx * dx + dy * dy); }
 
+    // Build can run many times in one process (Unity Editor, a game): every piece of per-build state goes back to its
+    // start value here. The public tunables (RandomLayout, Seed-related salts, PaletteRule, ...) stay as the host set them.
+    // Add any new per-build static field to this list.
+    static readonly int[][] TreesStart = CopyRows(Trees);
+    static readonly int[] RoofStart = (int[])Roof.Clone();
+    static int[][] CopyRows(int[][] a) { var o = new int[a.Length][]; for (int i = 0; i < a.Length; i++) o[i] = (int[])a[i].Clone(); return o; }
+    static string sprCacheDir;
+    static void ResetState()
+    {
+        W = 880; H = 900;
+        px = new int[W * H]; kind = new byte[W * H]; wdist = new float[W * H];
+        stamped = new bool[W * H]; sunShadow = new bool[W * H]; treeMask = new bool[W * H]; owner = new int[W * H];
+        sunless = null; lightI = null; master = null; curOwner = 0; clumpBack = new double[1]; Variant = 0;
+        lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
+        manorX = 85; manorY = 84;
+        packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
+        windows.Clear(); windowAng.Clear();
+        for (int i = 0; i < Trees.Length; i++) Array.Copy(TreesStart[i], Trees[i], Trees[i].Length);
+        Array.Copy(RoofStart, Roof, Roof.Length);
+        if (sprCacheDir != PackDir) { sprCache.Clear(); sprCacheDir = PackDir; }   // sprites only change with the pack
+    }
+
     public static string Build(string outDir, int seed)
     {
+        ResetState();
         rnd = new Random(seed);
         // muted overcast palette (desaturate every palette once, so all pixels stay on one fixed palette)
         Func<int, int> desat = c0 => { int l = (R(c0) * 30 + G(c0) * 59 + B(c0) * 11) / 100; return Mix(c0, unchecked((int)0xFF000000) | (l << 16) | (l << 8) | l, 0.2); };
@@ -520,7 +607,7 @@ public static class DotMapMaker
             int vr = TreeVariant(nm, t[0], t[1]);
             objs.Add(new KeyValuePair<double, Action>(fy, () => { Variant = vr; Stamp(nm, ang, fx, fy, true); Variant = 0; }));
         }
-        objs.Sort((p, q) => p.Key.CompareTo(q.Key));
+        SortNetFx(objs, (p, q) => p.Key.CompareTo(q.Key));   // same tie order in every host (see SortNetFx)
         foreach (var o in objs) o.Value();
         OutlineClusters(110); // trial 4: one outline around each clump of objects, none inside
         
@@ -532,7 +619,7 @@ public static class DotMapMaker
         SaveLights(outDir); SaveCloudData(outDir); SaveConditions(outDir);
         var houses = blds;
 
-        var dir = outDir; System.IO.Directory.CreateDirectory(dir);
+        var dir = outDir;   // the image adapter creates the folder on its first save
         Save(System.IO.Path.Combine(dir, "lake_map_native.png"), 1);
         Save(System.IO.Path.Combine(dir, "lake_map_1x.png"), 2);
         Save(System.IO.Path.Combine(dir, "lake_map_3x.png"), 6);
@@ -548,12 +635,10 @@ public static class DotMapMaker
     {
         string key = name + "/" + angle.ToString("000"); Spr s;
         if (sprCache.TryGetValue(key, out s)) return s;
-        string path = System.IO.Path.Combine(PackDir, name.Replace('/', '\\'), angle.ToString("000") + ".png");
-        using (var b = new Bitmap(path))
-        {
-            s = new Spr { w = b.Width / 2, h = b.Height / 2 }; s.p = new int[s.w * s.h];
-            for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) { var c = b.GetPixel(x * 2, y * 2); s.p[y * s.w + x] = c.A < 128 ? 0 : c.ToArgb() | unchecked((int)0xFF000000); }
-        }
+        string path = System.IO.Path.Combine(PackDir, name.Replace('/', System.IO.Path.DirectorySeparatorChar), angle.ToString("000") + ".png");
+        int bw, bh; var b = Img.Load(path, out bw, out bh);
+        s = new Spr { w = bw / 2, h = bh / 2 }; s.p = new int[s.w * s.h];
+        for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) { int c = b[(y * 2) * bw + x * 2]; s.p[y * s.w + x] = ((c >> 24) & 255) < 128 ? 0 : c | unchecked((int)0xFF000000); }
         sprCache[key] = s; return s;
     }
     static List<int> packColors = new List<int>();
@@ -621,7 +706,7 @@ public static class DotMapMaker
                 else if (down) c = Lift(c, 0.62);
                 else if (down2) c = Lift(c, 0.8);
             }
-            px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; spriteCols.Add(c);
+            px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; AddSpriteCol(c);
             if (name.StartsWith("buildings")) { bldCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == WindowCol) { windows.Add(ty * W + tx); windowAng.Add(angle); } }
             else if (name.StartsWith("vegetation/tree")) treeMask[ty * W + tx] = true;
         }
@@ -640,27 +725,23 @@ public static class DotMapMaker
     // on water (mask) it lightens faintly (reflection). Both use the same texture, so shadow and reflection move together.
     public static void SaveCloudData(string dir)
     {
-        using (var bmp = new Bitmap(W * 2, H * 2, PixelFormat.Format32bppArgb))
-        {
-            for (int y = 0; y < H * 2; y++) for (int x = 0; x < W * 2; x++) { bool w = kind[(y / 2) * W + x / 2] == 1 && !stamped[(y / 2) * W + x / 2]; bmp.SetPixel(x, y, w ? Color.White : Color.Black); }
-            bmp.Save(System.IO.Path.Combine(dir, "lake_map_water_mask_1x.png"), ImageFormat.Png);
-        }
+        var mask = new int[W * 2 * H * 2];
+        for (int y = 0; y < H * 2; y++) for (int x = 0; x < W * 2; x++) { bool w = kind[(y / 2) * W + x / 2] == 1 && !stamped[(y / 2) * W + x / 2]; mask[y * W * 2 + x] = w ? unchecked((int)0xFFFFFFFF) : unchecked((int)0xFF000000); }
+        Img.Save(System.IO.Path.Combine(dir, "lake_map_water_mask_1x.png"), W * 2, H * 2, mask);
         // tileable cloud field at native resolution, stepped into 3 levels (0 clear, 128 thin, 255 thick)
         const int T = 256;
-        using (var bmp = new Bitmap(T * 2, T * 2, PixelFormat.Format32bppArgb))
+        var tile = new int[T * 2 * T * 2];
+        for (int y = 0; y < T; y++) for (int x = 0; x < T; x++)
         {
-            for (int y = 0; y < T; y++) for (int x = 0; x < T; x++)
-            {
-                // tileable fbm: sample a torus by wrapping the lattice
-                double v = 0, amp = 0.5, n = 0; int per = 4;
-                for (int o = 0; o < 4; o++) { v += TileNoise(x * per / (double)T, y * per / (double)T, per, 700 + o) * amp; n += amp; amp *= 0.5; per *= 2; }
-                v /= n;
-                int lvl = v > 0.62 ? 255 : v > 0.54 ? 128 : 0;
-                var c = Color.FromArgb(255, lvl, lvl, lvl);
-                bmp.SetPixel(x * 2, y * 2, c); bmp.SetPixel(x * 2 + 1, y * 2, c); bmp.SetPixel(x * 2, y * 2 + 1, c); bmp.SetPixel(x * 2 + 1, y * 2 + 1, c);
-            }
-            bmp.Save(System.IO.Path.Combine(dir, "cloud_tile_512.png"), ImageFormat.Png);
+            // tileable fbm: sample a torus by wrapping the lattice
+            double v = 0, amp = 0.5, n = 0; int per = 4;
+            for (int o = 0; o < 4; o++) { v += TileNoise(x * per / (double)T, y * per / (double)T, per, 700 + o) * amp; n += amp; amp *= 0.5; per *= 2; }
+            v /= n;
+            int lvl = v > 0.62 ? 255 : v > 0.54 ? 128 : 0;
+            int c = unchecked((int)0xFF000000) | (lvl << 16) | (lvl << 8) | lvl;
+            tile[(y * 2) * T * 2 + x * 2] = c; tile[(y * 2) * T * 2 + x * 2 + 1] = c; tile[(y * 2 + 1) * T * 2 + x * 2] = c; tile[(y * 2 + 1) * T * 2 + x * 2 + 1] = c;
         }
+        Img.Save(System.IO.Path.Combine(dir, "cloud_tile_512.png"), T * 2, T * 2, tile);
     }
     static double TileNoise(double x, double y, int per, int s)
     {
@@ -694,8 +775,12 @@ public static class DotMapMaker
         return o;
     }
     static int[] sunless;
-    static int ShadeOf(int c) { int best = c; double bd = 1e18; double l0 = R(c) * 0.3 + G(c) * 0.59 + B(c) * 0.11; foreach (var m in spriteCols) { double l = R(m) * 0.3 + G(m) * 0.59 + B(m) * 0.11; if (l >= l0 - 6) continue; double d = Dist2(m, Mul(c, 0.78)); if (d < bd) { bd = d; best = m; } } return best == c ? Nearest(Mul(c, 0.75)) : best; }
+    static int ShadeOf(int c) { int best = c; double bd = 1e18; double l0 = R(c) * 0.3 + G(c) * 0.59 + B(c) * 0.11; foreach (var m in spriteColOrder) { double l = R(m) * 0.3 + G(m) * 0.59 + B(m) * 0.11; if (l >= l0 - 6) continue; double d = Dist2(m, Mul(c, 0.78)); if (d < bd) { bd = d; best = m; } } return best == c ? Nearest(Mul(c, 0.75)) : best; }
     static HashSet<int> spriteCols = new HashSet<int>();
+    // the same colours in first-seen order: anything that loops over them must not depend on HashSet order (it differs
+    // between .NET Framework and Unity's Mono, and ties pick the first match)
+    static List<int> spriteColOrder = new List<int>();
+    static void AddSpriteCol(int c) { if (spriteCols.Add(c)) spriteColOrder.Add(c); }
     static int Lift(int c, double k) { int r = Math.Min(255, (int)(R(c) * k)), g = Math.Min(255, (int)(G(c) * k)), b = Math.Min(255, (int)(B(c) * k)); return unchecked((int)0xFF000000) | (r << 16) | (g << 8) | b; }
     static HashSet<int> bldCols = new HashSet<int>(); static bool[] treeMask = new bool[W * H];
     // forest interiors read as shaded: the deeper a tree pixel is inside the canopy mass, the darker it gets
@@ -710,7 +795,7 @@ public static class DotMapMaker
         {
             if (!treeMask[i] || dist[i] <= 2) continue;
             double k = 1 - Math.Min(InnerShadeMax, (dist[i] - 2) * 0.06); // fades in from 3 px inside the edge
-            int c = Lift(px[i], k); px[i] = c; spriteCols.Add(c);
+            int c = Lift(px[i], k); px[i] = c; AddSpriteCol(c);
         }
     }
     static int[] owner = new int[W * H]; static int curOwner = 0; static double[] clumpBack = new double[1];
@@ -811,7 +896,7 @@ public static class DotMapMaker
             if (s == set) cols.Add(k);
         }
         if (cols.Count <= n) return;
-        cols.Sort((a, b) => count[b].CompareTo(count[a]));
+        SortNetFx(cols, (a, b) => count[b].CompareTo(count[a]));
         var cent = new List<int> { cols[0] };
         while (cent.Count < n) // farthest-point init weighted by frequency
         {
@@ -839,7 +924,7 @@ public static class DotMapMaker
     public static double TiltBand = 0.2; public static bool Focus = false; public static double FocusRx = 0.44, FocusRy = 0.42, FocusCx = 0.5, FocusCy = 0.48;
     static void FocusBlur()
     {
-        var pal = new List<int>(new HashSet<int>(px)); var snap = new Dictionary<int, int>();
+        var pal = new List<int>(); { var seen = new HashSet<int>(); foreach (var c0 in px) if (seen.Add(c0)) pal.Add(c0); } var snap = new Dictionary<int, int>();
         Func<int, int> toPal = c => { int q; if (snap.TryGetValue(c, out q)) return q; int best = pal[0]; double bd = 1e18; foreach (var m in pal) { double d = Dist2(c, m); if (d < bd) { bd = d; best = m; } } snap[c] = best; return best; };
         var src = (int[])px.Clone();
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
@@ -893,10 +978,10 @@ public static class DotMapMaker
     {
         if (string.IsNullOrEmpty(ToneRef)) return;
         var st = new double[3, 6]; var cnt = new double[3];
-        using (var bmp = new Bitmap(ToneRef))
-            for (int y = 0; y < bmp.Height; y += 2) for (int x = 0; x < bmp.Width; x += 2)
+        int rw, rh; var refPx = Img.Load(ToneRef, out rw, out rh);
+            for (int y = 0; y < rh; y += 2) for (int x = 0; x < rw; x += 2)
             {
-                int c = bmp.GetPixel(x, y).ToArgb(); int k = RefClass(c); double L, A, Bb; Lab(c, out L, out A, out Bb);
+                int c = refPx[y * rw + x]; int k = RefClass(c); double L, A, Bb; Lab(c, out L, out A, out Bb);
                 st[k, 0] += L; st[k, 1] += A; st[k, 2] += Bb; st[k, 3] += L * L; st[k, 4] += A * A; st[k, 5] += Bb * Bb; cnt[k]++;
             }
         var refM = new double[3, 3]; var refS = new double[3, 3];
@@ -920,7 +1005,7 @@ public static class DotMapMaker
                 L2 = L + (L2 - L) * ToneStrength; A2 = A + (A2 - A) * ToneStrength; B2 = Bb + (B2 - Bb) * ToneStrength;
                 o = FromLab(L2, A2, B2); cache[key] = o;
             }
-            px[i] = o; if (k == 1) spriteCols.Add(o);
+            px[i] = o; if (k == 1) AddSpriteCol(o);
         }
     }
     // ---------- window lights (for night / dark rain): a separate overlay layer the game can fade in ----------
@@ -994,11 +1079,9 @@ public static class DotMapMaker
         lightI = I;
         int warm = C("#ffc070");
         // export: light map for an additive layer in the game (RGB = warm light, A = intensity)
-        using (var bmp = new Bitmap(W * 2, H * 2, PixelFormat.Format32bppArgb))
-        {
-            for (int y = 0; y < H * 2; y++) for (int x = 0; x < W * 2; x++) { double v = I[(y / 2) * W + x / 2]; bmp.SetPixel(x, y, Color.FromArgb((int)(v * 255), R(warm), G(warm), B(warm))); }
-            bmp.Save(System.IO.Path.Combine(dir, "lake_map_lights_1x.png"), ImageFormat.Png);
-        }
+        var lights = new int[W * 2 * H * 2];
+        for (int y = 0; y < H * 2; y++) for (int x = 0; x < W * 2; x++) { double v = I[(y / 2) * W + x / 2]; lights[y * W * 2 + x] = ((int)(v * 255) << 24) | (warm & 0xFFFFFF); }
+        Img.Save(System.IO.Path.Combine(dir, "lake_map_lights_1x.png"), W * 2, H * 2, lights);
         // previews: the map darkened, then lit by the light map (surfaces keep their own texture, tinted warm)
         foreach (var mode in new[] { "rain", "night" })
         {
@@ -1091,12 +1174,7 @@ public static class DotMapMaker
             var keep = px; px = o; Save(System.IO.Path.Combine(dir, "cond_" + times[ti] + "_" + wth + ".png"), 1); px = keep;
             for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) grid[(ti * shotH + y) * (shotW * 4) + wi * shotW + x] = o[y * W + x];
         }
-        using (var bmp = new Bitmap(shotW * 4, shotH * 4, PixelFormat.Format32bppArgb))
-        {
-            var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-            for (int y = 0; y < bmp.Height; y++) System.Runtime.InteropServices.Marshal.Copy(grid, y * bmp.Width, data.Scan0 + y * data.Stride, bmp.Width);
-            bmp.UnlockBits(data); bmp.Save(System.IO.Path.Combine(dir, "cond_grid.png"), ImageFormat.Png);
-        }
+        Img.Save(System.IO.Path.Combine(dir, "cond_grid.png"), shotW * 4, shotH * 4, grid);
     }
     static bool bldPix(int i) { return stamped[i] && !treeMask[i] && bldCols.Contains(px[i]); }
     static double Dist2(int a, int b) { double dr = R(a) - R(b), dg = G(a) - G(b), db = B(a) - B(b); return dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11; }
@@ -1360,17 +1438,9 @@ public static class DotMapMaker
 
     static void Save(string path, int scale)
     {
-        using (var bmp = new Bitmap(W * scale, H * scale, PixelFormat.Format32bppArgb))
-        {
-            var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-            var row = new int[bmp.Width];
-            for (int y = 0; y < bmp.Height; y++)
-            {
-                for (int x = 0; x < bmp.Width; x++) row[x] = px[(y / scale) * W + x / scale];
-                System.Runtime.InteropServices.Marshal.Copy(row, 0, data.Scan0 + y * data.Stride, bmp.Width);
-            }
-            bmp.UnlockBits(data); bmp.Save(path, ImageFormat.Png);
-        }
+        int sw = W * scale, sh = H * scale; var o = new int[sw * sh];
+        for (int y = 0; y < sh; y++) for (int x = 0; x < sw; x++) o[y * sw + x] = px[(y / scale) * W + x / scale];
+        Img.Save(path, sw, sh, o);
     }
 }
 

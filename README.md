@@ -59,6 +59,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 -RandomLayou
 - **오브젝트:** 건물과 나무만 있고, 땅 위에만 놓여요. 길과 길이 아닌 곳은 경계선으로 구분돼요. 무작위 구성에서는 물가 집(30px 이내)은 수면 쪽을, 그 밖의 집은 가장 가까운 길 쪽(길에서 멀면 마을 중심 쪽)을 8방향으로 바라봐요.
 - **밤 불빛:** 창문이 바라보는 방향으로 빛이 부채꼴로 퍼져요. 옆이나 뒤 벽의 창문 불빛도 있고, 밝기는 단계로 나뉘어요. 빛 앞을 나무나 건물이 가리면 빛이 멈추고 그 뒤에 그림자가 생겨요.
 - **가상 구름:** 구름 자체는 그리지 않아요. 땅에는 그림자, 물에는 옅은 비침만 지나가도록 데이터를 따로 내보내요.
+- **두 곳에서 실행:** Windows PowerShell 빌드와 Unity(에디터, 게임 실행 중) 모두에서 같은 코드로 같은 그림을 만들어요.
 - **화면 비율:** 기본 맵 크기 880×900이 폰 가로(16:9, 20:9)와 세로(9:16)를 모두 채워요. 가운데 돌 광장은 8×8 아이소 보드가 들어가는 크기예요.
 
 ## 준비물
@@ -117,11 +118,34 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
 3. **밤이나 어두운 날씨:** 배경을 어둡게 하고 `lake_map_lights_1x.png`를 더하기 합성으로 얹어요.
 4. **구름:** `cloud_tile_512.png`를 천천히 흘려요. `water_mask` 밖(땅)은 어둡게, 안(물)은 하늘색 쪽으로 옅게 밝혀요.
 
+## Unity에서 만들기
+
+`src/` 폴더가 그대로 Unity 패키지(`com.dotmapmaker.core`)예요. 같은 `DotMapMaker.cs`를 PowerShell 빌드와 Unity가 함께 쓰고, 두 곳의 결과는 픽셀까지 같아요.
+
+1. Unity 프로젝트의 `Packages/manifest.json`에 추가해요:
+   ```json
+   "com.dotmapmaker.core": "file:D:/dot_map_maker/src"
+   ```
+2. 코드에서 만들어요(메인 스레드):
+   ```csharp
+   var r = DotMapUnity.Generate(new DotMapUnity.Options {
+       seed = 42, randomLayout = true, villageSize = "mixed",
+       packDir = @"D:\dot_map_maker\packs\lakeside_village_8dir" },
+       outDir: null,                      // null이면 파일 없이 메모리로만
+       keep: DotMapUnity.ViewerOutputs);  // 메모리에 남길 결과
+   Texture2D map = r.textures["lake_map_1x.png"];
+   ```
+   `outDir`에 폴더를 주면 `tools\build.ps1`과 똑같은 PNG를 써요. 한 장에 2~4초 걸려요.
+3. 플레이어 빌드에서는 스프라이트 팩이 실제 폴더여야 해요. 데스크톱이라면 `StreamingAssets`에 두고 `Application.streamingAssetsPath`로 가리키면 돼요. Android와 WebGL의 StreamingAssets는 일반 폴더가 아니라서 아직 지원하지 않아요.
+
 ## 폴더
 
 | 경로 | 내용 |
 |---|---|
-| `src/DotMapMaker.cs` | 생성기 전체(C# 5, PowerShell `Add-Type`으로 컴파일) |
+| `src/DotMapMaker.cs` | 생성기 전체(C# 5). 그림 읽기·쓰기는 어댑터에 맡겨요 |
+| `src/Unity/` | Unity 어댑터(`DotMapImagesUnity`)와 실행 API(`DotMapUnity`) |
+| `src/package.json`, `src/DotMapMaker.asmdef` | `src/`를 Unity 패키지로 만들어요 |
+| `tools/DotMapImagesDrawing.cs` | PowerShell 빌드용 어댑터(System.Drawing) |
 | `tools/build.ps1` | 빌드 스크립트 |
 | `tools/serve.ps1` | 미리보기 서버 |
 | `preview/preview.html` | 움직이는 구름 미리보기 원본(빌드 때 `out/`으로 복사) |

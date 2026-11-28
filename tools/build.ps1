@@ -20,7 +20,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $Out = [IO.Path]::GetFullPath($Out)
 New-Item -ItemType Directory -Force $Out | Out-Null
-Add-Type -Path "$PSScriptRoot\..\src\DotMapMaker.cs" -ReferencedAssemblies System.Drawing
+Add-Type -Path "$PSScriptRoot\..\src\DotMapMaker.cs", "$PSScriptRoot\DotMapImagesDrawing.cs" -ReferencedAssemblies System.Drawing
+[DotMapMaker]::Images = New-Object DotMapImagesDrawing
 [DotMapMaker]::PackDir = [IO.Path]::GetFullPath($Pack)
 if ($Tone) { [DotMapMaker]::ToneRef = [IO.Path]::GetFullPath("$PSScriptRoot\..\reference\game_background.png") }
 [DotMapMaker]::PaletteRule = $PaletteRule
