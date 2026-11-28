@@ -163,12 +163,28 @@ public static class DotMapMaker
             }
         }
         // paths: plaza edge -> manor and each village, one bend; bridges where a path crosses a narrow water run
+        // Road network as a tree: each place connects to the NEAREST already-connected point (plaza ring or manor gate,
+        // or a village already on the network), so two roads never run side by side toward the same area.
         var targets = new List<int[]>(); if (Plaza) targets.Add(new[]{ manorX, manorY + 26 }); targets.AddRange(vc);
-        foreach (var t in targets)
+        var nodes = new List<double[]>(); if (!Plaza) nodes.Add(new double[]{ manorX, manorY + 26 });
+        var todo = new List<int[]>(targets);
+        while (todo.Count > 0)
         {
-            double ang = Math.Atan2((t[1] - 140) / 100.0, (t[0] - 320) / 212.0);
-            double sx = 320 + Math.Cos(ang) * 212 * 0.92, sy = 140 + Math.Sin(ang) * 100 * 0.92;
-            if (!Plaza) { sx = manorX; sy = manorY + 26; } // no plaza: roads start at the manor gate
+            // pick the place closest to the network
+            int bi = 0; double bd = 1e18, bsx = 0, bsy = 0;
+            for (int q = 0; q < todo.Count; q++)
+            {
+                var t0 = todo[q];
+                if (Plaza)
+                {
+                    double ang0 = Math.Atan2((t0[1] - 140) / 100.0, (t0[0] - 320) / 212.0);
+                    double px0 = 320 + Math.Cos(ang0) * 212 * 0.92, py0 = 140 + Math.Sin(ang0) * 100 * 0.92, dd0 = (px0 - t0[0]) * (px0 - t0[0]) + (py0 - t0[1]) * (py0 - t0[1]);
+                    if (dd0 < bd) { bd = dd0; bi = q; bsx = px0; bsy = py0; }
+                }
+                foreach (var nd in nodes) { double dd = (nd[0] - t0[0]) * (nd[0] - t0[0]) + (nd[1] - t0[1]) * (nd[1] - t0[1]); if (dd < bd) { bd = dd; bi = q; bsx = nd[0]; bsy = nd[1]; } }
+            }
+            var t = todo[bi]; todo.RemoveAt(bi); nodes.Add(new double[]{ t[0], t[1] });
+            double sx = bsx, sy = bsy;
             double mx = (sx + t[0]) / 2 + (r.NextDouble() - 0.5) * 50, my = (sy + t[1]) / 2 + (r.NextDouble() - 0.5) * 40;
             double[][] seg = { new[]{ sx, sy, mx, my }, new[]{ mx, my, t[0], t[1] } };
             foreach (var g in seg)
@@ -182,7 +198,12 @@ public static class DotMapMaker
                     if ((!w || s == steps) && runStart >= 0)
                     {
                         double runLen = (s - runStart) * len / steps;
-                        if (runLen > 6 && runLen < 80)
+                        // a real crossing has water on BOTH sides of the road at the middle of the run;
+                        // a road that only grazes a shore gets no bridge (that drew a second "road" along the water)
+                        double um = (runStart + s) * 0.5 / steps, cx0 = g[0] + (g[2] - g[0]) * um, cy0 = g[1] + (g[3] - g[1]) * um;
+                        double dx0 = (g[2] - g[0]) / len, dy0 = (g[3] - g[1]) / len;
+                        bool crossing = WaterAt0(cx0 - dy0 * 12, cy0 + dx0 * 12) && WaterAt0(cx0 + dy0 * 12, cy0 - dx0 * 12);
+                        if (crossing && runLen > 6 && runLen < 80)
                         {
                             double u0 = Math.Max(0, (runStart - 4) / (double)steps), u1 = Math.Min(1, (s + 4) / (double)steps);
                             bridges.Add(new[]{ g[0] + (g[2] - g[0]) * u0, g[1] + (g[3] - g[1]) * u0, g[0] + (g[2] - g[0]) * u1, g[1] + (g[3] - g[1]) * u1, 7.0 });
@@ -1038,7 +1059,8 @@ public static class DotMapMaker
             int[] nb = { x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1 };
             foreach (int n in nb)
             {
-                if (n < 0 || !stamped[n] || owner[n] > 0 || area[comp[n]] < minArea) continue;
+                if (n < 0 || !stamped[n] || owner[n] > 0) continue;
+                if (area[comp[n]] < minArea && !treeMask[n]) continue; // trees get an outline even when standing alone
                 px[i] = Nearest(Mul(src[n], 0.42)); break;
             }
         }

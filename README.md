@@ -9,6 +9,14 @@
 | 기본 구성 (`-Seed 7`) | 같은 맵, 밤 불빛 미리보기 |
 |---|---|
 | ![기본 구성](docs/images/map_default.png) | ![밤](docs/images/map_default_night.png) |
+| **어두운 비 미리보기** | **불빛 레이어 `lake_map_lights_1x.png`** |
+| ![어두운 비](docs/images/map_default_rain.png) | ![불빛 레이어](docs/images/layer_lights.png) |
+
+**불빛:** 창문이 바라보는 방향으로 땅을 밝히고, 옆이나 뒤 벽 창문의 빛도 있어요. 게임에서는 배경을 어둡게 한 뒤 불빛 레이어를 더하기 합성으로 얹어요.
+
+**구름:** 구름 자체는 그리지 않아요. 이어 붙여도 끊기지 않는 구름 그림을 천천히 흘리면서 땅에는 그림자, 물에는 옅은 비침으로 써요. `tools\serve.ps1`로 움직이는 미리보기를 볼 수 있어요.
+
+![구름 그림](docs/images/layer_cloud_tile.png)
 
 무작위 구성(`-RandomLayout`)은 씨앗값마다 호수, 강, 마을, 성채, 길, 다리 배치가 달라져요.
 
