@@ -862,6 +862,7 @@ public static class DotMapMaker
                     if (ownWall) v *= 0.3;
                 }
                 v *= strength;
+                if (along > 1 && Occluded(x0, y0, x, y, 3)) v = 0;   // something stands between the window and this pixel
                 I[j] = Math.Max(I[j], v); // brightest source wins (no blown-out sums)
             }
         }
@@ -886,6 +887,7 @@ public static class DotMapMaker
                     double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx); if (along <= 0) continue;
                     double half = 1.0 + along * LightSpread; if (lat > half + 0.5) continue;
                     double v = (1 - along / len) * (lat > half - 0.5 ? 0.6 : 1.0) * e[4]; if (v <= 0) continue;
+                    if (Occluded((int)e[0], (int)e[1], x, y, 1)) continue;
                     int j = y * W + x; I[j] = Math.Max(I[j], v);
                 }
             }
@@ -924,6 +926,23 @@ public static class DotMapMaker
             }
             var keep = px; px = outPx; Save(System.IO.Path.Combine(dir, "lake_map_" + mode + "_preview_1x.png"), 2); px = keep;
         }
+    }
+    // Light stops at objects: march from the light source to the target pixel; if a tree or another building pixel
+    // lies strictly between them, the target is in shadow. The blocking object itself still gets lit on its facing side.
+    // skipNear: first pixels next to the source belong to its own wall and never block.
+    static bool Occluded(int x0, int y0, int x1, int y1, int skipNear)
+    {
+        int dx = x1 - x0, dy = y1 - y0, n = Math.Max(Math.Abs(dx), Math.Abs(dy)); if (n <= 1) return false;
+        for (int k = skipNear; k < n; k++)
+        {
+            int x = x0 + (int)Math.Round(dx * k / (double)n), y = y0 + (int)Math.Round(dy * k / (double)n);
+            if (x < 0 || y < 0 || x >= W || y >= H) return false;
+            if (x == x1 && y == y1) return false;
+            int i = y * W + x; if (!stamped[i]) continue;
+            if (treeMask[i]) return true;                         // a tree crown in the way
+            if (bldCols.Contains(px[i]) && k > skipNear + 1) return true; // another building (or the far side of this one)
+        }
+        return false;
     }
     // ---------- condition shots: time of day x weather, with lights and a cloud-shadow snapshot ----------
     static double[] lightI;
