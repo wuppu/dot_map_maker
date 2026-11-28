@@ -1,0 +1,63 @@
+# CLAUDE.md: Dot Map Maker
+
+Procedural generator for top-down oblique pixel-art background maps. Standalone tool; its PNG outputs are copied into games (first user: the Unity tile puzzle "초월" in a separate repo). Talk to the user in Korean.
+
+## Build and check
+
+- Build: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1` (about 5 s). Output goes to `out/`, which is gitignored.
+- Each build must run in a **new PowerShell process**. `Add-Type` can't reload a changed `DotMapMaker` type in the same session, so always call `build.ps1` through `powershell -File`.
+- Look at results by opening `out/lake_map_3x.png`, or crop and zoom with System.Drawing (nearest neighbour). The animated preview runs via `tools\serve.ps1`, then open `http://localhost:8765/`.
+- The local art isn't in git:
+  - `packs/lakeside_village_8dir/` is the sprite pack (format in `packs/README.md`).
+  - `reference/game_background.png` is needed only for `-Tone`.
+  - If either is missing, ask the user for it. Don't invent assets.
+
+## Code facts (src/DotMapMaker.cs)
+
+- C# 5 only: compiled by Windows PowerShell 5.1 `Add-Type`. No string interpolation `$""`, no `out var`, no tuples, no expression-bodied members with statements.
+- **Coordinates:** layout is written in "core" coordinates (the original 640×360 design). The world canvas is 880×900 with core at `OX=120, OY=270`.
+  - Terrain loops convert with `X = x - OX`.
+  - `Stamp`, `Put` and `WaterAt` add the offset themselves.
+  - Board centre: core (320,140), world (440,410). Tile step: 23×9.
+- **Pipeline (`Build`):**
+  1. kinds (water / plaza / path / clearing)
+  2. distance to water
+  3. terrain paint
+  4. bank faces
+  5. `Quantize` (fixed terrain palette)
+  6. `Downsample` (2×2 → native 440×450; W/H halve here)
+  7. `BlendEdges` / `PathEdges`
+  8. objects: y-sorted `Stamp` of buildings and trees, with shadows and per-object flat reflections
+  9. `OutlineClusters` (outer outline only)
+  10. `InnerShade` (forest depth darkening)
+  11. `ToneMatch` (optional)
+  12. `ReducePalette` (terrain 14 / trees 28 / buildings 8)
+  13. Save
+  14. `FocusBlur` (optional)
+  15. `SaveLights`
+  16. `SaveCloudData`
+- After `Downsample`, every array is native resolution. Pixel indices are `y * W + x` with the current `W`.
+- **Masks:** `stamped` (any object pixel), `treeMask`, `bldCols` (building colours), `spriteCols` (object colours).
+  - The palette reduction uses these to keep buildings, trees and terrain in separate colour sets.
+  - Any new colour you create for objects must be added to `spriteCols`, or it gets reduced as terrain.
+- **Window lights:** window/door pixels are the pack colour `#302E29`.
+  - Front lights are cones in the building's facing direction.
+  - Side and back lights come from building rectangles (`bRects`).
+- Tunables are public statics: `MaxClump`, `InnerShadeMax`, `LightLen`, `LightSpread`, `ToneStrength`, `ToneChroma`, `TiltBand`, `PaletteRule`, `Focus`, `StaticClouds`.
+
+## Art rules (read docs/terrain_rules.md before changing visuals)
+
+- One pixel size.
+- No blur, alpha blending or dithering noise on the map. The optional `-Focus` is the only blur.
+- Remove orphan pixels and use stepped light intensities.
+- Water is one flat colour; only reflections change it.
+- Objects (buildings and trees only) stand on land only.
+- Outline the outside of object clumps, never inside them.
+- Light comes from the upper left.
+- Don't copy reference artwork: match the style and rules, compose originally.
+
+## Editing gotchas
+
+- Files use CRLF. Multi-line `String.Replace` in PowerShell silently fails on line-ending mismatch, so prefer the Edit tool or single-line replacements, and grep afterwards to confirm.
+- `Save()` writes into the output folder, which `build.ps1` creates. If you call `Build` directly, create the folder first.
+- Commit messages: Korean, short summary line.

@@ -1,0 +1,83 @@
+# Dot Map Maker (도트 맵메이커)
+
+위에서 비스듬히 내려다보는 **픽셀(도트) 배경 맵**을 코드로 만드는 도구예요. 지형, 물, 숲, 마을을 규칙에 따라 그리고, 밤 불빛 레이어와 움직이는 구름용 데이터까지 함께 만들어요.
+
+*A procedural generator for top-down oblique pixel-art background maps (terrain, water, forests, villages), plus a night-light layer and data for moving cloud shadows.*
+
+## 특징
+
+- **픽셀 규칙:** 한 가지 픽셀 크기, 흐림이나 반투명 섞기 없음, 외톨이 픽셀 정리, 고정 팔레트(기본 50색)를 지켜요.
+- **물:** 수면은 한 가지 색이에요. 물가 오브젝트는 오브젝트마다 조금씩 다른 단색으로 비쳐요. 물가에는 모래띠와 땅이 꺼지는 어두운 면이 있어요.
+- **숲:** 빽빽한 나무 덩어리의 바깥에만 외곽선을 그리고, 숲 안쪽은 깊을수록 어두워요. 나무 색은 무리 지어 변해요(초록 계열 4가지, 주황과 갈색 단풍).
+- **오브젝트:** 건물과 나무만 있고, 땅 위에만 놓여요. 길과 길이 아닌 곳은 경계선으로 구분돼요.
+- **밤 불빛:** 창문이 바라보는 방향으로 빛이 부채꼴로 퍼져요. 옆이나 뒤 벽의 창문 불빛도 있고, 밝기는 단계로 나뉘어요.
+- **가상 구름:** 구름 자체는 그리지 않아요. 땅에는 그림자, 물에는 옅은 비침만 지나가도록 데이터를 따로 내보내요.
+- **화면 비율:** 기본 맵 크기 880×900이 폰 가로(16:9, 20:9)와 세로(9:16)를 모두 채워요. 가운데 돌 광장은 8×8 아이소 보드가 들어가는 크기예요.
+
+## 준비물
+
+- Windows PowerShell 5.1 이상과 .NET Framework(`System.Drawing`). 따로 설치할 것은 없어요.
+- **스프라이트 팩:** `packs/` 아래에 두세요. 형식은 [`packs/README.md`](packs/README.md)에 있어요. 저장소에는 들어 있지 않아요.
+- **(선택) 색감 기준 그림:** `reference/game_background.png`. 자세한 내용은 [`reference/README.md`](reference/README.md)에 있어요.
+
+## 실행
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1
+```
+
+| 옵션 | 기본값 | 뜻 |
+|---|---|---|
+| `-Seed` | 7 | 같은 값이면 같은 그림이 나와요 |
+| `-Out` | `out\` | 결과 폴더 |
+| `-Pack` | `packs\lakeside_village_8dir` | 스프라이트 팩 폴더 |
+| `-Tone` | 끔 | `reference\game_background.png`의 색감으로 물·숲·땅 색을 옮겨요 |
+| `-PaletteRule` | 켬 | 고정 팔레트(지형 14색, 나무 28색, 건물 8색) |
+| `-Focus` | 끔 | 틸트 시프트 흐림 |
+| `-StaticClouds` | 끔 | 물에 구름 반사를 그려 넣어요(끄면 게임에서 움직이는 구름으로 대신) |
+
+빌드는 5초 안팎이 걸려요.
+
+## 결과 파일 (`out/`)
+
+| 파일 | 크기 | 용도 |
+|---|---|---|
+| `lake_map_native.png` | 440×450 | 원본 도트(1픽셀 = 도트 1개) |
+| `lake_map_1x.png` | 880×900 | 게임용(도트 1개 = 2×2 픽셀) |
+| `lake_map_3x.png`, `lake_map_sharp_3x.png` | 6배 | 확인용 |
+| `lake_map_lights_1x.png` | 880×900 | 불빛 레이어(밝기 = 알파). 더하기 합성으로 얹어요 |
+| `lake_map_rain_preview_1x.png`, `lake_map_night_preview_1x.png` | 880×900 | 어두운 비·밤 미리보기 |
+| `lake_map_water_mask_1x.png` | 880×900 | 물 영역(흰색) |
+| `cloud_tile_512.png` | 512×512 | 이어 붙여도 끊기지 않는 3단계 구름 그림. 땅엔 그림자, 물엔 비침으로 써요 |
+| `preview.html` | | 움직이는 구름 미리보기 |
+
+## 움직이는 구름 미리보기
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
+```
+
+브라우저에서 `http://localhost:8765/` 를 여세요. 낮, 어두운 비, 밤을 바꿔 볼 수 있어요. 이 서버는 localhost에서만 동작해요.
+
+## 게임에서 쓰는 방법
+
+1. `lake_map_1x.png`를 배경 스프라이트로 써요. 필터는 Point, 압축은 끄세요.
+2. 원래 640×360 구성("코어")이 맵의 (120, 270)에 있어서, 보드 중심은 맵 좌표 (440, 410)이에요. 칸 간격은 23×9예요.
+3. **밤이나 어두운 날씨:** 배경을 어둡게 하고 `lake_map_lights_1x.png`를 더하기 합성으로 얹어요.
+4. **구름:** `cloud_tile_512.png`를 천천히 흘려요. `water_mask` 밖(땅)은 어둡게, 안(물)은 하늘색 쪽으로 옅게 밝혀요.
+
+## 폴더
+
+| 경로 | 내용 |
+|---|---|
+| `src/DotMapMaker.cs` | 생성기 전체(C# 5, PowerShell `Add-Type`으로 컴파일) |
+| `tools/build.ps1` | 빌드 스크립트 |
+| `tools/serve.ps1` | 미리보기 서버 |
+| `preview/preview.html` | 움직이는 구름 미리보기 원본(빌드 때 `out/`으로 복사) |
+| `docs/terrain_rules.md` | 지형 그리기 규칙 |
+| `packs/`, `reference/` | 로컬 그림 자료(저장소 제외) |
+| `CLAUDE.md` | Claude Code 세션용 안내 |
+
+## 라이선스
+
+코드와 문서는 [MIT](LICENSE)예요. `packs/`와 `reference/`에 넣는 그림은 각자의 라이선스를 따르고, 이 저장소에는 들어 있지 않아요.

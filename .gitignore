@@ -1,0 +1,8 @@
+﻿# build output
+out/
+
+# local art assets (not covered by the MIT license; kept out of the public repo)
+packs/*
+!packs/README.md
+reference/*
+!reference/README.md

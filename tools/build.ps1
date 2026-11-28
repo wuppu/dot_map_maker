@@ -1,0 +1,28 @@
+# Dot Map Maker: build a map.
+# Usage (from any folder):
+#   powershell -NoProfile -ExecutionPolicy Bypass -File D:\tranc\DotMapMaker\tools\build.ps1
+#   ... -Seed 11 -Out D:\tranc\DotMapMaker\out\test -PaletteRule:$false -Tone
+param(
+  [int]$Seed = 7,
+  [string]$Out = "$PSScriptRoot\..\out",
+  [string]$Pack = "$PSScriptRoot\..\packs\lakeside_village_8dir",
+  [switch]$Tone,                       # shift colours toward reference\game_background.png
+  [bool]$PaletteRule = $true,          # fixed palette (terrain 14 / trees 28 / buildings 8)
+  [switch]$Focus,                      # tilt-shift blur (off by default)
+  [switch]$StaticClouds,               # paint cloud reflections into the water (off: the game moves them)
+  [int]$MaxClump = 10
+)
+$ErrorActionPreference = 'Stop'
+$Out = [IO.Path]::GetFullPath($Out)
+New-Item -ItemType Directory -Force $Out | Out-Null
+Add-Type -Path "$PSScriptRoot\..\src\DotMapMaker.cs" -ReferencedAssemblies System.Drawing
+[DotMapMaker]::PackDir = [IO.Path]::GetFullPath($Pack)
+if ($Tone) { [DotMapMaker]::ToneRef = [IO.Path]::GetFullPath("$PSScriptRoot\..\reference\game_background.png") }
+[DotMapMaker]::PaletteRule = $PaletteRule
+[DotMapMaker]::Focus = [bool]$Focus
+[DotMapMaker]::StaticClouds = [bool]$StaticClouds
+[DotMapMaker]::MaxClump = $MaxClump
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$r = [DotMapMaker]::Build($Out, $Seed)
+Copy-Item "$PSScriptRoot\..\preview\preview.html" "$Out\preview.html" -Force
+"$r  ($([int]$sw.Elapsed.TotalSeconds)s) -> $Out"

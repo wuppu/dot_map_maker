@@ -1,0 +1,1065 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+
+// Dot Map Maker - original top-down oblique pixel background generator: autumn forest, lakes, river, bridge, village, manor, central stone plaza.
+// 640x360 native, layout leaves the board plaza (centre-top) clear. Everything is procedural (no external art).
+public static class DotMapMaker
+{
+    static int W = 880, H = 900; // world canvas (2x native). The original 640x360 layout ("core") sits at OX,OY so phones in landscape AND portrait are covered
+    public const int OX = 120, OY = 270; // core (0,0) in world px; board centre (320,140) core = (440,410) world
+    static int[] px = new int[W * H];
+    static byte[] kind = new byte[W * H];          // 0 land, 1 water, 2 plaza, 3 path, 4 clearing
+    static float[] wdist = new float[W * H];       // distance to water (land) in px, capped
+    static Random rnd;
+
+    static int C(string hex) { return Convert.ToInt32(hex.TrimStart('#'), 16) | unchecked((int)0xFF000000); }
+    static int R(int c) { return (c >> 16) & 255; } static int G(int c) { return (c >> 8) & 255; } static int B(int c) { return c & 255; }
+    static int Mix(int a, int b, double t) { return unchecked((int)0xFF000000) | ((int)(R(a) + (R(b) - R(a)) * t) << 16) | ((int)(G(a) + (G(b) - G(a)) * t) << 8) | (int)(B(a) + (B(b) - B(a)) * t); }
+    static int Mul(int a, double k) { return Mix(unchecked((int)0xFF000000), a, k); }
+
+    // ---------- noise ----------
+    static double Hash(int x, int y, int s) { unchecked { uint h = (uint)(x * 374761393 + y * 668265263 + s * 982451653); h = (h ^ (h >> 13)) * 1274126177u; h ^= h >> 16; return (h & 0xFFFFFF) / (double)0x1000000; } }
+    static double Smooth(double t) { return t * t * (3 - 2 * t); }
+    static double VNoise(double x, double y, int s)
+    {
+        int xi = (int)Math.Floor(x), yi = (int)Math.Floor(y); double fx = Smooth(x - xi), fy = Smooth(y - yi);
+        double a = Hash(xi, yi, s), b = Hash(xi + 1, yi, s), c = Hash(xi, yi + 1, s), d = Hash(xi + 1, yi + 1, s);
+        return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+    }
+    static double Fbm(double x, double y, int s, int oct)
+    {
+        double v = 0, amp = 0.5, f = 1, n = 0;
+        for (int i = 0; i < oct; i++) { v += VNoise(x * f, y * f, s + i * 17) * amp; n += amp; amp *= 0.5; f *= 2; }
+        return v / n;
+    }
+    static readonly int[] Bayer = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+    static double Dither(int x, int y) { return (Bayer[(y & 3) * 4 + (x & 3)] + 0.5) / 16.0; }
+
+    // ---------- palette ----------
+    static readonly int[] Water = { C("#2f3a4b"), C("#3a4659"), C("#465469"), C("#566479"), C("#6b788c"), C("#8590a2") };
+    static readonly int Mud = C("#4a463b"), Bank = C("#5c5745"), Sand = C("#8b8268"), Sand2 = C("#9d937a");
+    static readonly int[] Ground = { C("#5f5d4a"), C("#6c6a54"), C("#7a775f"), C("#878369") };
+    static readonly int[] Grass = { C("#46523d"), C("#525e45"), C("#5f6a4d") };
+    static readonly int[] PathC = { C("#7f7a64"), C("#948d74"), C("#a39b82") };
+    static readonly int[] Stone = { C("#5d5f63"), C("#74777b"), C("#8c8f92"), C("#a5a7a8") };
+    static int[][] Trees = {
+        new[]{ C("#1f2e29"), C("#2b3e34"), C("#385140"), C("#48654d"), C("#5c7a59") }, // pine green
+        new[]{ C("#25352b"), C("#334733"), C("#425c3d"), C("#557249"), C("#6c8a55") }, // leafy green
+        new[]{ C("#4a2a1c"), C("#6e3a20"), C("#94522a"), C("#b86e34"), C("#d49045") }, // orange
+        new[]{ C("#5e4413"), C("#83621b"), C("#a98224"), C("#c9a132"), C("#e2c35a") }, // yellow
+        new[]{ C("#3b2a22"), C("#523829"), C("#6b4a32"), C("#86603f"), C("#9e7a52") }, // brown
+    };
+    static readonly int[] Roof = { C("#4f2d1c"), C("#6e3d22"), C("#8d522c"), C("#a8693a"), C("#c2844c") };
+    static readonly int[] Wall = { C("#5f6267"), C("#8b8f94"), C("#b3b6b8"), C("#d5d6d4") };
+
+    // ---------- shapes ----------
+    struct Blob { public double x, y, rx, ry; public Blob(double a, double b, double c, double d) { x = a; y = b; rx = c; ry = d; } }
+    static List<Blob> lakes = new List<Blob>();
+    static List<double[]> river = new List<double[]>(); static List<double[]> river2 = new List<double[]>();   // polyline x,y,width
+    static List<double[]> paths = new List<double[]>();   // segments x0,y0,x1,y1,w
+    static List<double[]> bridges = new List<double[]>(); // x0,y0,x1,y1,w
+
+    static double SegDist(double px0, double py0, double ax, double ay, double bx, double by, out double t)
+    {
+        double vx = bx - ax, vy = by - ay, l = vx * vx + vy * vy;
+        t = l > 0 ? Math.Max(0, Math.Min(1, ((px0 - ax) * vx + (py0 - ay) * vy) / l)) : 0;
+        double dx = px0 - (ax + vx * t), dy = py0 - (ay + vy * t); return Math.Sqrt(dx * dx + dy * dy);
+    }
+
+    static bool IsWaterShape(int x, int y)
+    {
+        double n = Fbm(x * 0.035, y * 0.035, 11, 4) - 0.5;
+        foreach (var b in lakes)
+        {
+            double dx = (x - b.x) / b.rx, dy = (y - b.y) / b.ry;
+            if (dx * dx + dy * dy < 1 + n * 0.55) return true;
+        }
+        for (int i = 0; i + 1 < river.Count; i++)
+        {
+            double t; double d = SegDist(x, y, river[i][0], river[i][1], river[i + 1][0], river[i + 1][1], out t);
+            double w = river[i][2] + (river[i + 1][2] - river[i][2]) * t;
+            if (d < w * 0.5 * (1 + n * 0.5)) return true;
+        }
+        for (int i = 0; i + 1 < river2.Count; i++)
+        {
+            double t; double d = SegDist(x, y, river2[i][0], river2[i][1], river2[i + 1][0], river2[i + 1][1], out t);
+            double w = river2[i][2] + (river2[i + 1][2] - river2[i][2]) * t;
+            if (d < w * 0.5 * (1 + n * 0.5)) return true;
+        }
+        return false;
+    }
+
+    // plaza: top-down stone court where the board sits (matches the game board area, map px)
+    const double PX = 320, PY = 140, PRX = 212, PRY = 100; // fits the largest board (8x8, step 23x9, centre 320,140) with a margin
+    static double PlazaD(int x, int y) { double dx = (x - PX) / PRX, dy = (y - PY) / PRY; return Math.Sqrt(dx * dx + dy * dy); }
+
+    public static string Build(string outDir, int seed)
+    {
+        rnd = new Random(seed);
+        // muted overcast palette (desaturate every palette once, so all pixels stay on one fixed palette)
+        Func<int, int> desat = c0 => { int l = (R(c0) * 30 + G(c0) * 59 + B(c0) * 11) / 100; return Mix(c0, unchecked((int)0xFF000000) | (l << 16) | (l << 8) | l, 0.2); };
+        foreach (var t in Trees) for (int k = 0; k < t.Length; k++) t[k] = desat(t[k]);
+        for (int k = 0; k < Roof.Length; k++) Roof[k] = desat(Roof[k]);
+        BuildMaster();
+        lakes.Clear(); river.Clear(); paths.Clear(); bridges.Clear();
+        // composition (original): big lake top-right with an islet, river down the right side into a lake at bottom-left
+        lakes.Add(new Blob(560, 40, 120, 62));
+        lakes.Add(new Blob(640, 120, 60, 45));
+        lakes.Add(new Blob(40, 345, 150, 60));
+        lakes.Add(new Blob(-20, 250, 50, 40));
+        // extended canvas (phones): more lakes and river around the original layout, all in core coordinates
+        lakes.Add(new Blob(420, -175, 190, 58));   // north lake (portrait top)
+        lakes.Add(new Blob(-110, -40, 70, 90));    // north-west pond
+        lakes.Add(new Blob(260, 560, 300, 95));    // south lake (portrait bottom)
+        lakes.Add(new Blob(720, 470, 110, 120));   // south-east bay
+        lakes.Add(new Blob(-130, 430, 90, 70));    // south-west pond
+        lakes.Add(new Blob(740, 60, 60, 90));      // east edge water (wide screens)
+        double[][] rv = { new double[]{ 560, 80, 24 }, new double[]{ 562, 150, 22 }, new double[]{ 580, 215, 22 }, new double[]{ 540, 290, 26 }, new double[]{ 410, 325, 28 }, new double[]{ 290, 345, 30 }, new double[]{ 170, 340, 34 } };
+        double[][] rv2 = { new double[]{ 290, 345, 26 }, new double[]{ 330, 420, 22 }, new double[]{ 300, 500, 26 } }; // river down to the south lake
+        river.AddRange(rv); river2.Clear(); river2.AddRange(rv2);
+        // paths: manor (top-left) -> plaza -> bridge -> east; plaza -> village (bottom-left)
+        paths.Add(new double[]{ 95, 92, 170, 110, 5 });
+        paths.Add(new double[]{ 170, 110, 230, 120, 5 });
+        paths.Add(new double[]{ 410, 125, 470, 165, 5 });
+        paths.Add(new double[]{ 470, 175, 565, 210, 5 });
+        paths.Add(new double[]{ 597, 226, 640, 240, 5 });
+        paths.Add(new double[]{ 250, 165, 215, 230, 5 });
+        paths.Add(new double[]{ 215, 230, 160, 280, 5 });
+        paths.Add(new double[]{ 160, 280, 110, 300, 4 });
+        bridges.Add(new double[]{ 562, 206, 600, 228, 7 });
+        bridges.Add(new double[]{ 296, 385, 352, 392, 7 });         // across the south river
+        paths.Add(new double[]{ 300, 40, 330, -40, 5 }); paths.Add(new double[]{ 330, -40, 360, -105, 5 });   // plaza -> north lake hamlet
+        paths.Add(new double[]{ 215, 230, 250, 300, 5 }); paths.Add(new double[]{ 250, 300, 296, 386, 4 });   // down to the south bridge
+        paths.Add(new double[]{ 352, 392, 420, 440, 5 }); paths.Add(new double[]{ 420, 440, 470, 455, 4 });   // south-east hamlet
+        paths.Add(new double[]{ 600, 240, 700, 300, 4 });
+
+        // 1. kinds
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        {
+            int i = y * W + x; byte k = 0;
+            int X = x - OX, Y = y - OY; if (IsWaterShape(X, Y)) k = 1;
+            double pd = PlazaD(X, Y);
+            if (pd < 1.0 + (Fbm(x * 0.08, y * 0.08, 5, 2) - 0.5) * 0.08) k = 2;
+            else if (k == 0 && pd < 1.18) k = 4;
+            if (k == 0 || k == 4)
+                foreach (var p in paths) { double t; double d = SegDist(X, Y, p[0], p[1], p[2], p[3], out t); if (d < p[4] * 0.5 + (Fbm(x * 0.2, y * 0.2, 9, 2) - 0.5) * 1.6) { k = 3; break; } }
+            kind[i] = k;
+        }
+        // 2. distance to water for land (cheap brute within 6px)
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        {
+            int i = y * W + x; if (kind[i] == 1) { wdist[i] = 0; continue; }
+            float best = 7;
+            for (int dy = -6; dy <= 6; dy++) for (int dx = -6; dx <= 6; dx++)
+            {
+                int xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+                if (kind[yy * W + xx] == 1) { float d = (float)Math.Sqrt(dx * dx + dy * dy); if (d < best) best = d; }
+            }
+            wdist[i] = best;
+        }
+        // 3. base paint
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        {
+            int i = y * W + x; int c;
+            double dth = Dither(x, y);
+            if (kind[i] == 1)
+            {
+                // depth from shore + cloud reflections (horizontally stretched)
+                double depth = 0; // lighter near shore
+                float near = 99; for (int dy = -4; dy <= 4; dy++) for (int dx = -4; dx <= 4; dx++) { int xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue; if (kind[yy * W + xx] != 1) { float d = (float)Math.Sqrt(dx * dx + dy * dy); if (d < near) near = d; } }
+                depth = near > 4 ? 1 : near / 4.0;
+                // rule: the surface itself is ONE colour; only reflections (clouds, objects) change it
+                int lv = 2; c = Water[lv];
+                // cloud reflections: large soft shapes, stretched horizontally, two lighter steps with ragged edges
+                if (StaticClouds) // off when the game draws moving cloud reflections instead
+                {
+                    double cl = Fbm(x * 0.006 + 3.1, y * 0.016, 33, 4) + (Fbm(x * 0.05, y * 0.12, 35, 2) - 0.5) * 0.08;
+                    if (cl > 0.52) c = Water[3];
+                    if (cl > 0.58) c = Water[4];
+                    if (cl > 0.64) c = Water[5];
+                }
+                // horizontal ripple glints
+                if (Hash(x / 3, y, 34) < 0.012 && near > 2) c = Mix(c, C("#9aa5b4"), 0.6);
+                // shadow band right under land (oblique bank drop) + soft tree reflection below shores
+                for (int k = 1; k <= 3; k++) if (y - k >= 0 && kind[(y - k) * W + x] != 1) { c = Mix(c, Water[0], 0.6 - k * 0.12); break; }
+                // light foam rim along sandy edges (water side, not under a bank face)
+                if (near <= 1.01 && !(y > 0 && kind[(y - 1) * W + x] != 1)) c = Mix(c, C("#8d98a6"), 0.45);
+            }
+            else
+            {
+                double g = Fbm(x * 0.03, y * 0.03, 3, 4), g2 = Fbm(x * 0.11, y * 0.11, 4, 2);
+                int lv = (int)Math.Floor(g * 4.6 - 0.6 + (g2 - 0.5) * 0.8 + (dth - 0.5) * 0.3); lv = Math.Max(0, Math.Min(3, lv));
+                c = Ground[lv];
+                if (Fbm(x * 0.022, y * 0.022, 7, 3) > 0.53) { int gl = Math.Max(0, Math.Min(2, lv - 1)); c = Grass[gl]; }
+                if (kind[i] == 3) c = Fbm(x * 0.06, y * 0.06, 4, 2) > 0.56 ? PathC[1] : PathC[2]; // paths: clearly lighter than the ground
+                if (kind[i] == 4) c = Mix(c, Ground[3], 0.25);
+                if (kind[i] == 2)
+                {
+                    // irregular natural flagstones (jittered Voronoi, squashed vertically for the oblique view)
+                    double best = 1e9, second = 1e9; int bx = 0, by = 0;
+                    int cx0 = (int)Math.Floor(x / 16.0), cy0 = (int)Math.Floor(y / 10.0);
+                    for (int oy = -1; oy <= 1; oy++) for (int ox = -1; ox <= 1; ox++)
+                    {
+                        int gx = cx0 + ox, gy = cy0 + oy;
+                        double sx = (gx + 0.15 + Hash(gx, gy, 71) * 0.7) * 16.0, sy = (gy + 0.15 + Hash(gx, gy, 72) * 0.7) * 10.0;
+                        double ddx = (x - sx) / 16.0, ddy = (y - sy) / 10.0, d = ddx * ddx + ddy * ddy;
+                        if (d < best) { second = best; best = d; bx = gx; by = gy; } else if (d < second) second = d;
+                    }
+                    bool joint = Math.Sqrt(second) - Math.Sqrt(best) < 0.11;
+                    double h = Hash(bx, by, 77);
+                    int sl = (int)(h * 2.6); c = Mix(Stone[Math.Min(3, sl)], Ground[1], 0.3 + Hash(bx, by, 78) * 0.25);
+                    // per-stone light: upper-left edge brighter, lower edge darker (slight bevel)
+                    if (!joint && Math.Sqrt(second) - Math.Sqrt(best) < 0.18) c = Mul(c, 0.86);
+                    if (joint) c = Fbm(x * 0.15, y * 0.15, 8, 2) > 0.5 ? Grass[0] : Mul(Stone[0], 0.85);
+                    double pd = PlazaD(x - OX, y - OY);
+                    // worn, grass-eaten rim and moss patches; a few missing stones
+                    double moss = Fbm(x * 0.045, y * 0.06, 12, 3) + (pd - 0.6) * 0.5;
+                    if (!joint && moss > 0.62) c = Grass[1];
+                    if (Hash(bx, by, 79) < 0.05) c = Ground[1];
+                    if (pd > 0.95) c = Mix(c, Grass[0], 0.5);
+                }
+                // banks
+                float wd = wdist[i];
+                if (wd <= 1.5) c = Mud;
+                else if (wd <= 3.2) c = (Fbm(x * 0.25, y * 0.25, 5, 2) < 0.5 ? Sand : Sand2);
+                else if (wd <= 4.5 && Fbm(x * 0.2, y * 0.2, 6, 2) < 0.45) c = Bank;
+                // fields near the village: furrowed plots
+                if (kind[i] == 0 && InField(x - OX, y - OY)) { int f = FieldId(x - OX, y - OY); int[] fc = FieldCols[f % FieldCols.Length]; c = ((y + (f & 1)) % 3 == 0) ? fc[0] : fc[1]; }
+            }
+            px[i] = c;
+        }
+        // bank face: land pixel with water directly below gets a dark earth face (oblique height)
+        for (int y = 0; y < H - 1; y++) for (int x = 0; x < W; x++)
+        {
+            int i = y * W + x; if (kind[i] == 1) continue;
+            if (kind[(y + 1) * W + x] == 1) { px[i] = C("#3d382e"); if (y > 0 && kind[(y - 1) * W + x] != 1) px[(y - 1) * W + x] = C("#55503f"); }
+        }
+
+        // terrain is done: lock it to the palette and clean stray pixels before objects go on top
+        Quantize(); Downsample(); CleanOrphans();
+        BlendEdges(); CleanOrphans(); PathEdges();
+
+        // 4. objects (y-sorted). Pack sprites keep their own colours; my own drawing uses the terrain palette.
+        var objs = new List<KeyValuePair<double, Action>>();
+        foreach (var b in bridges) { var bb = b; objs.Add(new KeyValuePair<double, Action>(Math.Max(b[1], b[3]), () => DrawBridge(bb))); }
+        // manor = the focal point: a compact walled castle cluster on the upper left, open ground around it
+        objs.Add(new KeyValuePair<double, Action>(66, () => DrawCourt(56, 66, 114, 102)));
+        var blds = new List<object[]>();
+        Action<string, int, int, int> AddB = (n, a, x, y) => blds.Add(new object[]{ n, a, x, y });
+        AddB("buildings/island_tower", 0, 58, 70); AddB("buildings/island_tower", 0, 112, 70);
+        AddB("buildings/warehouse", 0, 85, 76);
+        AddB("buildings/central_keep", 0, 85, 98);
+        AddB("buildings/island_tower", 0, 58, 104); AddB("buildings/island_tower", 0, 112, 104);
+        // houses gathered outside the gate along the road
+        AddB("buildings/cottage_front", 0, 52, 128); AddB("buildings/cottage_angled", 315, 76, 134); AddB("buildings/warehouse", 0, 96, 142);
+        AddB("buildings/cottage_front", 0, 30, 140); AddB("buildings/cottage_angled", 45, 56, 152); AddB("buildings/cottage_front", 0, 80, 158);
+        // lakeside village (bottom-left): tight cluster along the path down to the shore
+        int[][] vil = { new[]{ 118, 286 }, new[]{ 132, 298 }, new[]{ 150, 290 }, new[]{ 168, 300 }, new[]{ 144, 272 }, new[]{ 162, 262 }, new[]{ 180, 276 }, new[]{ 196, 292 }, new[]{ 186, 256 }, new[]{ 210, 268 }, new[]{ 104, 300 }, new[]{ 224, 290 } };
+        string[] vn = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/cottage_angled", "buildings/sawmill_repaired", "buildings/cottage_front", "buildings/cottage_front", "buildings/cottage_angled", "buildings/coastal_outbuilding", "buildings/cottage_front" };
+        for (int k = 0; k < vil.Length; k++) AddB(vn[k], (k % 4 == 1) ? 315 : 0, vil[k][0], vil[k][1]);
+        AddB("buildings/island_tower", 0, 578, 48); AddB("buildings/coastal_outbuilding", 0, 594, 52);
+        AddB("buildings/cottage_front", 0, 598, 262); AddB("buildings/sawmill_damaged", 45, 620, 248); AddB("buildings/cottage_angled", 0, 588, 300); AddB("buildings/cottage_front", 0, 612, 292);
+        // hamlets in the extended area
+        int[][] north = { new[]{ 340, -110 }, new[]{ 362, -100 }, new[]{ 384, -112 }, new[]{ 318, -96 }, new[]{ 404, -96 } };
+        foreach (var v in north) AddB(Hash(v[0], v[1], 3) < 0.5 ? "buildings/cottage_front" : "buildings/cottage_angled", 0, v[0], v[1]);
+        AddB("buildings/island_tower", 0, 455, -120);
+        int[][] southE = { new[]{ 430, 452 }, new[]{ 452, 462 }, new[]{ 476, 450 }, new[]{ 444, 476 }, new[]{ 470, 480 }, new[]{ 498, 468 } };
+        foreach (var v in southE) AddB(Hash(v[0], v[1], 4) < 0.6 ? "buildings/cottage_front" : "buildings/warehouse", 0, v[0], v[1]);
+        AddB("buildings/sawmill_repaired", 0, 520, 448);
+        int[][] west = { new[]{ -70, 160 }, new[]{ -50, 172 }, new[]{ -88, 180 } };
+        foreach (var v in west) AddB("buildings/cottage_front", 0, v[0], v[1]);
+        AddB("buildings/coastal_outbuilding", 0, 700, 350); AddB("buildings/cottage_angled", 45, 724, 330);
+        foreach (var bd in blds) { var o = bd; objs.Add(new KeyValuePair<double, Action>((int)o[3], () => Stamp((string)o[0], (int)o[1], (int)o[2], (int)o[3], true))); }
+        Func<double, double, bool> nearHouse = (x, y) => { foreach (var o in blds) { int bx2 = (int)o[2], by2 = (int)o[3]; if (Math.Abs(x - bx2) < 13 && y > by2 - 16 && y < by2 + 5) return true; } return false; };
+        Func<double, double, bool> nearPath = (x, y) => { foreach (var p in paths) { double t; if (SegDist(x, y, p[0], p[1], p[2], p[3], out t) < 4) return true; } foreach (var b in bridges) { double t; if (SegDist(x, y, b[0], b[1], b[2], b[3], out t) < 6) return true; } return false; };
+        Func<double, double, bool> focalClear = (x, y) => x > 50 && x < 120 && y > 60 && y < 108; // manor court only
+        // props
+        var props = new List<object[]>();
+        props.Add(new object[]{ "props/square_well", 0, 160, 282 });
+        props.Add(new object[]{ "props/log_pile", 0, 236, 306 }); props.Add(new object[]{ "props/log_pile", 90, 632, 262 });
+        props.Add(new object[]{ "props/tree_stump", 0, 246, 314 }); props.Add(new object[]{ "props/tree_stump", 135, 626, 276 });
+        props.Add(new object[]{ "props/broken_fence", 0, 250, 284 }); props.Add(new object[]{ "props/broken_fence", 45, 266, 256 }); props.Add(new object[]{ "props/broken_fence", 0, 578, 342 });
+        props.Add(new object[]{ "props/ruined_wall", 0, 168, 98 }); props.Add(new object[]{ "props/ruined_wall", 45, 470, 92 }); props.Add(new object[]{ "props/ruined_wall", 315, 196, 150 }); props.Add(new object[]{ "props/ruined_wall", 135, 452, 152 });
+        props.Add(new object[]{ "props/path_debris", 0, 238, 168 }); props.Add(new object[]{ "props/path_debris", 90, 408, 128 });
+        int[][] boulders = { new[]{ 300, 182 }, new[]{ 372, 180 }, new[]{ 488, 128 }, new[]{ 30, 200 }, new[]{ 540, 262 }, new[]{ 262, 222 } };
+        for (int k = 0; k < boulders.Length; k++) props.Add(new object[]{ "props/mossy_boulder", Angles[k % 8], boulders[k][0], boulders[k][1] });
+        for (int k = 0; k < 90; k++)
+        {
+            int x = rnd.Next(8, 632), y = rnd.Next(8, 352); int kk = kind[(y / 2) * W + x / 2];
+            if (kk != 0 && kk != 4) continue; if (wdist[(y / 2) * W + x / 2] < 3 || InField(x, y) || nearHouse(x, y) || nearPath(x, y)) continue;
+            string nm = k % 3 == 0 ? "vegetation/fern" : (k % 3 == 1 ? "vegetation/dry_grass" : "vegetation/shrub");
+            props.Add(new object[]{ nm, Angles[rnd.Next(8)], x, y });
+        }
+        props.Clear(); // rule: only buildings and trees as objects
+        foreach (var pr in props) { var o = pr; int fx = (int)o[2], fy = (int)o[3]; if (fx < 0 || fy < 0 || fx >= 640 || fy >= 360 || kind[(fy / 2) * W + fx / 2] == 1) continue; objs.Add(new KeyValuePair<double, Action>(fy, () => Stamp((string)o[0], (int)o[1], fx, fy, ((string)o[0]).StartsWith("props")))); }
+
+        // trees (trial 4 look): dense jittered grid with a density mask; species from the clustered autumn field
+        var trees = new List<double[]>();
+        for (int gy = -OY - 8; gy < 900 - OY + 8; gy += 8) for (int gx = -OX - 8; gx < 880 - OX + 8; gx += 8)
+        {
+            double x = gx + rnd.NextDouble() * 8, y = gy + rnd.NextDouble() * 8;
+            int xi = ((int)x + OX) / 2, yi = ((int)y + OY) / 2; if (xi < 0 || yi < 0 || xi >= W || yi >= H) { if (rnd.NextDouble() < 0.6) trees.Add(new[]{ x, y }); continue; }
+            int k = kind[yi * W + xi]; if (k == 1 || k == 2 || k == 3) continue;
+            if (wdist[yi * W + xi] < 2.5) continue;
+            double pd = PlazaD((int)x, (int)y);
+            double dens = Fbm(x * 0.018, y * 0.018, 21, 3);
+            double want = 0.05 + (dens - 0.42) * 2.6 + Math.Min(0.55, (pd - 1.15) * 0.7);
+            if (Fbm(x * 0.04, y * 0.04, 23, 2) < 0.36) want -= 0.7;
+            if (k == 4) want -= 0.6;
+            if (nearHouse(x, y) || InField((int)x, (int)y) || nearPath(x, y) || focalClear(x, y)) continue;
+            if (rnd.NextDouble() < want) trees.Add(new[]{ x, y });
+        }
+        foreach (var t in trees)
+        {
+            int fx = (int)Math.Round(t[0]), fy = (int)Math.Round(t[1]);
+            string nm = TreeSprite(t[0], t[1]); int ang = Angles[(int)(Hash(fx, fy, 91) * 8) & 7];
+            int vr = TreeVariant(nm, t[0], t[1]);
+            objs.Add(new KeyValuePair<double, Action>(fy, () => { Variant = vr; Stamp(nm, ang, fx, fy, true); Variant = 0; }));
+        }
+        objs.Sort((p, q) => p.Key.CompareTo(q.Key));
+        foreach (var o in objs) o.Value();
+        OutlineClusters(110); // trial 4: one outline around each clump of objects, none inside
+        
+        InnerShade();
+        ToneMatch(); // test: shift water / trees / ground toward the game's current background colours
+        if (PaletteRule) ReducePalette(0); // fixed palette rule: terrain 24 + trees 36, building colours kept
+        Save(System.IO.Path.Combine(outDir, "lake_map_sharp_3x.png"), 6);
+        if (Focus) FocusBlur();
+        SaveLights(outDir); SaveCloudData(outDir);
+        var houses = blds;
+
+        var dir = outDir; System.IO.Directory.CreateDirectory(dir);
+        Save(System.IO.Path.Combine(dir, "lake_map_native.png"), 1);
+        Save(System.IO.Path.Combine(dir, "lake_map_1x.png"), 2);
+        Save(System.IO.Path.Combine(dir, "lake_map_3x.png"), 6);
+        return "colors " + ColorCount() + ", ok " + trees.Count + " trees, " + houses.Count + " buildings";
+    }
+
+    // ---------- Lakeside Village pack sprites (64x64 cells, 2x2 pixel blocks -> 32x32 native, pivot (16,23)) ----------
+    public static string PackDir = null;
+    class Spr { public int w, h; public int[] p; }
+    static Dictionary<string, Spr> sprCache = new Dictionary<string, Spr>();
+    static readonly int[] Angles = { 0, 45, 90, 135, 180, 225, 270, 315 };
+    static Spr GetSpr(string name, int angle)
+    {
+        string key = name + "/" + angle.ToString("000"); Spr s;
+        if (sprCache.TryGetValue(key, out s)) return s;
+        string path = System.IO.Path.Combine(PackDir, name.Replace('/', '\\'), angle.ToString("000") + ".png");
+        using (var b = new Bitmap(path))
+        {
+            s = new Spr { w = b.Width / 2, h = b.Height / 2 }; s.p = new int[s.w * s.h];
+            for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) { var c = b.GetPixel(x * 2, y * 2); s.p[y * s.w + x] = c.A < 128 ? 0 : c.ToArgb() | unchecked((int)0xFF000000); }
+        }
+        sprCache[key] = s; return s;
+    }
+    static List<int> packColors = new List<int>();
+    // stamp at map point (x,y) = sprite foot pivot; optional drop shadow on the terrain (lower-right, palette darkening)
+    public static bool PaletteRule = true;
+    public static int Variant = 0; // per-tree colour variant set by the caller
+    static double TintAmount(int c) { double l = R(c) * 0.3 + G(c) * 0.59 + B(c) * 0.11; return Math.Max(0.15, Math.Min(1, (l - 55) / 80.0)); }
+    static int Tint(int c, int v)
+    {
+        switch (v)
+        {
+            case 1: return Lift(c, 1.16);                                  // lighter
+            case 2: return Lift(c, 0.8);                                   // darker
+            case 3: { int r = R(c), g = G(c), b = B(c); return unchecked((int)0xFF000000) | (Math.Min(255, (int)(r * 0.9)) << 16) | (Math.Min(255, (int)(g * 0.96)) << 8) | Math.Min(255, (int)(b * 1.06)); } // slightly cooler and darker, muted (no bright teal)
+            case 4: { int r = R(c), g = G(c), b = B(c); int t = unchecked((int)0xFF000000) | (Math.Min(255, (int)(r * 1.08)) << 16) | (Math.Min(255, (int)(g * 0.86)) << 8) | Math.Min(255, (int)(b * 0.78)); return Mix(c, t, TintAmount(c)); }  // orange (weaker on dark shades so rims do not turn red)
+            case 5: { int r = R(c), g = G(c), b = B(c); int t = unchecked((int)0xFF000000) | (Math.Min(255, (int)(r * 0.86)) << 16) | (Math.Min(255, (int)(g * 0.72)) << 8) | Math.Min(255, (int)(b * 0.64)); return Mix(c, t, TintAmount(c)); }  // warm brown, not red
+            case 6: { int r = R(c), g = G(c), b = B(c); return unchecked((int)0xFF000000) | (Math.Min(255, (int)(r * 1.14)) << 16) | (Math.Min(255, (int)(g * 1.04)) << 8) | Math.Min(255, (int)(b * 0.7)); }  // olive / warmer green
+        }
+        return c;
+    }
+    static void Stamp(string name, int angle, int x, int y, bool shadow)
+    {
+        var s = GetSpr(name, angle); int ox = (x + OX) / 2 - 16, oy = (y + OY) / 2 - 23;
+        int fx = (x + OX) / 2, fy = (y + OY) / 2;
+        // rule: objects stand on land only (foot and both foot corners must be land; off-map feet are allowed at the border)
+        if (fx >= 0 && fy >= 0 && fx < W && fy < H)
+            for (int dx = -2; dx <= 2; dx += 2) { int qx = Math.Max(0, Math.Min(W - 1, fx + dx)); if (kind[fy * W + qx] == 1) return; }
+        // rule: objects near the water are mirrored as ONE flat colour per object (slightly different per object)
+        int waterBelow = -1;
+        for (int k = 1; k <= 6 && fy + k < H; k++) if (fx >= 0 && fx < W && fy + k >= 0 && kind[(fy + k) * W + fx] == 1) { waterBelow = k; break; }
+        if (waterBelow > 0)
+        {
+            int[] refl = name.StartsWith("buildings") ? new[]{ Water[3], Water[4], C("#5f6a78") } : new[]{ Water[0], Water[1], C("#2f3f3c"), C("#34403f") };
+            int rc = refl[(int)(Hash(x, y, 97) * refl.Length) % refl.Length];
+            for (int sy = 0; sy <= 23; sy++) for (int sx = 0; sx < s.w; sx++)
+            {
+                if (s.p[sy * s.w + sx] == 0) continue;
+                int ty = fy + (23 - sy) + 1, tx = ox + sx;
+                
+                if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
+                int i = ty * W + tx; if (kind[i] != 1 || stamped[i]) continue;
+                px[i] = rc;
+            }
+        }
+        if (shadow)
+            for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
+            {
+                if (s.p[sy * s.w + sx] == 0) continue;
+                int tx = ox + sx + 2, ty = oy + 23 + (sy - 23) / 3 + 2; // squashed footprint, offset lower-right
+                if (sy < 23 - 9) continue;
+                if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue; int i = ty * W + tx;
+                if (!stamped[i]) px[i] = Darker(px[i]);
+            }
+        for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
+        {
+            int c = s.p[sy * s.w + sx]; if (c == 0) continue;
+            int tx = ox + sx, ty = oy + sy; if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
+            if (Variant != 0 && name.StartsWith("vegetation")) c = Tint(c, Variant);
+            if (name.StartsWith("vegetation/tree"))
+            {
+                // crown volume that survives overlap: lit rim on the upper-left, shaded rim along the bottom
+                bool up = sy == 0 || s.p[(sy - 1) * s.w + sx] == 0, left = sx == 0 || s.p[sy * s.w + sx - 1] == 0;
+                bool down = sy == s.h - 1 || s.p[(sy + 1) * s.w + sx] == 0, down2 = sy >= s.h - 2 || s.p[(sy + 2) * s.w + sx] == 0;
+                if (up || (left && !down)) c = Lift(c, 1.22);
+                else if (down) c = Lift(c, 0.62);
+                else if (down2) c = Lift(c, 0.8);
+            }
+            px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; spriteCols.Add(c);
+            if (name.StartsWith("buildings")) { bldCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == WindowCol) { windows.Add(ty * W + tx); windowAng.Add(angle); } }
+            else if (name.StartsWith("vegetation/tree")) treeMask[ty * W + tx] = true;
+        }
+        if (name.StartsWith("buildings"))
+        {
+            // footprint on screen (native px) for the side/back window lights
+            int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
+            for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++) if (s.p[sy * s.w + sx] != 0) { x0 = Math.Min(x0, sx); x1 = Math.Max(x1, sx); y0 = Math.Min(y0, sy); y1 = Math.Max(y1, sy); }
+            if (x1 >= 0) bRects.Add(new[]{ ox + x0, oy + y0, ox + x1, oy + y1, x + y * 7 });
+        }
+    }
+    static List<int[]> bRects = new List<int[]>(); // x0,y0,x1,y1,seed
+    public static bool StaticClouds = false;
+    // ---------- moving clouds (game side): water mask + a tileable cloud texture ----------
+    // The clouds themselves are never drawn. The game scrolls cloud_tile over the map: on land it darkens (shadow),
+    // on water (mask) it lightens faintly (reflection). Both use the same texture, so shadow and reflection move together.
+    public static void SaveCloudData(string dir)
+    {
+        using (var bmp = new Bitmap(W * 2, H * 2, PixelFormat.Format32bppArgb))
+        {
+            for (int y = 0; y < H * 2; y++) for (int x = 0; x < W * 2; x++) { bool w = kind[(y / 2) * W + x / 2] == 1 && !stamped[(y / 2) * W + x / 2]; bmp.SetPixel(x, y, w ? Color.White : Color.Black); }
+            bmp.Save(System.IO.Path.Combine(dir, "lake_map_water_mask_1x.png"), ImageFormat.Png);
+        }
+        // tileable cloud field at native resolution, stepped into 3 levels (0 clear, 128 thin, 255 thick)
+        const int T = 256;
+        using (var bmp = new Bitmap(T * 2, T * 2, PixelFormat.Format32bppArgb))
+        {
+            for (int y = 0; y < T; y++) for (int x = 0; x < T; x++)
+            {
+                // tileable fbm: sample a torus by wrapping the lattice
+                double v = 0, amp = 0.5, n = 0; int per = 4;
+                for (int o = 0; o < 4; o++) { v += TileNoise(x * per / (double)T, y * per / (double)T, per, 700 + o) * amp; n += amp; amp *= 0.5; per *= 2; }
+                v /= n;
+                int lvl = v > 0.62 ? 255 : v > 0.54 ? 128 : 0;
+                var c = Color.FromArgb(255, lvl, lvl, lvl);
+                bmp.SetPixel(x * 2, y * 2, c); bmp.SetPixel(x * 2 + 1, y * 2, c); bmp.SetPixel(x * 2, y * 2 + 1, c); bmp.SetPixel(x * 2 + 1, y * 2 + 1, c);
+            }
+            bmp.Save(System.IO.Path.Combine(dir, "cloud_tile_512.png"), ImageFormat.Png);
+        }
+    }
+    static double TileNoise(double x, double y, int per, int s)
+    {
+        int xi = (int)Math.Floor(x), yi = (int)Math.Floor(y); double fx = Smooth(x - xi), fy = Smooth(y - yi);
+        Func<int, int, double> hv = (a, b) => Hash(((a % per) + per) % per, ((b % per) + per) % per, s);
+        double a00 = hv(xi, yi), a10 = hv(xi + 1, yi), a01 = hv(xi, yi + 1), a11 = hv(xi + 1, yi + 1);
+        return a00 + (a10 - a00) * fx + (a01 - a00) * fy + (a00 - a10 - a01 + a11) * fx * fy;
+    }
+    static bool[] stamped = new bool[W * H];
+    static int ShadeOf(int c) { int best = c; double bd = 1e18; double l0 = R(c) * 0.3 + G(c) * 0.59 + B(c) * 0.11; foreach (var m in spriteCols) { double l = R(m) * 0.3 + G(m) * 0.59 + B(m) * 0.11; if (l >= l0 - 6) continue; double d = Dist2(m, Mul(c, 0.78)); if (d < bd) { bd = d; best = m; } } return best == c ? Nearest(Mul(c, 0.75)) : best; }
+    static HashSet<int> spriteCols = new HashSet<int>();
+    static int Lift(int c, double k) { int r = Math.Min(255, (int)(R(c) * k)), g = Math.Min(255, (int)(G(c) * k)), b = Math.Min(255, (int)(B(c) * k)); return unchecked((int)0xFF000000) | (r << 16) | (g << 8) | b; }
+    static HashSet<int> bldCols = new HashSet<int>(); static bool[] treeMask = new bool[W * H];
+    // forest interiors read as shaded: the deeper a tree pixel is inside the canopy mass, the darker it gets
+    public static double InnerShadeMax = 0.3;
+    static void InnerShade()
+    {
+        var dist = new int[W * H]; const int INF = 9999;
+        for (int i = 0; i < W * H; i++) dist[i] = treeMask[i] ? INF : 0;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { int i = y * W + x; if (dist[i] == 0) continue; int d = INF; if (x > 0) d = Math.Min(d, dist[i - 1] + 1); if (y > 0) d = Math.Min(d, dist[i - W] + 1); if (x > 0 && y > 0) d = Math.Min(d, dist[i - W - 1] + 1); if (x < W - 1 && y > 0) d = Math.Min(d, dist[i - W + 1] + 1); if (x == 0 || y == 0) d = Math.Min(d, 1); dist[i] = d; }
+        for (int y = H - 1; y >= 0; y--) for (int x = W - 1; x >= 0; x--) { int i = y * W + x; if (dist[i] == 0) continue; int d = dist[i]; if (x < W - 1) d = Math.Min(d, dist[i + 1] + 1); if (y < H - 1) d = Math.Min(d, dist[i + W] + 1); if (x < W - 1 && y < H - 1) d = Math.Min(d, dist[i + W + 1] + 1); if (x > 0 && y < H - 1) d = Math.Min(d, dist[i + W - 1] + 1); dist[i] = d; }
+        for (int i = 0; i < W * H; i++)
+        {
+            if (!treeMask[i] || dist[i] <= 2) continue;
+            double k = 1 - Math.Min(InnerShadeMax, (dist[i] - 2) * 0.06); // fades in from 3 px inside the edge
+            int c = Lift(px[i], k); px[i] = c; spriteCols.Add(c);
+        }
+    }
+    static int[] owner = new int[W * H]; static int curOwner = 0; static double[] clumpBack = new double[1];
+    // per-clump outline, 1px on the clump's own edge: where it meets empty ground, or a clump that sits behind it (higher on screen)
+    static void OutlineClumps()
+    {
+        var src = (int[])px.Clone();
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        {
+            int i = y * W + x, a = owner[i]; if (a <= 0) continue;
+            bool edge = false, outer = false;
+            int[] nb = { x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1 };
+            foreach (int n in nb)
+            {
+                if (n < 0) continue; int b = owner[n];
+                if (b == a) continue;
+                if (b <= 0 && !stamped[n]) { edge = true; outer = true; break; } // open ground / water
+                if (b > 0 && n == i - W && clumpBack[b] < clumpBack[a]) { edge = true; break; } // clump behind us, top edge only
+            }
+            if (edge) px[i] = outer ? Nearest(Mul(src[i], 0.4)) : ShadeOf(src[i]); // inner borders: just one shade darker
+        }
+    }
+    static Dictionary<int, int> darkCache = new Dictionary<int, int>();
+    static int Darker(int c) { int d; if (!darkCache.TryGetValue(c, out d)) { d = Nearest(Mul(c, 0.7)); darkCache[c] = d; } return d; }
+
+    // ---------- fields ----------
+    static readonly int[][] Fields = { new[]{ 236, 268, 262, 284 }, new[]{ 250, 236, 282, 252 }, new[]{ 560, 318, 596, 336 }, new[]{ 30, 150, 60, 170 }, new[]{ 600, 196, 630, 214 } }; // x0,y0,x1,y1
+    static readonly int[][] FieldCols = { new[]{ C("#6b5a3a"), C("#857048") }, new[]{ C("#58603f"), C("#6c7449") }, new[]{ C("#7a6a45"), C("#958256") } };
+    static bool InField(int x, int y) { return FieldId(x, y) >= 0; }
+    static int FieldId(int x, int y) { for (int k = 0; k < Fields.Length; k++) { var f = Fields[k]; int skew = (y - f[1]) / 3; if (x >= f[0] + skew && x <= f[2] + skew && y >= f[1] && y <= f[3]) return k; } return -1; }
+
+    // ---------- pixel rules: one fixed palette, no stray single pixels ----------
+    static List<int> master;
+    static void BuildMaster()
+    {
+        master = new List<int>();
+        Action<int[]> add = a => { foreach (var c in a) if (!master.Contains(c)) master.Add(c); };
+        add(Water); add(Ground); add(Grass); add(PathC); add(Stone); add(Roof); add(Wall);
+        foreach (var t in Trees) add(t);
+        foreach (var f in FieldCols) add(f);
+        add(new[]{ Mud, Bank, Sand, Sand2, C("#3d382e"), C("#55503f"), C("#a7b0bd"), C("#8d98a6"), C("#2c2a2a"), C("#3a2a22"), C("#2f3540"), C("#5a3a26"), C("#3b271b"), C("#c9c4b6"), C("#2c3a35"), C("#393b30"), C("#45473a") });
+    }
+    static int Nearest(int c)
+    {
+        int best = master[0]; double bd = 1e18;
+        foreach (var m in master)
+        {
+            double dr = R(c) - R(m), dg = G(c) - G(m), db = B(c) - B(m);
+            double d = dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11;
+            if (d < bd) { bd = d; best = m; }
+        }
+        return best;
+    }
+    static void Quantize() { var cache = new Dictionary<int, int>(); for (int i = 0; i < px.Length; i++) { int c = px[i], q; if (!cache.TryGetValue(c, out q)) { q = Nearest(c); cache[c] = q; } px[i] = q; } }
+    static void CleanOrphans()
+    {
+        var src = (int[])px.Clone();
+        for (int y = 1; y < H - 1; y++) for (int x = 1; x < W - 1; x++)
+        {
+            int c = src[y * W + x], same = 0; var cnt = new Dictionary<int, int>();
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+            {
+                if (dx == 0 && dy == 0) continue; int n = src[(y + dy) * W + x + dx];
+                if (n == c) same++; int v; cnt.TryGetValue(n, out v); cnt[n] = v + 1;
+            }
+            if (same == 0) { int bestC = c, bestN = 0; foreach (var kv in cnt) if (kv.Value > bestN) { bestN = kv.Value; bestC = kv.Key; } px[y * W + x] = bestC; }
+        }
+    }
+    public static int ColorCount() { var s = new HashSet<int>(px); return s.Count; }
+
+    public static int MaxClump = 10;
+    // clump species: 0 dark green, 1 teal, 2 gold, 3 ochre. Autumn clumps are whole clumps, not scattered single trees.
+    static double ClumpSpecies(double x, double y)
+    {
+        double n = Fbm(x * 0.016, y * 0.016, 51, 3), m = Fbm(x * 0.05, y * 0.05, 52, 2), r = Hash((int)x, (int)y, 54);
+        if (n > 0.6 || r < 0.12) return r < 0.06 ? 3 : 2;
+        return m > 0.52 ? 1 : 0;
+    }
+    static double LoneSpecies(double x, double y) { double r = Hash((int)x, (int)y, 55); return r < 0.25 ? 2 : (r < 0.4 ? 3 : (r < 0.7 ? 0 : 1)); }
+    static string SpeciesName(double sp, int x, int y)
+    {
+        double r = Hash(x, y, 56);
+        if (r < 0.012) return "vegetation/dead_tree";
+        int s = (int)sp;
+        if (r > 0.9) s = s >= 2 ? (s == 2 ? 3 : 2) : (s == 0 ? 1 : 0); // a little variety inside a clump, same family
+        return s == 0 ? "vegetation/tree_dark_green" : s == 1 ? "vegetation/tree_teal" : s == 2 ? "vegetation/tree_gold" : "vegetation/tree_small_ochre";
+    }
+    // whole image to one palette of n real colours (k-means on the colours used, centres snapped to existing colours)
+    // terrain 24 colours, trees 36 colours; building colours are kept as drawn (walls/roofs must not drift into tree colours)
+    static void ReducePalette(int n) { ReduceSet(14, 0); ReduceSet(28, 1); ReduceSet(8, 2); } // buildings get their own small set, so walls never become tree colours
+    static void ReduceSet(int n, int set)
+    {
+        var count = new Dictionary<int, int>(); foreach (var c in px) { int v; count.TryGetValue(c, out v); count[c] = v + 1; }
+        var cols = new List<int>();
+        foreach (var k in count.Keys)
+        {
+            int s = bldCols.Contains(k) ? 2 : (spriteCols.Contains(k) ? 1 : 0);
+            if (s == set) cols.Add(k);
+        }
+        if (cols.Count <= n) return;
+        cols.Sort((a, b) => count[b].CompareTo(count[a]));
+        var cent = new List<int> { cols[0] };
+        while (cent.Count < n) // farthest-point init weighted by frequency
+        {
+            int best = cols[0]; double bd = -1;
+            foreach (var c in cols) { double d = 1e18; foreach (var m in cent) d = Math.Min(d, Dist2(c, m)); d *= Math.Sqrt(count[c]); if (d > bd) { bd = d; best = c; } }
+            cent.Add(best);
+        }
+        var assign = new Dictionary<int, int>();
+        for (int it = 0; it < 8; it++)
+        {
+            var sr = new double[n]; var sg = new double[n]; var sb = new double[n]; var sw = new double[n];
+            foreach (var c in cols) { int bi = 0; double bd = 1e18; for (int k = 0; k < n; k++) { double d = Dist2(c, cent[k]); if (d < bd) { bd = d; bi = k; } } assign[c] = bi; double w = count[c]; sr[bi] += R(c) * w; sg[bi] += G(c) * w; sb[bi] += B(c) * w; sw[bi] += w; }
+            for (int k = 0; k < n; k++)
+            {
+                if (sw[k] == 0) continue;
+                int mean = unchecked((int)0xFF000000) | ((int)(sr[k] / sw[k]) << 16) | ((int)(sg[k] / sw[k]) << 8) | (int)(sb[k] / sw[k]);
+                int snap = cent[k]; double bd = 1e18; foreach (var c in cols) if (assign[c] == k) { double d = Dist2(c, mean); if (d < bd) { bd = d; snap = c; } }
+                cent[k] = snap;
+            }
+        }
+        for (int i = 0; i < px.Length; i++) { int c = px[i]; int a; if (assign.TryGetValue(c, out a)) px[i] = cent[a]; }
+    }
+    // camera focus: centre stays sharp, the outside gets progressively blurrier (box blur radius 1..3 by distance).
+    // Blurred colours are snapped back to the image's own palette, so the colour count does not grow.
+    public static double TiltBand = 0.2; public static bool Focus = false; public static double FocusRx = 0.44, FocusRy = 0.42, FocusCx = 0.5, FocusCy = 0.48;
+    static void FocusBlur()
+    {
+        var pal = new List<int>(new HashSet<int>(px)); var snap = new Dictionary<int, int>();
+        Func<int, int> toPal = c => { int q; if (snap.TryGetValue(c, out q)) return q; int best = pal[0]; double bd = 1e18; foreach (var m in pal) { double d = Dist2(c, m); if (d < bd) { bd = d; best = m; } } snap[c] = best; return best; };
+        var src = (int[])px.Clone();
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        {
+            double d = Math.Abs(y / (double)H - FocusCy) / TiltBand; // tilt-shift: only the vertical distance from the sharp band counts
+            if (d < 1.0) continue;
+            double sigma = Math.Min(2.6, (d - 1.0) * 1.6); if (sigma < 0.35) continue; // grows smoothly toward top and bottom
+            int r = (int)Math.Ceiling(sigma * 2);
+            double sr = 0, sg = 0, sb = 0, n = 0;
+            for (int oy = -r; oy <= r; oy++) for (int ox = -r; ox <= r; ox++)
+            {
+                int xx = Math.Max(0, Math.Min(W - 1, x + ox)), yy = Math.Max(0, Math.Min(H - 1, y + oy)); int c = src[yy * W + xx];
+                double w = Math.Exp(-(ox * ox + oy * oy) / (2 * sigma * sigma));
+                sr += R(c) * w; sg += G(c) * w; sb += B(c) * w; n += w;
+            }
+            int avg = unchecked((int)0xFF000000) | ((int)(sr / n) << 16) | ((int)(sg / n) << 8) | (int)(sb / n);
+            px[y * W + x] = toPal(avg);
+        }
+    }
+    // ---------- tone match to the game's current background (Reinhard transfer in Lab, per area) ----------
+    public static string ToneRef = null; public static double ToneStrength = 0.85, ToneChroma = 0.9;
+    static void Lab(int c, out double L, out double A, out double Bb)
+    {
+        Func<double, double> lin = v => { v /= 255.0; return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4); };
+        double r = lin(R(c)), g = lin(G(c)), b = lin(B(c));
+        double X = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047, Y = r * 0.2126 + g * 0.7152 + b * 0.0722, Z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883;
+        Func<double, double> f = t => t > 0.008856 ? Math.Pow(t, 1 / 3.0) : 7.787 * t + 16 / 116.0;
+        double fx = f(X), fy = f(Y), fz = f(Z); L = 116 * fy - 16; A = 500 * (fx - fy); Bb = 200 * (fy - fz);
+    }
+    static int FromLab(double L, double A, double Bb)
+    {
+        double fy = (L + 16) / 116, fx = fy + A / 500, fz = fy - Bb / 200;
+        Func<double, double> fi = t => t * t * t > 0.008856 ? t * t * t : (t - 16 / 116.0) / 7.787;
+        double X = fi(fx) * 0.95047, Y = fi(fy), Z = fi(fz) * 1.08883;
+        double r = X * 3.2406 - Y * 1.5372 - Z * 0.4986, g = -X * 0.9689 + Y * 1.8758 + Z * 0.0415, b = X * 0.0557 - Y * 0.2040 + Z * 1.0570;
+        Func<double, int> gam = v => { v = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.Pow(Math.Max(0, v), 1 / 2.4) - 0.055; return Math.Max(0, Math.Min(255, (int)Math.Round(v * 255))); };
+        return unchecked((int)0xFF000000) | (gam(r) << 16) | (gam(g) << 8) | gam(b);
+    }
+    // reference classes by hue in the old background: 0 water (cyan/blue), 1 foliage (greens), 2 stone/ground (purples, greys)
+    static int RefClass(int c)
+    {
+        double r = R(c) / 255.0, g = G(c) / 255.0, b = B(c) / 255.0, mx = Math.Max(r, Math.Max(g, b)), mn = Math.Min(r, Math.Min(g, b)), d = mx - mn;
+        double s = mx > 0 ? d / mx : 0, h = 0;
+        if (d > 0) { if (mx == r) h = 60 * (((g - b) / d) % 6); else if (mx == g) h = 60 * ((b - r) / d + 2); else h = 60 * ((r - g) / d + 4); }
+        if (h < 0) h += 360;
+        if (s > 0.25 && h >= 165 && h <= 215) return 0;
+        if (s > 0.2 && h >= 60 && h < 165) return 1;
+        return 2;
+    }
+    static void ToneMatch()
+    {
+        if (string.IsNullOrEmpty(ToneRef)) return;
+        var st = new double[3, 6]; var cnt = new double[3];
+        using (var bmp = new Bitmap(ToneRef))
+            for (int y = 0; y < bmp.Height; y += 2) for (int x = 0; x < bmp.Width; x += 2)
+            {
+                int c = bmp.GetPixel(x, y).ToArgb(); int k = RefClass(c); double L, A, Bb; Lab(c, out L, out A, out Bb);
+                st[k, 0] += L; st[k, 1] += A; st[k, 2] += Bb; st[k, 3] += L * L; st[k, 4] += A * A; st[k, 5] += Bb * Bb; cnt[k]++;
+            }
+        var refM = new double[3, 3]; var refS = new double[3, 3];
+        for (int k = 0; k < 3; k++) for (int j = 0; j < 3; j++) { double m = st[k, j] / Math.Max(1, cnt[k]); refM[k, j] = m; refS[k, j] = Math.Sqrt(Math.Max(1e-6, st[k, j + 3] / Math.Max(1, cnt[k]) - m * m)); }
+        // source classes in the new map: 0 water, 1 trees, 2 ground/plaza/paths; buildings untouched
+        Func<int, int> cls = i => bldPix(i) ? -1 : kind[i] == 1 && !stamped[i] ? 0 : treeMask[i] ? 1 : 2;
+        var sm = new double[3, 6]; var sc = new double[3];
+        for (int i = 0; i < px.Length; i++) { int k = cls(i); if (k < 0) continue; double L, A, Bb; Lab(px[i], out L, out A, out Bb); sm[k, 0] += L; sm[k, 1] += A; sm[k, 2] += Bb; sm[k, 3] += L * L; sm[k, 4] += A * A; sm[k, 5] += Bb * Bb; sc[k]++; }
+        var srcM = new double[3, 3]; var srcS = new double[3, 3];
+        for (int k = 0; k < 3; k++) for (int j = 0; j < 3; j++) { double m = sm[k, j] / Math.Max(1, sc[k]); srcM[k, j] = m; srcS[k, j] = Math.Sqrt(Math.Max(1e-6, sm[k, j + 3] / Math.Max(1, sc[k]) - m * m)); }
+        var cache = new Dictionary<long, int>();
+        for (int i = 0; i < px.Length; i++)
+        {
+            int k = cls(i); if (k < 0) continue; int c = px[i]; long key = ((long)k << 32) | (uint)c; int o;
+            if (!cache.TryGetValue(key, out o))
+            {
+                double L, A, Bb; Lab(c, out L, out A, out Bb);
+                double L2 = (L - srcM[k, 0]) * Math.Min(1.4, refS[k, 0] / srcS[k, 0]) + refM[k, 0];
+                double A2 = ((A - srcM[k, 1]) * Math.Min(1.6, refS[k, 1] / srcS[k, 1]) + refM[k, 1]) * ToneChroma;
+                double B2 = ((Bb - srcM[k, 2]) * Math.Min(1.6, refS[k, 2] / srcS[k, 2]) + refM[k, 2]) * ToneChroma;
+                L2 = L + (L2 - L) * ToneStrength; A2 = A + (A2 - A) * ToneStrength; B2 = Bb + (B2 - Bb) * ToneStrength;
+                o = FromLab(L2, A2, B2); cache[key] = o;
+            }
+            px[i] = o; if (k == 1) spriteCols.Add(o);
+        }
+    }
+    // ---------- window lights (for night / dark rain): a separate overlay layer the game can fade in ----------
+    static List<int> windows = new List<int>(); static List<int> windowAng = new List<int>();
+    static readonly int WindowCol = unchecked((int)0xFF302E29); // the pack's window/door colour
+    // Light follows the direction the windows face: a cone thrown onto the ground in front of the wall,
+    // fading with distance; the building behind the window gets only a 1px glow. Intensity is stepped (pixel art).
+    public static double LightLen = 13, LightSpread = 0.55;
+    public static void SaveLights(string dir)
+    {
+        var I = new double[W * H];
+        for (int n = 0; n < windows.Count; n++)
+        {
+            int i0 = windows[n], x0 = i0 % W, y0 = i0 / W, ang = windowAng[n];
+            // facing on screen: front (0) = down; +45 = down-right; 315 = down-left; 90/270 = sideways; 135..225 = away (little light)
+            double rad = ang * Math.PI / 180.0; double fx = Math.Sin(rad), fy = Math.Cos(rad);
+            double strength = fy < -0.2 ? 0.35 : 1.0; // windows facing away from the camera spill little visible light
+            if (fy < 0) fy = 0.25;                     // still cast toward the viewer side a bit
+            double len = Math.Sqrt(fx * fx + fy * fy); fx /= len; fy /= len;
+            I[i0] = Math.Max(I[i0], 1.0);
+            int R0 = (int)LightLen + 2;
+            for (int dy = -2; dy <= R0; dy++) for (int dx = -R0; dx <= R0; dx++)
+            {
+                int x = x0 + dx, y = y0 + dy; if (x < 0 || y < 0 || x >= W || y >= H) continue; int j = y * W + x;
+                double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx), v;
+                if (Math.Max(Math.Abs(dx), Math.Abs(dy)) <= 1) v = 0.6;                       // glow right around the window
+                else if (along <= 0) continue;                                                 // nothing behind the wall
+                else
+                {
+                    double half = 1.0 + along * LightSpread; if (lat > half + 0.5) continue;
+                    v = (1 - along / LightLen) * (lat > half - 0.5 ? 0.6 : 1.0);
+                    if (v <= 0) continue;
+                    bool ownWall = stamped[j] && !treeMask[j] && bldCols.Contains(px[j]) && along < 3;
+                    if (ownWall) v *= 0.3;
+                }
+                v *= strength;
+                I[j] = Math.Max(I[j], v); // brightest source wins (no blown-out sums)
+            }
+        }
+        // windows / doors on the other walls (left, right, back): not visible from this camera, but their light
+        // falls on the ground beside and behind the building. Each wall gets one with some probability.
+        foreach (var r in bRects)
+        {
+            int bx0 = r[0], by0 = r[1], bx1 = r[2], by1 = r[3], seed = r[4];
+            int midY = (by0 + by1) / 2 + 1, midX = (bx0 + bx1) / 2;
+            var em = new List<double[]>(); // x, y, dirx, diry, strength
+            if (Hash(seed, 1, 301) < 0.75) em.Add(new double[]{ bx0 - 1, midY, -1, 0.15, 0.75 });
+            if (Hash(seed, 2, 302) < 0.75) em.Add(new double[]{ bx1 + 1, midY, 1, 0.15, 0.75 });
+            if (Hash(seed, 3, 303) < 0.6) em.Add(new double[]{ midX, by0 - 1, 0, -1, 0.55 });
+            foreach (var e in em)
+            {
+                double fx = e[2], fy = e[3], l = Math.Sqrt(fx * fx + fy * fy); fx /= l; fy /= l; double len = LightLen * 0.8;
+                int R0 = (int)len + 2;
+                for (int dy = -R0; dy <= R0; dy++) for (int dx = -R0; dx <= R0; dx++)
+                {
+                    int x = (int)e[0] + dx, y = (int)e[1] + dy; if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                    if (x >= bx0 && x <= bx1 && y >= by0 && y <= by1) continue;            // not on its own building
+                    double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx); if (along <= 0) continue;
+                    double half = 1.0 + along * LightSpread; if (lat > half + 0.5) continue;
+                    double v = (1 - along / len) * (lat > half - 0.5 ? 0.6 : 1.0) * e[4]; if (v <= 0) continue;
+                    int j = y * W + x; I[j] = Math.Max(I[j], v);
+                }
+            }
+        }
+        // step the intensity into a few bands
+        Func<double, double> step = v => v >= 0.95 ? 1.0 : v >= 0.6 ? 0.62 : v >= 0.38 ? 0.4 : v >= 0.18 ? 0.22 : v >= 0.07 ? 0.1 : 0;
+        for (int j = 0; j < I.Length; j++) I[j] = step(I[j]);
+        int warm = C("#ffc070");
+        // export: light map for an additive layer in the game (RGB = warm light, A = intensity)
+        using (var bmp = new Bitmap(W * 2, H * 2, PixelFormat.Format32bppArgb))
+        {
+            for (int y = 0; y < H * 2; y++) for (int x = 0; x < W * 2; x++) { double v = I[(y / 2) * W + x / 2]; bmp.SetPixel(x, y, Color.FromArgb((int)(v * 255), R(warm), G(warm), B(warm))); }
+            bmp.Save(System.IO.Path.Combine(dir, "lake_map_lights_1x.png"), ImageFormat.Png);
+        }
+        // previews: the map darkened, then lit by the light map (surfaces keep their own texture, tinted warm)
+        foreach (var mode in new[] { "rain", "night" })
+        {
+            double dark = mode == "rain" ? 0.42 : 0.62; int tint = mode == "rain" ? C("#1e2836") : C("#0d1222"); double li = mode == "rain" ? 0.85 : 1.0;
+            var outPx = new int[W * H];
+            for (int j = 0; j < W * H; j++)
+            {
+                int c0 = px[j]; int c = Mix(c0, tint, dark); double v = I[j] * li;
+                if (v > 0)
+                {
+                    if (v >= 0.99) c = C("#ffe39a"); // the lit window itself
+                    else
+                    {
+                        // light the ORIGINAL surface colour back up, warm-tinted, in proportion to the intensity
+                        double k = Math.Min(1, v * 1.25);
+                        int lit = unchecked((int)0xFF000000) | (Math.Min(255, (int)(R(c0) * 1.15 + 24)) << 16) | (Math.Min(255, (int)(G(c0) * 0.98 + 10)) << 8) | Math.Min(255, (int)(B(c0) * 0.62));
+                        c = Mix(c, lit, k);
+                    }
+                }
+                outPx[j] = c;
+            }
+            var keep = px; px = outPx; Save(System.IO.Path.Combine(dir, "lake_map_" + mode + "_preview_1x.png"), 2); px = keep;
+        }
+    }
+    static bool bldPix(int i) { return stamped[i] && !treeMask[i] && bldCols.Contains(px[i]); }
+    static double Dist2(int a, int b) { double dr = R(a) - R(b), dg = G(a) - G(b), db = B(a) - B(b); return dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11; }
+    // variants come in patches (low-frequency noise) so neighbouring trees share a shade, with a little per-tree jitter
+    static int TreeVariant(string nm, double x, double y)
+    {
+        double n = Fbm(x * 0.03 + 7, y * 0.03, 61, 2), r = Hash((int)x, (int)y, 62);
+        if (nm.Contains("gold") || nm.Contains("ochre"))
+        {
+            if (n > 0.58) return r < 0.7 ? 4 : 5;   // orange patches with some rust
+            if (n < 0.4) return r < 0.5 ? 5 : 0;    // rust-brown patches
+            return r < 0.25 ? 4 : 0;
+        }
+        if (nm.Contains("dead")) return 0;
+        if (n > 0.6) return r < 0.6 ? 1 : 6;        // lighter / olive groves
+        if (n < 0.4) return r < 0.6 ? 2 : 3;        // darker / cooler groves
+        return r < 0.15 ? 6 : (r > 0.88 ? 2 : 0);
+    }
+    static string TreeSprite(double x, double y)
+    {
+        double n = Fbm(x * 0.016, y * 0.016, 51, 3), m = Fbm(x * 0.05, y * 0.05, 52, 2), r = Hash((int)x, (int)y, 53);
+        if (r < 0.015) return "vegetation/dead_tree";
+        if (n > 0.64) return "vegetation/tree_gold";
+        if (n > 0.59) return r < 0.5 ? "vegetation/tree_small_ochre" : "vegetation/tree_gold";
+        if (r < 0.06) return "vegetation/tree_small_ochre";
+        return m > 0.55 ? "vegetation/tree_teal" : "vegetation/tree_dark_green";
+    }
+    static double TreeR(double x, double y) { return 3.0 + Hash((int)(x * 7), (int)(y * 7), 2) * 2.6 + (Fbm(x * 0.02, y * 0.02, 22, 2) - 0.5) * 2; }
+
+    static int[] Species(double x, double y)
+    {
+        double n = Fbm(x * 0.016, y * 0.016, 51, 3), m = Fbm(x * 0.05, y * 0.05, 52, 2), r = Hash((int)x, (int)y, 53);
+        int s;
+        if (n > 0.6) s = 3; else if (n > 0.53) s = 2; else if (n > 0.49 && m > 0.5) s = 4; else s = m > 0.55 ? 1 : 0;
+        if (r < 0.08) s = 2 + (int)(r * 37) % 3; else if (r > 0.94) s = 0;
+        return Trees[s];
+    }
+
+    static void Put(int x, int y, int c) { x = (x + OX) / 2; y = (y + OY) / 2; if (x >= 0 && y >= 0 && x < W && y < H) { px[y * W + x] = c; if (W < 640) stamped[y * W + x] = true; } }
+
+    static bool Land(int i) { return kind[i] != 1; }
+    // rule: where two different ground colours meet, interlock 2x2 pixel clumps instead of a straight cut
+    static void BlendEdges()
+    {
+        var src = (int[])px.Clone();
+        for (int y = 0; y < H - 1; y++) for (int x = 0; x < W - 1; x++)
+        {
+            int i = y * W + x; if (!Land(i) || kind[i] == 3 || kind[i] == 2) continue;
+            int r = i + 1, d = i + W;
+            bool okR = Land(r) && kind[r] != 3 && kind[r] != 2 && src[r] != src[i];
+            bool okD = Land(d) && kind[d] != 3 && kind[d] != 2 && src[d] != src[i];
+            if (wdist[i] < 2.5) continue; // keep the shore bands crisp
+            if (okR && Hash(x >> 1, y >> 1, 401) < 0.4) px[i] = src[r];
+            else if (okD && Hash(x >> 1, y >> 1, 402) < 0.4) px[i] = src[d];
+        }
+    }
+    // rule: paths are clearly separated from the ground: 1px worn edge, darker on the lower/right side
+    static void PathEdges()
+    {
+        var src = (int[])px.Clone();
+        for (int y = 1; y < H - 1; y++) for (int x = 1; x < W - 1; x++)
+        {
+            int i = y * W + x; if (kind[i] != 3) continue;
+            int[] nb = { i + W, i + 1, i - W, i - 1 };
+            for (int k = 0; k < 4; k++) { int n = nb[k]; if (kind[n] == 3 || kind[n] == 1 || kind[n] == 2) continue; px[n] = k < 2 ? Ground[0] : Ground[1]; }
+        }
+    }
+    // rule: a clump of objects (trees, buildings) gets one dark outline around the clump, none inside it
+    static void OutlineClusters(int minArea)
+    {
+        var comp = new int[W * H]; int id = 0; var area = new List<int> { 0 };
+        var stack = new Stack<int>();
+        for (int i = 0; i < W * H; i++)
+        {
+            if (!stamped[i] || comp[i] != 0) continue;
+            id++; int a = 0; stack.Push(i); comp[i] = id;
+            while (stack.Count > 0)
+            {
+                int j = stack.Pop(); a++; int jx = j % W, jy = j / W;
+                for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+                {
+                    int nx = jx + dx, ny = jy + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+                    int n = ny * W + nx; if (stamped[n] && comp[n] == 0) { comp[n] = id; stack.Push(n); }
+                }
+            }
+            area.Add(a);
+        }
+        var src = (int[])px.Clone();
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        {
+            int i = y * W + x; if (stamped[i]) continue;
+            int[] nb = { x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1 };
+            foreach (int n in nb)
+            {
+                if (n < 0 || !stamped[n] || owner[n] > 0 || area[comp[n]] < minArea) continue;
+                px[i] = Nearest(Mul(src[n], 0.42)); break;
+            }
+        }
+    }
+    // rule: objects close to the water are mirrored on the surface, darker and tinted to the water, with a slight ripple
+    static void Reflections(int maxLen)
+    {
+        var src = (int[])px.Clone(); var tint = new Dictionary<int, int>();
+        for (int x = 0; x < W; x++) for (int y = 1; y < H; y++)
+        {
+            int i = y * W + x; if (kind[i] != 1) continue;
+            int s = -1; for (int k = 1; k <= maxLen && y - k >= 0; k++) if (kind[(y - k) * W + x] != 1) { s = y - k + 1; break; }
+            if (s < 0) continue;
+            int dist = y - s; if (dist < 2) continue;              // keep the bank shadow line
+            int sy = s - 1 - (dist - 2), sx = x + (((y >> 1) & 1) == 0 ? 0 : 1); // mirror around the shoreline, 1px ripple every other pair of rows
+            if (sy < 0 || sx >= W) continue;
+            int si = sy * W + sx; if (!stamped[si]) continue;
+            int c = src[si], t;
+            if (!tint.TryGetValue(c, out t)) { t = Nearest(Mix(Mul(c, 0.8), Water[1], 0.55)); tint[c] = t; }
+            px[i] = t;
+        }
+    }
+    static int Get(int x, int y) { x /= 2; y /= 2; return (x >= 0 && y >= 0 && x < W && y < H) ? px[y * W + x] : 0; }
+    static bool WaterAt(int x, int y) { x = (x + OX) / 2; y = (y + OY) / 2; return x >= 0 && y >= 0 && x < W && y < H && kind[y * W + x] == 1; }
+    static void Downsample()
+    {
+        int nw = W / 2, nh = H / 2; var np = new int[nw * nh]; var nk = new byte[nw * nh]; var nd = new float[nw * nh];
+        for (int y = 0; y < nh; y++) for (int x = 0; x < nw; x++)
+        {
+            int a = px[(2 * y) * W + 2 * x], b = px[(2 * y) * W + 2 * x + 1], c = px[(2 * y + 1) * W + 2 * x], d = px[(2 * y + 1) * W + 2 * x + 1];
+            int pick = a; if (b == c || b == d) pick = b; else if (c == d) pick = c; // majority of the 2x2 block
+            np[y * nw + x] = pick; nk[y * nw + x] = kind[(2 * y) * W + 2 * x]; nd[y * nw + x] = wdist[(2 * y) * W + 2 * x] / 2f;
+        }
+        W = nw; H = nh; px = np; kind = nk; wdist = nd; stamped = new bool[W * H]; owner = new int[W * H]; treeMask = new bool[W * H];
+    }
+
+    static void DrawTree(double cx, double cy)
+    {
+        double r = TreeR(cx, cy); var pal = Species(cx, cy);
+        double ccy = cy - r * 0.55; // crown centre a bit above the base (oblique)
+        int ri = (int)Math.Ceiling(r + 1);
+        for (int dy = -ri; dy <= ri; dy++) for (int dx = -ri; dx <= ri; dx++)
+        {
+            double e = 1 + (Hash((int)(cx * 3) + dx, (int)(cy * 3) + dy, 61) - 0.5) * 0.35;
+            double nx = dx / r, ny = dy / (r * 0.92);
+            double d2 = nx * nx + ny * ny; if (d2 > e) continue;
+            // light from top-left
+            double s = -(nx * 0.55 + ny * 0.85) + (Hash((int)cx + dx * 3, (int)cy + dy * 3, 62) - 0.5) * 0.5;
+            int lv;
+            if (d2 > e * 0.82 && ny > 0) lv = 0;
+            else if (s > 0.55) lv = 4; else if (s > 0.15) lv = 3; else if (s > -0.35) lv = 2; else lv = 1;
+            Put((int)Math.Round(cx + dx), (int)Math.Round(ccy + dy), pal[lv]);
+        }
+    }
+
+    static void DrawHouse(int[] h)
+    {
+        int x0 = h[0] - h[2] / 2, x1 = x0 + h[2], yb = h[1], wallH = h[3], roofH = h[4]; bool tower = h[5] == 1;
+        // drop shadow right/below
+        for (int y = yb - wallH - roofH + 2; y <= yb + 1; y++) for (int x = x1; x <= x1 + 2; x++) if (x < W && y >= 0 && y < H) px[y * W + x] = Mul(px[y * W + x], 0.65);
+        for (int x = x0 + 1; x <= x1 + 2; x++) { int y = yb + 1; if (x < W && y < H) px[y * W + x] = Mul(px[y * W + x], 0.7); }
+        // wall
+        for (int y = yb - wallH; y <= yb; y++) for (int x = x0; x < x1; x++)
+        {
+            int c = Wall[2]; if (x == x0) c = Wall[3]; if (x == x1 - 1) c = Wall[1]; if (y == yb) c = Wall[0];
+            if (tower && (x - x0) % 4 == 2 && (y - (yb - wallH)) % 5 == 2) c = C("#2c2a2a");
+            Put(x, y, c);
+        }
+        if (!tower) Put(x0 + h[2] / 2, yb - 1, C("#3a2a22")); Put(x0 + h[2] / 2, yb - 2, C("#3a2a22"));
+        if (!tower) { Put(x0 + 2, yb - 2, C("#2f3540")); Put(x1 - 3, yb - 2, C("#2f3540")); }
+        // roof (seen from above): back slope darker, ridge highlight, front slope lighter
+        int ry0 = yb - wallH - roofH, ry1 = yb - wallH - 1;
+        for (int y = ry0; y <= ry1; y++) for (int x = x0 - 1; x <= x1; x++)
+        {
+            double t = (y - ry0) / (double)Math.Max(1, roofH - 1);
+            int c = t < 0.38 ? Roof[2] : Roof[3];
+            if (Math.Abs(t - 0.38) < 0.12) c = Roof[4];
+            if (x == x0 - 1 || x == x1) c = Roof[1];
+            if (y == ry1) c = Roof[0];
+            if (tower) { c = t < 0.5 ? Wall[3] : Wall[2]; if (y == ry0 && (x - x0) % 2 == 0) c = Wall[1]; if (x == x1) c = Wall[1]; if (y == ry1) c = Wall[0]; }
+            Put(x, y, c);
+        }
+        if (!tower && h[2] >= 12) { int chx = x0 + h[2] - 4; Put(chx, ry0 - 1, Wall[1]); Put(chx, ry0, Wall[1]); Put(chx + 1, ry0 - 1, Wall[0]); Put(chx + 1, ry0, Wall[0]); }
+        if (tower) { int cx = (x0 + x1) / 2; for (int y = ry0 - 4; y < ry0; y++) for (int x = cx - 3; x <= cx + 3; x++) { double t = (y - (ry0 - 4)) / 3.0; Put(x, y, Math.Abs(x - cx) <= (int)(t * 3) ? (t < 0.6 ? Roof[4] : Roof[2]) : px[Math.Max(0, Math.Min(W * H - 1, y * W + x))]); } }
+    }
+
+    // low stone curtain wall around a court (top face light, front face dark), gate gap at bottom centre
+    static void DrawCourt(int x0, int y0, int x1, int y1)
+    {
+        int gate = (x0 + x1) / 2;
+        for (int y = y0 + 1; y < y1; y++) for (int x = x0 + 1; x < x1; x++) Put(x, y, (Hash(x / 8, y / 6, 90) < 0.2) ? Stone[1] : PathC[0]);
+        Action<int, int, bool> wallPx = (x, y, horiz) => { Put(x, y - 3, Stone[3]); Put(x, y - 2, Stone[2]); Put(x, y - 1, Stone[1]); Put(x, y, Stone[0]); if (horiz && x % 3 == 0) Put(x, y - 4, Stone[2]); };
+        for (int x = x0; x <= x1; x++) { wallPx(x, y0, true); if (Math.Abs(x - gate) > 4) wallPx(x, y1, true); }
+        for (int y = y0; y <= y1; y++) { wallPx(x0, y, false); wallPx(x1, y, false); }
+        for (int x = gate - 4; x <= gate + 4; x++) Put(x, y1 + 1, PathC[1]);
+    }
+
+    static void DrawBridge(double[] b)
+    {
+        double len = Math.Sqrt((b[2] - b[0]) * (b[2] - b[0]) + (b[3] - b[1]) * (b[3] - b[1])); int n = (int)(len * 2);
+        for (int s = 0; s <= n; s++)
+        {
+            double t = s / (double)n, x = b[0] + (b[2] - b[0]) * t, y = b[1] + (b[3] - b[1]) * t;
+            double arch = Math.Sin(t * Math.PI) * 3; // humped
+            for (int w = -(int)b[4] / 2; w <= (int)b[4] / 2; w++)
+            {
+                int xx = (int)Math.Round(x + w * 0.55), yy = (int)Math.Round(y - w * 0.85 - arch);
+                int c = Stone[2]; if (Math.Abs(w) == (int)b[4] / 2) c = Stone[3]; if (w == (int)b[4] / 2) c = Stone[1];
+                Put(xx, yy, c);
+                // underside shadow onto water
+                int sy = yy + 6; if (WaterAt(xx, sy)) Put(xx, sy, Water[0]);
+            }
+        }
+    }
+
+    static void DrawBoat(int x, int y)
+    {
+        if (!WaterAt(x, y)) return;
+        for (int dx = -3; dx <= 3; dx++) { Put(x + dx, y, C("#5a3a26")); Put(x + dx, y + 1, C("#3b271b")); }
+        Put(x - 4, y, C("#6b4630")); Put(x + 4, y, C("#6b4630")); Put(x, y - 1, C("#c9c4b6")); Put(x, y - 2, C("#c9c4b6"));
+        
+    }
+
+    static void Save(string path, int scale)
+    {
+        using (var bmp = new Bitmap(W * scale, H * scale, PixelFormat.Format32bppArgb))
+        {
+            var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            var row = new int[bmp.Width];
+            for (int y = 0; y < bmp.Height; y++)
+            {
+                for (int x = 0; x < bmp.Width; x++) row[x] = px[(y / scale) * W + x / scale];
+                System.Runtime.InteropServices.Marshal.Copy(row, 0, data.Scan0 + y * data.Stride, bmp.Width);
+            }
+            bmp.UnlockBits(data); bmp.Save(path, ImageFormat.Png);
+        }
+    }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>구름 미리보기</title>
+<style>
+  :root { --bg:#14161c; --fg:#e8e6e1; --dim:#9aa0a8; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; }
+  header { display:flex; gap:12px; align-items:center; padding:10px 16px; flex-wrap:wrap; }
+  button { background:#2a2f3a; color:var(--fg); border:1px solid #3a4150; border-radius:6px; padding:6px 12px; cursor:pointer; }
+  button.on { background:#4a5a7a; }
+  .wrap { overflow:auto; padding:0 16px 16px; }
+  canvas { image-rendering: pixelated; width:880px; height:900px; max-width:100%; height:auto; display:block; }
+  small { color:var(--dim); }
+</style></head>
+<body>
+<header>
+  <b>가상 구름 (그림자 + 물 비침)</b>
+  <button data-m="day" class="on">낮</button><button data-m="rain">어두운 비</button><button data-m="night">밤</button>
+  <button id="pause">일시정지</button>
+  <small>구름 자체는 그리지 않고, 땅에는 그림자, 물에는 옅은 비침만 지나가요.</small>
+</header>
+<div class="wrap"><canvas id="c" width="440" height="450"></canvas></div>
+<script>
+const W = 440, H = 450, T = 256;
+const files = { day: 'lake_map_1x.png', rain: 'lake_map_rain_preview_1x.png', night: 'lake_map_night_preview_1x.png', mask: 'lake_map_water_mask_1x.png', cloud: 'cloud_tile_512.png' };
+const imgs = {};
+function load(k, src) { return new Promise(r => { const i = new Image(); i.onload = () => { imgs[k] = i; r(); }; i.src = src; }); }
+function native(img, w, h) { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d'); g.imageSmoothingEnabled = false; g.drawImage(img, 0, 0, w, h); return g.getImageData(0, 0, w, h).data; }
+let mode = 'day', paused = false, t0 = performance.now(), tp = 0;
+Promise.all(Object.entries(files).map(([k, f]) => load(k, f))).then(() => {
+  const base = { day: native(imgs.day, W, H), rain: native(imgs.rain, W, H), night: native(imgs.night, W, H) };
+  const mask = native(imgs.mask, W, H), cloud = native(imgs.cloud, T, T);
+  const ctx = document.getElementById('c').getContext('2d'); const out = ctx.createImageData(W, H);
+  // shadow strength / reflection strength per mode (night: shadows barely show, reflections faint)
+  const P = { day: { sh: [1, 0.88, 0.76], rf: [0, 0.16, 0.3] }, rain: { sh: [1, 0.92, 0.84], rf: [0, 0.1, 0.18] }, night: { sh: [1, 0.96, 0.92], rf: [0, 0.06, 0.1] } };
+  const sky = [138, 150, 168];
+  function frame(now) {
+    if (!paused) tp = (now - t0) / 1000;
+    const sx = Math.floor(tp * 7), sy = Math.floor(tp * 2.5);           // wind: drift right and slightly down
+    const b = base[mode], p = P[mode], o = out.data;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4, water = mask[i] > 128;
+      let r = b[i], g = b[i + 1], bl = b[i + 2];
+      if (water) {
+        // reflection: clouds overhead mirror on the surface (sampled away from the shadow so they don't line up)
+        const cx = ((x - sx + 97) % T + T) % T, cy = ((-y + sy + 41) % T + T) % T;
+        const lv = cloud[(cy * T + cx) * 4]; const k = lv > 200 ? p.rf[2] : lv > 64 ? p.rf[1] : 0;
+        r += (sky[0] - r) * k; g += (sky[1] - g) * k; bl += (sky[2] - bl) * k;
+      } else {
+        const cx = ((x - sx) % T + T) % T, cy = ((y - sy) % T + T) % T;
+        const lv = cloud[(cy * T + cx) * 4]; const k = lv > 200 ? p.sh[2] : lv > 64 ? p.sh[1] : 1;
+        r *= k; g *= k; bl *= k;
+      }
+      o[i] = r; o[i + 1] = g; o[i + 2] = bl; o[i + 3] = 255;
+    }
+    ctx.putImageData(out, 0, 0);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  document.querySelectorAll('button[data-m]').forEach(bt => bt.onclick = () => { mode = bt.dataset.m; document.querySelectorAll('button[data-m]').forEach(x => x.classList.toggle('on', x === bt)); });
+  document.getElementById('pause').onclick = e => { paused = !paused; if (!paused) t0 = performance.now() - tp * 1000; e.target.textContent = paused ? '재생' : '일시정지'; };
+});
+</script>
+</body></html>
