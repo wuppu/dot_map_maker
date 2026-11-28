@@ -163,6 +163,59 @@ public static class DotMapMaker
     static List<object[]> genB = new List<object[]>(); // name, angle, x, y (core coords)
     static int manorX = 85, manorY = 84;               // manor court centre (core coords)
     static bool WaterAt0(double x, double y) { return IsWaterShape((int)x, (int)y); }
+
+    // ---------- roads and water (random layout) ----------
+    public static double MaxBridge = 140;   // longest water crossing a bridge may span (core px); wider water is avoided
+    // Water runs along one road segment (core coords): { u0, u1, length, crossing (1: water on both sides at most of the
+    // run), touches the segment start (1/0), touches the segment end (1/0) }.
+    static List<double[]> WaterRuns(double[] g)
+    {
+        var runs = new List<double[]>();
+        double len = Math.Sqrt((g[2] - g[0]) * (g[2] - g[0]) + (g[3] - g[1]) * (g[3] - g[1])); if (len < 1e-6) return runs;
+        double dx0 = (g[2] - g[0]) / len, dy0 = (g[3] - g[1]) / len;
+        int steps = (int)(len / 2) + 1, rs = -1;
+        for (int s = 0; s <= steps; s++)
+        {
+            double u = s / (double)steps; bool w = WaterAt0(g[0] + (g[2] - g[0]) * u, g[1] + (g[3] - g[1]) * u);
+            if (w && rs < 0) rs = s;
+            if ((!w || s == steps) && rs >= 0)
+            {
+                double runLen = (s - rs) * len / steps;
+                // a real crossing has water on BOTH sides of the road along the run (checked at a quarter, half, three quarters)
+                int hits = 0;
+                for (int q = 1; q <= 3; q++)
+                {
+                    double um = (rs + (s - rs) * q / 4.0) / steps, cx = g[0] + (g[2] - g[0]) * um, cy = g[1] + (g[3] - g[1]) * um;
+                    if (WaterAt0(cx - dy0 * 12, cy + dx0 * 12) && WaterAt0(cx + dy0 * 12, cy - dx0 * 12)) hits++;
+                }
+                runs.Add(new[]{ rs / (double)steps, s / (double)steps, runLen, hits >= 2 ? 1.0 : 0.0, rs == 0 ? 1.0 : 0.0, (w && s == steps) ? 1.0 : 0.0 });
+                rs = -1;
+            }
+        }
+        return runs;
+    }
+    // price of a two-segment road: its length plus what its water costs
+    static double RoadCost(double[][] seg)
+    {
+        double cost = 0;
+        for (int i = 0; i < seg.Length; i++)
+        {
+            var g = seg[i]; cost += Math.Sqrt((g[2] - g[0]) * (g[2] - g[0]) + (g[3] - g[1]) * (g[3] - g[1]));
+            foreach (var run in WaterRuns(g))
+            {
+                bool atBend = (i == 0 && run[5] > 0.5) || (i == 1 && run[4] > 0.5);
+                if (atBend) cost += 3000;                                                   // a bridge can't bend
+                if (run[3] > 0.5) cost += run[2] <= 80 ? 40 + run[2] * 2 : run[2] <= MaxBridge ? 800 + run[2] * 6 : 20000 + run[2] * 10;
+                else cost += 600 + run[2] * 40;                                             // road in the water along a shore
+            }
+        }
+        return cost;
+    }
+    static bool HopelessRoad(double[][] seg)
+    {
+        foreach (var g in seg) foreach (var run in WaterRuns(g)) if (run[3] > 0.5 && run[2] > MaxBridge) return true;
+        return false;
+    }
     static void GenLayout(Random r)
     {
         lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
@@ -279,33 +332,44 @@ public static class DotMapMaker
                 }
                 foreach (var nd in nodes) { double dd = (nd[0] - t0[0]) * (nd[0] - t0[0]) + (nd[1] - t0[1]) * (nd[1] - t0[1]); if (dd < bd) { bd = dd; bi = q; bsx = nd[0]; bsy = nd[1]; } }
             }
-            var t = todo[bi]; todo.RemoveAt(bi); nodes.Add(new double[]{ t[0], t[1] });
-            double sx = bsx, sy = bsy;
-            double mx = (sx + t[0]) / 2 + (r.NextDouble() - 0.5) * 50, my = (sy + t[1]) / 2 + (r.NextDouble() - 0.5) * 40;
-            double[][] seg = { new[]{ sx, sy, mx, my }, new[]{ mx, my, t[0], t[1] } };
-            foreach (var g in seg)
+            var t = todo[bi]; todo.RemoveAt(bi);
+            // The road may start from any point already on the network (nearest three) and bends once. Several bends are
+            // tried; the cheapest road wins: short, little water, every water crossing a clean bridge (water on both sides,
+            // not over the bend, not too long). A road that only grazes a shore or runs into a wide lake costs a lot.
+            var starts = new List<double[]>();
+            if (Plaza)
             {
-                paths.Add(new[]{ g[0], g[1], g[2], g[3], 5.0 });
-                double len = Math.Sqrt((g[2] - g[0]) * (g[2] - g[0]) + (g[3] - g[1]) * (g[3] - g[1])); int steps = (int)(len / 2) + 1; int runStart = -1;
-                for (int s = 0; s <= steps; s++)
+                double ang0 = Math.Atan2((t[1] - 140) / 100.0, (t[0] - 320) / 212.0);
+                double px0 = 320 + Math.Cos(ang0) * 212 * 0.92, py0 = 140 + Math.Sin(ang0) * 100 * 0.92;
+                starts.Add(new[]{ px0, py0, (px0 - t[0]) * (px0 - t[0]) + (py0 - t[1]) * (py0 - t[1]) });
+            }
+            foreach (var nd in nodes) starts.Add(new[]{ nd[0], nd[1], (nd[0] - t[0]) * (nd[0] - t[0]) + (nd[1] - t[1]) * (nd[1] - t[1]) });
+            SortNetFx(starts, (a, b) => a[2].CompareTo(b[2]));
+            double bestCost = 1e18; double[][] best = null;
+            for (int si = 0; si < Math.Min(3, starts.Count); si++)
+                for (int k = 0; k < 10; k++)
                 {
-                    double u = s / (double)steps; double x = g[0] + (g[2] - g[0]) * u, y = g[1] + (g[3] - g[1]) * u; bool w = WaterAt0(x, y);
-                    if (w && runStart < 0) runStart = s;
-                    if ((!w || s == steps) && runStart >= 0)
-                    {
-                        double runLen = (s - runStart) * len / steps;
-                        // a real crossing has water on BOTH sides of the road at the middle of the run;
-                        // a road that only grazes a shore gets no bridge (that drew a second "road" along the water)
-                        double um = (runStart + s) * 0.5 / steps, cx0 = g[0] + (g[2] - g[0]) * um, cy0 = g[1] + (g[3] - g[1]) * um;
-                        double dx0 = (g[2] - g[0]) / len, dy0 = (g[3] - g[1]) / len;
-                        bool crossing = WaterAt0(cx0 - dy0 * 12, cy0 + dx0 * 12) && WaterAt0(cx0 + dy0 * 12, cy0 - dx0 * 12);
-                        if (crossing && runLen > 6 && runLen < 80)
-                        {
-                            double u0 = Math.Max(0, (runStart - 4) / (double)steps), u1 = Math.Min(1, (s + 4) / (double)steps);
-                            bridges.Add(new[]{ g[0] + (g[2] - g[0]) * u0, g[1] + (g[3] - g[1]) * u0, g[0] + (g[2] - g[0]) * u1, g[1] + (g[3] - g[1]) * u1, 7.0 });
-                        }
-                        runStart = -1;
-                    }
+                    double sx = starts[si][0], sy = starts[si][1];
+                    double spreadX = k < 5 ? 50 : 140, spreadY = k < 5 ? 40 : 100;
+                    double ox = k == 0 ? 0 : (r.NextDouble() - 0.5) * spreadX, oy = k == 0 ? 0 : (r.NextDouble() - 0.5) * spreadY;
+                    double mx = (sx + t[0]) / 2 + ox, my = (sy + t[1]) / 2 + oy;
+                    double[][] cand = { new[]{ sx, sy, mx, my }, new[]{ mx, my, t[0], t[1] } };
+                    double c = RoadCost(cand) + si * 15;   // slight preference for the nearest start
+                    if (c < bestCost) { bestCost = c; best = cand; }
+                }
+            // still runs into a wide lake (no bridge would reach): leave this place without a road rather than draw one into the water
+            if (best == null || HopelessRoad(best)) continue;
+            nodes.Add(new double[]{ t[0], t[1] });
+            for (int gi = 0; gi < 2; gi++)
+            {
+                var g = best[gi];
+                paths.Add(new[]{ g[0], g[1], g[2], g[3], 5.0 });
+                double len = Math.Sqrt((g[2] - g[0]) * (g[2] - g[0]) + (g[3] - g[1]) * (g[3] - g[1])), ext = len > 0 ? 8 / len : 0;
+                foreach (var run in WaterRuns(g))
+                {
+                    if (run[3] < 0.5 || run[2] > MaxBridge) continue;   // grazing a shore: no bridge
+                    double u0 = Math.Max(0, run[0] - ext), u1 = Math.Min(1, run[1] + ext);
+                    bridges.Add(new[]{ g[0] + (g[2] - g[0]) * u0, g[1] + (g[3] - g[1]) * u0, g[0] + (g[2] - g[0]) * u1, g[1] + (g[3] - g[1]) * u1, 7.0 });
                 }
             }
         }
@@ -372,7 +436,7 @@ public static class DotMapMaker
         lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
         manorX = 85; manorY = 84;
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
-        windows.Clear(); windowAng.Clear();
+        windows.Clear(); windowAng.Clear(); windowObj.Clear();
         for (int i = 0; i < Trees.Length; i++) Array.Copy(TreesStart[i], Trees[i], Trees[i].Length);
         Array.Copy(RoofStart, Roof, Roof.Length);
         if (sprCacheDir != PackDir) { sprCache.Clear(); sprCacheDir = PackDir; }   // sprites only change with the pack
@@ -530,6 +594,7 @@ public static class DotMapMaker
 
         // 4. objects (y-sorted). Pack sprites keep their own colours; my own drawing uses the terrain palette.
         var objs = new List<KeyValuePair<double, Action>>();
+        FitBridgesToLand();   // planned on the raw water shape: stretch ends that ended up over water to the final shore
         foreach (var b in bridges) { var bb = b; objs.Add(new KeyValuePair<double, Action>(Math.Max(b[1], b[3]), () => DrawBridge(bb))); }
         // manor = the focal point: a compact walled castle cluster on the upper left, open ground around it
         int mX = manorX, mY = manorY; objs.Add(new KeyValuePair<double, Action>(mY - 18, () => DrawCourt(mX - 29, mY - 18, mX + 29, mY + 18)));
@@ -712,7 +777,7 @@ public static class DotMapMaker
                 else if (down2) c = Lift(c, 0.8);
             }
             px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; objId[ty * W + tx] = curObj; AddSpriteCol(c);
-            if (name.StartsWith("buildings")) { bldCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == WindowCol) { windows.Add(ty * W + tx); windowAng.Add(angle); } }
+            if (name.StartsWith("buildings")) { bldCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == WindowCol) { windows.Add(ty * W + tx); windowAng.Add(angle); windowObj.Add(curObj); } }
             else if (name.StartsWith("vegetation/tree")) treeMask[ty * W + tx] = true;
         }
         if (name.StartsWith("buildings"))
@@ -720,10 +785,10 @@ public static class DotMapMaker
             // footprint on screen (native px) for the side/back window lights
             int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
             for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++) if (s.p[sy * s.w + sx] != 0) { x0 = Math.Min(x0, sx); x1 = Math.Max(x1, sx); y0 = Math.Min(y0, sy); y1 = Math.Max(y1, sy); }
-            if (x1 >= 0) bRects.Add(new[]{ ox + x0, oy + y0, ox + x1, oy + y1, x + y * 7 });
+            if (x1 >= 0) bRects.Add(new[]{ ox + x0, oy + y0, ox + x1, oy + y1, x + y * 7, curObj });
         }
     }
-    static List<int[]> bRects = new List<int[]>(); // x0,y0,x1,y1,seed
+    static List<int[]> bRects = new List<int[]>(); // x0,y0,x1,y1,seed,owner object id
     public static bool StaticClouds = false;
     // ---------- moving clouds (game side): water mask + a tileable cloud texture ----------
     // The clouds themselves are never drawn. The game scrolls cloud_tile over the map: on land it darkens (shadow),
@@ -808,6 +873,34 @@ public static class DotMapMaker
             atlas[(ay[id] + y - by0[id]) * AW + ax[id] + x - bx0[id]] = px[i];
         }
         Img.Save(System.IO.Path.Combine(dir, "layer_objects_atlas.png"), AW, AH, atlas);
+        // live lights: what each pixel does to light (red = tree, green = building), per object in the atlas layout and
+        // for the rest of the map; plus every light source relative to its building's foot (see LightEmitters)
+        var occ = LightOccluders();
+        var occAtlas = new int[AW * AH]; var occTer = new int[W * H];
+        for (int i = 0; i < W * H; i++)
+        {
+            if (occ[i] == 0) continue; int code = occ[i] == 1 ? unchecked((int)0xFFFF0000) : unchecked((int)0xFF00FF00);
+            int id = objId[i]; int x = i % W, y = i / W;
+            if (id > 0 && stamped[i]) occAtlas[(ay[id] + y - by0[id]) * AW + ax[id] + x - bx0[id]] = code; else occTer[i] = code;
+        }
+        Img.Save(System.IO.Path.Combine(dir, "layer_objects_occ.png"), AW, AH, occAtlas);
+        Img.Save(System.IO.Path.Combine(dir, "layer_terrain_occ.png"), W, H, occTer);
+        var ls = new System.Text.StringBuilder();
+        ls.Append("# Dot Map Maker light sources. kind 0: a visible window (x,y = the window pixel, angle = facing). kind 1: a hidden wall's\n");
+        ls.Append("# window (light leaves x,y along dirx,diry at strength; rx0..ry1 = its building's box, unlit). x,y,rx0..ry1 are relative to\n");
+        ls.Append("# the owner's foot (order = owner object); absX,absY = the source on the map as generated.\n");
+        ls.Append("order,kind,x,y,angle,dirx,diry,strength,rx0,ry0,rx1,ry1,absX,absY\n");
+        var lci = System.Globalization.CultureInfo.InvariantCulture;
+        foreach (var e in LightEmitters())
+        {
+            int o = (int)e[11]; if (o <= 0 || o > objInfos.Count) continue; var fo = objInfos[o - 1];
+            ls.Append(o).Append(',').Append((int)e[0]).Append(',').Append(e[1] - fo.footX).Append(',').Append(e[2] - fo.footY).Append(',').Append((int)e[3]).Append(',')
+              .Append(e[4].ToString(lci)).Append(',').Append(e[5].ToString(lci)).Append(',').Append(e[6].ToString(lci)).Append(',')
+              .Append(e[0] > 0.5 ? (e[7] - fo.footX).ToString(lci) : "0").Append(',').Append(e[0] > 0.5 ? (e[8] - fo.footY).ToString(lci) : "0").Append(',')
+              .Append(e[0] > 0.5 ? (e[9] - fo.footX).ToString(lci) : "0").Append(',').Append(e[0] > 0.5 ? (e[10] - fo.footY).ToString(lci) : "0").Append(',')
+              .Append(e[1]).Append(',').Append(e[2]).Append('\n');
+        }
+        Img.SaveText(System.IO.Path.Combine(dir, "layer_lights.csv"), ls.ToString());
         // the table: one row per object, in draw order
         var sb = new System.Text.StringBuilder();
         sb.Append("# Dot Map Maker object layer: native px, origin = top-left of the map. Draw the terrain, then the objects by order.\n");
@@ -1112,73 +1205,100 @@ public static class DotMapMaker
         }
     }
     // ---------- window lights (for night / dark rain): a separate overlay layer the game can fade in ----------
-    static List<int> windows = new List<int>(); static List<int> windowAng = new List<int>();
+    static List<int> windows = new List<int>(); static List<int> windowAng = new List<int>(); static List<int> windowObj = new List<int>();
     static readonly int WindowCol = unchecked((int)0xFF302E29); // the pack's window/door colour
     // Light follows the direction the windows face: a cone thrown onto the ground in front of the wall,
     // fading with distance; the building behind the window gets only a 1px glow. Intensity is stepped (pixel art).
     public static double LightLen = 13, LightSpread = 0.55;
-    public static void SaveLights(string dir)
+    // ---- light sources and what blocks them (shared by the bake below and by live lights in a game engine) ----
+    // emitter: { kind, x, y, a, dirx, diry, strength, rx0, ry0, rx1, ry1, owner }   (native map px)
+    //   kind 0 = a window or door the camera sees: (x, y) is the window pixel, a its facing angle (pack angle, degrees)
+    //   kind 1 = a window on a hidden wall (side or back): light leaves (x, y) along (dirx, diry) at `strength`;
+    //            rx0..ry1 is its building's box, which gets none of it. owner = object id (draw order) of the building.
+    public static List<double[]> LightEmitters()
     {
-        sunless = SunlessGround();
-        var I = new double[W * H];
+        var list = new List<double[]>();
         for (int n = 0; n < windows.Count; n++)
-        {
-            int i0 = windows[n], x0 = i0 % W, y0 = i0 / W, ang = windowAng[n];
-            // facing on screen: front (0) = down; +45 = down-right; 315 = down-left; 90/270 = sideways; 135..225 = away (little light)
-            double rad = ang * Math.PI / 180.0; double fx = Math.Sin(rad), fy = Math.Cos(rad);
-            double strength = fy < -0.2 ? 0.35 : 1.0; // windows facing away from the camera spill little visible light
-            if (fy < 0) fy = 0.25;                     // still cast toward the viewer side a bit
-            double len = Math.Sqrt(fx * fx + fy * fy); fx /= len; fy /= len;
-            I[i0] = Math.Max(I[i0], 1.0);
-            int R0 = (int)LightLen + 2;
-            for (int dy = -2; dy <= R0; dy++) for (int dx = -R0; dx <= R0; dx++)
-            {
-                int x = x0 + dx, y = y0 + dy; if (x < 0 || y < 0 || x >= W || y >= H) continue; int j = y * W + x;
-                double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx), v;
-                if (Math.Max(Math.Abs(dx), Math.Abs(dy)) <= 1) v = 0.6;                       // glow right around the window
-                else if (along <= 0) continue;                                                 // nothing behind the wall
-                else
-                {
-                    double half = 1.0 + along * LightSpread; if (lat > half + 0.5) continue;
-                    v = (1 - along / LightLen) * (lat > half - 0.5 ? 0.6 : 1.0);
-                    if (v <= 0) continue;
-                    bool ownWall = stamped[j] && !treeMask[j] && bldCols.Contains(px[j]) && along < 3;
-                    if (ownWall) v *= 0.3;
-                }
-                v *= strength;
-                if (along > 1 && Occluded(x0, y0, x, y, 3)) v = 0;   // something stands between the window and this pixel
-                I[j] = Math.Max(I[j], v); // brightest source wins (no blown-out sums)
-            }
-        }
+            list.Add(new double[]{ 0, windows[n] % W, windows[n] / W, windowAng[n], 0, 0, 0, 0, 0, 0, 0, windowObj[n] });
         // windows / doors on the other walls (left, right, back): not visible from this camera, but their light
         // falls on the ground beside and behind the building. Each wall gets one with some probability.
         foreach (var r in bRects)
         {
-            int bx0 = r[0], by0 = r[1], bx1 = r[2], by1 = r[3], seed = r[4];
+            int bx0 = r[0], by0 = r[1], bx1 = r[2], by1 = r[3], seed = r[4], owner = r[5];
             int midY = (by0 + by1) / 2 + 1, midX = (bx0 + bx1) / 2;
-            var em = new List<double[]>(); // x, y, dirx, diry, strength
-            if (Hash(seed, 1, 301) < 0.75) em.Add(new double[]{ bx0 - 1, midY, -1, 0.15, 0.75 });
-            if (Hash(seed, 2, 302) < 0.75) em.Add(new double[]{ bx1 + 1, midY, 1, 0.15, 0.75 });
-            if (Hash(seed, 3, 303) < 0.6) em.Add(new double[]{ midX, by0 - 1, 0, -1, 0.55 });
-            foreach (var e in em)
+            if (Hash(seed, 1, 301) < 0.75) list.Add(new double[]{ 1, bx0 - 1, midY, 0, -1, 0.15, 0.75, bx0, by0, bx1, by1, owner });
+            if (Hash(seed, 2, 302) < 0.75) list.Add(new double[]{ 1, bx1 + 1, midY, 0, 1, 0.15, 0.75, bx0, by0, bx1, by1, owner });
+            if (Hash(seed, 3, 303) < 0.6) list.Add(new double[]{ 1, midX, by0 - 1, 0, 0, -1, 0.55, bx0, by0, bx1, by1, owner });
+        }
+        return list;
+    }
+    // occluder grid: 1 = tree pixel, 2 = building pixel (blocks light; right in front of a window it is that window's own wall)
+    public static byte[] LightOccluders()
+    {
+        var occ = new byte[W * H];
+        for (int i = 0; i < W * H; i++) if (stamped[i]) occ[i] = treeMask[i] ? (byte)1 : bldCols.Contains(px[i]) ? (byte)2 : (byte)0;
+        return occ;
+    }
+    // The light map: per pixel 0..1, stepped into a few bands (pixel art). Pure function: everything comes in as arguments.
+    public static double[] ComputeLightMap(int w, int h, List<double[]> emitters, byte[] occ)
+    {
+        var I = new double[w * h];
+        foreach (var e in emitters)
+        {
+            if (e[0] < 0.5)
             {
-                double fx = e[2], fy = e[3], l = Math.Sqrt(fx * fx + fy * fy); fx /= l; fy /= l; double len = LightLen * 0.8;
+                int x0 = (int)e[1], y0 = (int)e[2], ang = (int)e[3]; if (x0 < 0 || y0 < 0 || x0 >= w || y0 >= h) continue; int i0 = y0 * w + x0;
+                // facing on screen: front (0) = down; +45 = down-right; 315 = down-left; 90/270 = sideways; 135..225 = away (little light)
+                double rad = ang * Math.PI / 180.0; double fx = Math.Sin(rad), fy = Math.Cos(rad);
+                double strength = fy < -0.2 ? 0.35 : 1.0; // windows facing away from the camera spill little visible light
+                if (fy < 0) fy = 0.25;                     // still cast toward the viewer side a bit
+                double len = Math.Sqrt(fx * fx + fy * fy); fx /= len; fy /= len;
+                I[i0] = Math.Max(I[i0], 1.0);
+                int R0 = (int)LightLen + 2;
+                for (int dy = -2; dy <= R0; dy++) for (int dx = -R0; dx <= R0; dx++)
+                {
+                    int x = x0 + dx, y = y0 + dy; if (x < 0 || y < 0 || x >= w || y >= h) continue; int j = y * w + x;
+                    double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx), v;
+                    if (Math.Max(Math.Abs(dx), Math.Abs(dy)) <= 1) v = 0.6;                       // glow right around the window
+                    else if (along <= 0) continue;                                                 // nothing behind the wall
+                    else
+                    {
+                        double half = 1.0 + along * LightSpread; if (lat > half + 0.5) continue;
+                        v = (1 - along / LightLen) * (lat > half - 0.5 ? 0.6 : 1.0);
+                        if (v <= 0) continue;
+                        if (occ[j] == 2 && along < 3) v *= 0.3;                                    // its own wall
+                    }
+                    v *= strength;
+                    if (along > 1 && OccludedIn(occ, w, h, x0, y0, x, y, 3)) v = 0;   // something stands between the window and this pixel
+                    I[j] = Math.Max(I[j], v); // brightest source wins (no blown-out sums)
+                }
+            }
+            else
+            {
+                int ex = (int)e[1], ey = (int)e[2]; double bx0 = e[7], by0 = e[8], bx1 = e[9], by1 = e[10];
+                double fx = e[4], fy = e[5], l = Math.Sqrt(fx * fx + fy * fy); fx /= l; fy /= l; double len = LightLen * 0.8;
                 int R0 = (int)len + 2;
                 for (int dy = -R0; dy <= R0; dy++) for (int dx = -R0; dx <= R0; dx++)
                 {
-                    int x = (int)e[0] + dx, y = (int)e[1] + dy; if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                    int x = ex + dx, y = ey + dy; if (x < 0 || y < 0 || x >= w || y >= h) continue;
                     if (x >= bx0 && x <= bx1 && y >= by0 && y <= by1) continue;            // not on its own building
                     double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx); if (along <= 0) continue;
                     double half = 1.0 + along * LightSpread; if (lat > half + 0.5) continue;
-                    double v = (1 - along / len) * (lat > half - 0.5 ? 0.6 : 1.0) * e[4]; if (v <= 0) continue;
-                    if (Occluded((int)e[0], (int)e[1], x, y, 1)) continue;
-                    int j = y * W + x; I[j] = Math.Max(I[j], v);
+                    double v = (1 - along / len) * (lat > half - 0.5 ? 0.6 : 1.0) * e[6]; if (v <= 0) continue;
+                    if (OccludedIn(occ, w, h, ex, ey, x, y, 1)) continue;
+                    int j = y * w + x; I[j] = Math.Max(I[j], v);
                 }
             }
         }
         // step the intensity into a few bands
-        Func<double, double> step = v => v >= 0.95 ? 1.0 : v >= 0.6 ? 0.62 : v >= 0.38 ? 0.4 : v >= 0.18 ? 0.22 : v >= 0.07 ? 0.1 : 0;
-        for (int j = 0; j < I.Length; j++) I[j] = step(I[j]);
+        for (int j = 0; j < I.Length; j++) { double v = I[j]; I[j] = v >= 0.95 ? 1.0 : v >= 0.6 ? 0.62 : v >= 0.38 ? 0.4 : v >= 0.18 ? 0.22 : v >= 0.07 ? 0.1 : 0; }
+        return I;
+    }
+
+    public static void SaveLights(string dir)
+    {
+        sunless = SunlessGround();
+        var I = ComputeLightMap(W, H, LightEmitters(), LightOccluders());
         lightI = I;
         int warm = C("#ffc070");
         // export: light map for an additive layer in the game (RGB = warm light, A = intensity)
@@ -1212,17 +1332,17 @@ public static class DotMapMaker
     // Light stops at objects: march from the light source to the target pixel; if a tree or another building pixel
     // lies strictly between them, the target is in shadow. The blocking object itself still gets lit on its facing side.
     // skipNear: first pixels next to the source belong to its own wall and never block.
-    static bool Occluded(int x0, int y0, int x1, int y1, int skipNear)
+    static bool OccludedIn(byte[] occ, int w, int h, int x0, int y0, int x1, int y1, int skipNear)
     {
         int dx = x1 - x0, dy = y1 - y0, n = Math.Max(Math.Abs(dx), Math.Abs(dy)); if (n <= 1) return false;
         for (int k = skipNear; k < n; k++)
         {
             int x = x0 + (int)Math.Round(dx * k / (double)n), y = y0 + (int)Math.Round(dy * k / (double)n);
-            if (x < 0 || y < 0 || x >= W || y >= H) return false;
+            if (x < 0 || y < 0 || x >= w || y >= h) return false;
             if (x == x1 && y == y1) return false;
-            int i = y * W + x; if (!stamped[i]) continue;
-            if (treeMask[i]) return true;                         // a tree crown in the way
-            if (bldCols.Contains(px[i]) && k > skipNear + 1) return true; // another building (or the far side of this one)
+            byte o = occ[y * w + x]; if (o == 0) continue;
+            if (o == 1) return true;                              // a tree crown in the way
+            if (k > skipNear + 1) return true;                    // another building (or the far side of this one)
         }
         return false;
     }
@@ -1516,19 +1636,53 @@ public static class DotMapMaker
     static void DrawBridge(double[] b)
     {
         double len = Math.Sqrt((b[2] - b[0]) * (b[2] - b[0]) + (b[3] - b[1]) * (b[3] - b[1])); int n = (int)(len * 2);
+        // the deck widens along (0.55, -0.85); for a bridge running nearly that way the deck would collapse to a thin line,
+        // so it widens across the bridge instead
+        double wx = 0.55, wy = -0.85;
+        if (len > 0)
+        {
+            double dx = (b[2] - b[0]) / len, dy = (b[3] - b[1]) / len;
+            if (Math.Abs(dx * wy - dy * wx) < 0.5) { wx = -dy; wy = dx; if (wy > 0) { wx = -wx; wy = -wy; } }
+        }
         for (int s = 0; s <= n; s++)
         {
             double t = s / (double)n, x = b[0] + (b[2] - b[0]) * t, y = b[1] + (b[3] - b[1]) * t;
             double arch = Math.Sin(t * Math.PI) * 3; // humped
             for (int w = -(int)b[4] / 2; w <= (int)b[4] / 2; w++)
             {
-                int xx = (int)Math.Round(x + w * 0.55), yy = (int)Math.Round(y - w * 0.85 - arch);
+                int xx = (int)Math.Round(x + w * wx), yy = (int)Math.Round(y + w * wy - arch);
                 int c = Stone[2]; if (Math.Abs(w) == (int)b[4] / 2) c = Stone[3]; if (w == (int)b[4] / 2) c = Stone[1];
                 roadPut = true; Put(xx, yy, c); roadPut = false;   // the deck is road (layer export); its shadow on the water is not
                 // underside shadow onto water
                 int sy = yy + 6; if (WaterAt(xx, sy)) Put(xx, sy, Water[0]);
             }
         }
+    }
+
+    // Roads and bridges are planned on the raw water shape; RemoveSpecks and the shore noise move the final shoreline a
+    // little. Each bridge end that ends up over water walks outward along the bridge until it stands on land (or gives
+    // up after 24 px), so no bridge stops short in the water. Ends already on land are left exactly as planned.
+    // An end that meets another bridge's end is a joint (a long crossing bent at the road's bend) and stays put.
+    static void FitBridgesToLand()
+    {
+        var joint = new bool[bridges.Count * 2];
+        for (int i = 0; i < bridges.Count; i++) for (int e = 0; e < 2; e++)
+        {
+            double x = bridges[i][e * 2], y = bridges[i][e * 2 + 1];
+            for (int j = 0; j < bridges.Count && !joint[i * 2 + e]; j++)
+            {
+                if (j == i) continue;
+                for (int f = 0; f < 2; f++) { double ddx = bridges[j][f * 2] - x, ddy = bridges[j][f * 2 + 1] - y; if (ddx * ddx + ddy * ddy < 9) joint[i * 2 + e] = true; }
+            }
+        }
+        for (int i = 0; i < bridges.Count; i++) FitBridgeToLand(bridges[i], !joint[i * 2], !joint[i * 2 + 1]);
+    }
+    static void FitBridgeToLand(double[] b, bool fitStart, bool fitEnd)
+    {
+        double len = Math.Sqrt((b[2] - b[0]) * (b[2] - b[0]) + (b[3] - b[1]) * (b[3] - b[1])); if (len < 1e-6) return;
+        double dx = (b[2] - b[0]) / len, dy = (b[3] - b[1]) / len;
+        for (int k = 0; fitStart && k < 12 && WaterAt((int)Math.Round(b[0]), (int)Math.Round(b[1])); k++) { b[0] -= dx * 2; b[1] -= dy * 2; }
+        for (int k = 0; fitEnd && k < 12 && WaterAt((int)Math.Round(b[2]), (int)Math.Round(b[3])); k++) { b[2] += dx * 2; b[3] += dy * 2; }
     }
 
     static void DrawBoat(int x, int y)

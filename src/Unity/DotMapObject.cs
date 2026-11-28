@@ -1,7 +1,7 @@
 using UnityEngine;
 
 // One building or tree of a generated map (see DotMapLayers). `foot` is where it stands, in the map's local units,
-// for sorting characters against it or for placing colliders.
+// for sorting characters against it or for placing colliders. Move or hide it and DotMapLights recomputes the lights.
 public class DotMapObject : MonoBehaviour
 {
     public string kind;        // building / tree
@@ -9,4 +9,7 @@ public class DotMapObject : MonoBehaviour
     public int angle;          // pack angle 0..315 (0 = facing the camera)
     public int order;          // draw order (= sortingOrder)
     public Vector2 foot;
+
+    // box on the map as generated (native px) and where in it the object stands; atlas box of its pixels
+    [HideInInspector] public Vector2Int boxSize, footInBox, atlasPos;
 }

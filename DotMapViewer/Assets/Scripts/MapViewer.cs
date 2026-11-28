@@ -143,6 +143,20 @@ public class MapViewer : MonoBehaviour
     bool overlay;
 
     public void Refresh() { if (maps.Count > 0) Show(); }
+
+    // demo for live lights: shift one building a little; DotMapLights notices and recomputes the light map
+    string moveStatus = "";
+    void MoveRandomBuilding()
+    {
+        var ov = ObjectsView(); if (ov == null) return;
+        var bs = new List<DotMapObject>();
+        foreach (var o in ov.GetComponentsInChildren<DotMapObject>()) if (o.kind == "building") bs.Add(o);
+        if (bs.Count == 0) return;
+        var pick = bs[Random.Range(0, bs.Count)];
+        var d = new Vector3(Random.value < 0.5f ? -12 : 12, Random.value < 0.5f ? -6 : 6, 0);
+        pick.transform.localPosition += d;
+        moveStatus = pick.name + " 를 (" + d.x + ", " + d.y + ") 옮겼어요";
+    }
     DotMapAtmosphere Atm() { var ov = ObjectsView(); return ov != null ? ov.Atmosphere : null; }
 
     MapObjectsView ObjectsView()
@@ -308,6 +322,7 @@ public class MapViewer : MonoBehaviour
                 case KeyCode.RightBracket: if (Atm() != null) Atm().timeOfDay = Mathf.Repeat(Atm().timeOfDay + 1f, 24f); e.Use(); break;
                 case KeyCode.W: if (Atm() != null) Atm().weather = (DotMapAtmosphere.Weather)(((int)Atm().weather + 1) % 4); e.Use(); break;
                 case KeyCode.Y: if (Atm() != null) Atm().effectsOn = !Atm().effectsOn; e.Use(); break;
+                case KeyCode.M: MoveRandomBuilding(); e.Use(); break;
             }
         }
         else if (e.type == EventType.ScrollWheel) { StepZoom(e.delta.y < 0 ? 1 : -1); e.Use(); }
@@ -324,6 +339,9 @@ public class MapViewer : MonoBehaviour
                 int hh = (int)a.timeOfDay, mm = (int)((a.timeOfDay - hh) * 60);
                 text += "\n" + hh.ToString("00") + ":" + mm.ToString("00") + " " + DotMapAtmosphere.TimeName(a.timeOfDay) + " · " + DotMapAtmosphere.WeatherName(a.weather)
                      + (a.timeFlows ? "   (시간 흐름)" : "   (시간 멈춤)") + (a.effectsOn ? "" : "   [효과 끔]");
+                var lt = a.GetComponent<DotMapLights>();
+                if (lt != null) text += "\n불빛: 실시간 계산, 광원 " + lt.SourceCount + "개, " + lt.Recomputes + "번 계산 (마지막 " + lt.LastMs.ToString("0") + "ms)";
+                if (!string.IsNullOrEmpty(moveStatus)) text += "\n" + moveStatus;
             }
         }
         else
@@ -335,7 +353,7 @@ public class MapViewer : MonoBehaviour
         if (showHelp)
         {
             text += "\n←/→ 맵 바꾸기   휠 · +/- 확대   드래그 이동   F 맞춤   G 새 맵 만들기   L 오브젝트/한 장   H 도움말 숨기기";
-            text += overlay ? "\nT 시간 흐름/멈춤   [ ] 1시간 앞뒤   W 날씨 바꾸기   Y 시간·날씨 효과 켜기/끄기" : "\nP 구름 멈춤/재생";
+            text += overlay ? "\nT 시간 흐름/멈춤   [ ] 1시간 앞뒤   W 날씨 바꾸기   Y 시간·날씨 효과 켜기/끄기   M 건물 하나 옮기기 (불빛이 따라와요)" : "\nP 구름 멈춤/재생";
         }
         var style = new GUIStyle(GUI.skin.box) { alignment = TextAnchor.UpperLeft, fontSize = 14, padding = new RectOffset(10, 10, 6, 6) };
         style.normal.textColor = Color.white;

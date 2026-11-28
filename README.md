@@ -129,6 +129,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
 - **Play:** 맵을 오브젝트로 보여 줘요. 단축키는 이렇습니다:
   - **G** 새 맵, **L** 오브젝트/한 장 보기
   - **T** 시간 흐름, **[ ]** 1시간 앞뒤, **W** 날씨, **Y** 효과 켜기/끄기
+  - **M** 건물 하나 옮기기 (불빛이 따라와요)
 - 만든 맵(`Assets/Resources/Maps`, `MapData`, `Layers`)은 생성 결과물이라 git에 넣지 않아요.
 
 다른 Unity 프로젝트에서 쓰려면:
@@ -160,7 +161,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
    var map = DotMapLayers.Build(transform, DotMapUnity.LayersFrom(r), DotMapLayers.AtmosphereMaterial());
    var atm = map.GetComponent<DotMapAtmosphere>(); atm.timeFlows = true; atm.weather = DotMapAtmosphere.Weather.Rain;
    ```
-6. 플레이어 빌드에서는 스프라이트 팩이 실제 폴더여야 해요. `DotMap/Atmosphere` 셰이더가 빌드에 포함되도록 Always Included Shaders에 넣어 주세요. 데스크톱이라면 `StreamingAssets`에 두고 `Application.streamingAssetsPath`로 가리키면 돼요. Android와 WebGL의 StreamingAssets는 일반 폴더가 아니라서 아직 지원하지 않아요.
+6. **실시간 불빛:** 같은 호출로 `DotMapLights`가 붙어요. 건물이나 나무를 옮기거나 숨기면 창문 불빛과 그 그림자를 Unity가 다시 계산해요(한 번에 약 10ms). 캐릭터 같은 스프라이트에 `DotMapLightOccluder`를 붙이면 그것도 빛을 가려요. 아무것도 옮기지 않으면 생성기가 만든 불빛 지도와 픽셀까지 같아요.
+7. 플레이어 빌드에서는 스프라이트 팩이 실제 폴더여야 해요. `DotMap/Atmosphere` 셰이더가 빌드에 포함되도록 Always Included Shaders에 넣어 주세요. 데스크톱이라면 `StreamingAssets`에 두고 `Application.streamingAssetsPath`로 가리키면 돼요. Android와 WebGL의 StreamingAssets는 일반 폴더가 아니라서 아직 지원하지 않아요.
 
 ## 폴더
 

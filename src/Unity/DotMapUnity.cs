@@ -50,6 +50,7 @@ public static class DotMapUnity
             roads = T("layer_roads_native.png"), roadsSunless = T("layer_roads_sunless_native.png"),
             atlas = T("layer_objects_atlas.png"), objectsCsv = S("layer_objects.csv"), roadsCsv = S("layer_roads.csv"),
             cloudTile = T("cloud_tile_512.png"), waterMask = T("lake_map_water_mask_1x.png"), lightMap = T("lake_map_lights_1x.png"),
+            objectsOcc = T("layer_objects_occ.png"), terrainOcc = T("layer_terrain_occ.png"), lightsCsv = S("layer_lights.csv"),
         };
     }
 

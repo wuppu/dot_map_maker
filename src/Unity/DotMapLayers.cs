@@ -21,6 +21,7 @@ public static class DotMapLayers
         public Texture2D terrain, terrainSunless, roads, roadsSunless, atlas;   // layer_*.png
         public string objectsCsv, roadsCsv;                                     // layer_objects.csv, layer_roads.csv
         public Texture2D cloudTile, waterMask, lightMap;                        // for DotMapAtmosphere (optional)
+        public Texture2D objectsOcc, terrainOcc; public string lightsCsv;     // for DotMapLights: live lights (optional, readable)
     }
 
     public static List<Entry> ParseCsv(string csv)
@@ -97,6 +98,7 @@ public static class DotMapLayers
                 var info = sr.gameObject.AddComponent<DotMapObject>();
                 info.kind = e.kind; info.spriteName = e.name; info.angle = e.angle; info.order = e.order;
                 info.foot = new Vector2(e.footX - mapW / 2f, mapH / 2f - e.footY);
+                info.boxSize = new Vector2Int(e.w, e.h); info.footInBox = new Vector2Int(e.footX - e.x, e.footY - e.y); info.atlasPos = new Vector2Int(e.atlasX, e.atlasY);
             }
 
         if (L.roadsCsv != null)
@@ -123,6 +125,13 @@ public static class DotMapLayers
             var atm = root.AddComponent<DotMapAtmosphere>();
             atm.cloudTile = L.cloudTile; atm.waterMask = L.waterMask; atm.lightMap = L.lightMap;
             atm.mapSize = new Vector2(mapW, mapH);
+            // live lights: recomputed in Unity when objects move (falls back to the baked light map without the data)
+            if (L.lightsCsv != null && L.objectsOcc != null && L.objectsOcc.isReadable)
+            {
+                var lights = root.AddComponent<DotMapLights>();
+                lights.atmosphere = atm;
+                lights.Init(root.GetComponentsInChildren<DotMapObject>(true), L.objectsOcc, L.terrainOcc, L.lightsCsv, mapW, mapH);
+            }
         }
         return root;
     }
