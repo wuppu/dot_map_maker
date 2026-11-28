@@ -4,6 +4,24 @@
 
 *A procedural generator for top-down oblique pixel-art background maps (terrain, water, forests, villages), plus a night-light layer and data for moving cloud shadows.*
 
+## 예시
+
+| 기본 구성 (`-Seed 7`) | 같은 맵, 밤 불빛 미리보기 |
+|---|---|
+| ![기본 구성](docs/images/map_default.png) | ![밤](docs/images/map_default_night.png) |
+
+무작위 구성(`-RandomLayout`)은 씨앗값마다 호수, 강, 마을, 성채, 길, 다리 배치가 달라져요.
+
+| `-Seed 101` | `-Seed 202` |
+|---|---|
+| ![seed 101](docs/images/map_seed101.png) | ![seed 202](docs/images/map_seed202.png) |
+| **`-Seed 303`** | **`-Seed 404`** |
+| ![seed 303](docs/images/map_seed303.png) | ![seed 404](docs/images/map_seed404.png) |
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 -RandomLayout -Seed 202 -Out out\seed202
+```
+
 ## 특징
 
 - **픽셀 규칙:** 한 가지 픽셀 크기, 흐림이나 반투명 섞기 없음, 외톨이 픽셀 정리, 고정 팔레트(기본 50색)를 지켜요.
@@ -35,6 +53,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1
 | `-PaletteRule` | 켬 | 고정 팔레트(지형 14색, 나무 28색, 건물 8색) |
 | `-Focus` | 끔 | 틸트 시프트 흐림 |
 | `-StaticClouds` | 끔 | 물에 구름 반사를 그려 넣어요(끄면 게임에서 움직이는 구름으로 대신) |
+| `-RandomLayout` | 끔 | 씨앗값으로 호수, 강, 마을, 성채, 길, 다리를 새로 배치해요. 끄면 기본 구성을 써요. 가운데 돌 광장은 항상 같은 자리예요 |
 
 빌드는 5초 안팎이 걸려요.
 

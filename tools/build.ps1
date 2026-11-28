@@ -1,4 +1,4 @@
-# Dot Map Maker: build a map.
+﻿# Dot Map Maker: build a map.
 # Usage (from any folder):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File D:\tranc\DotMapMaker\tools\build.ps1
 #   ... -Seed 11 -Out D:\tranc\DotMapMaker\out\test -PaletteRule:$false -Tone
@@ -10,7 +10,8 @@ param(
   [bool]$PaletteRule = $true,          # fixed palette (terrain 14 / trees 28 / buildings 8)
   [switch]$Focus,                      # tilt-shift blur (off by default)
   [switch]$StaticClouds,               # paint cloud reflections into the water (off: the game moves them)
-  [int]$MaxClump = 10
+  [int]$MaxClump = 10,
+  [switch]$RandomLayout                # lakes, river, villages, manor, paths and bridges from the seed (default: the hand-made layout)
 )
 $ErrorActionPreference = 'Stop'
 $Out = [IO.Path]::GetFullPath($Out)
@@ -22,7 +23,10 @@ if ($Tone) { [DotMapMaker]::ToneRef = [IO.Path]::GetFullPath("$PSScriptRoot\..\r
 [DotMapMaker]::Focus = [bool]$Focus
 [DotMapMaker]::StaticClouds = [bool]$StaticClouds
 [DotMapMaker]::MaxClump = $MaxClump
+[DotMapMaker]::RandomLayout = [bool]$RandomLayout
+if ($RandomLayout) { [DotMapMaker]::NoiseSalt = $Seed * 1013 }
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $r = [DotMapMaker]::Build($Out, $Seed)
 Copy-Item "$PSScriptRoot\..\preview\preview.html" "$Out\preview.html" -Force
 "$r  ($([int]$sw.Elapsed.TotalSeconds)s) -> $Out"
+

@@ -20,7 +20,8 @@ public static class DotMapMaker
     static int Mul(int a, double k) { return Mix(unchecked((int)0xFF000000), a, k); }
 
     // ---------- noise ----------
-    static double Hash(int x, int y, int s) { unchecked { uint h = (uint)(x * 374761393 + y * 668265263 + s * 982451653); h = (h ^ (h >> 13)) * 1274126177u; h ^= h >> 16; return (h & 0xFFFFFF) / (double)0x1000000; } }
+    public static int NoiseSalt = 0; // changes every noise field per seed (0 keeps the original look)
+    static double Hash(int x, int y, int s) { unchecked { uint h = (uint)(x * 374761393 + y * 668265263 + (s + NoiseSalt) * 982451653); h = (h ^ (h >> 13)) * 1274126177u; h ^= h >> 16; return (h & 0xFFFFFF) / (double)0x1000000; } }
     static double Smooth(double t) { return t * t * (3 - 2 * t); }
     static double VNoise(double x, double y, int s)
     {
@@ -91,6 +92,107 @@ public static class DotMapMaker
         return false;
     }
 
+    // ---------- random layout (per seed): lakes, a river, villages, a manor, paths and bridges ----------
+    public static bool RandomLayout = false;
+    static List<object[]> genB = new List<object[]>(); // name, angle, x, y (core coords)
+    static int manorX = 85, manorY = 84;               // manor court centre (core coords)
+    static bool WaterAt0(double x, double y) { return IsWaterShape((int)x, (int)y); }
+    static void GenLayout(Random r)
+    {
+        lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
+        // lakes: keep clear of the board plaza
+        int nl = 5 + r.Next(4);
+        for (int tries = 0; tries < 400 && lakes.Count < nl; tries++)
+        {
+            double cx = -140 + r.NextDouble() * 920, cy = -290 + r.NextDouble() * 940, rx = 60 + r.NextDouble() * 150, ry = 40 + r.NextDouble() * 70;
+            bool ok = true;
+            for (int k = 0; k < 24 && ok; k++) { double a = k * Math.PI / 12; if (PlazaD((int)(cx + Math.Cos(a) * rx * 1.3), (int)(cy + Math.Sin(a) * ry * 1.3)) < 1.35) ok = false; }
+            if (PlazaD((int)cx, (int)cy) < 1.6) ok = false;
+            if (ok) lakes.Add(new Blob(cx, cy, rx, ry));
+        }
+        // a river between two lakes, bending, kept off the plaza
+        if (lakes.Count >= 2 && r.NextDouble() < 0.85)
+        {
+            for (int tries = 0; tries < 60; tries++)
+            {
+                var A = lakes[r.Next(lakes.Count)]; var Bk = lakes[r.Next(lakes.Count)]; if (A.x == Bk.x) continue;
+                var pts = new List<double[]>(); double w0 = 20 + r.NextDouble() * 10;
+                for (int k = 0; k <= 5; k++)
+                {
+                    double t = k / 5.0, x = A.x + (Bk.x - A.x) * t, y = A.y + (Bk.y - A.y) * t;
+                    double nx = -(Bk.y - A.y), ny = Bk.x - A.x, nl2 = Math.Sqrt(nx * nx + ny * ny) + 1e-6; nx /= nl2; ny /= nl2;
+                    double j = (k == 0 || k == 5) ? 0 : (r.NextDouble() - 0.5) * 120; pts.Add(new[]{ x + nx * j, y + ny * j, w0 + (r.NextDouble() - 0.5) * 6 });
+                }
+                bool ok = true;
+                for (int k = 0; k + 1 < pts.Count && ok; k++) for (int s = 0; s <= 10; s++) { double t = s / 10.0; if (PlazaD((int)(pts[k][0] + (pts[k + 1][0] - pts[k][0]) * t), (int)(pts[k][1] + (pts[k + 1][1] - pts[k][1]) * t)) < 1.3) ok = false; }
+                if (ok) { river.AddRange(pts); break; }
+            }
+        }
+        // manor: on one side of the plaza, on land
+        for (int tries = 0; tries < 200; tries++)
+        {
+            double a = r.NextDouble() < 0.5 ? Math.PI + (r.NextDouble() - 0.5) * 1.2 : (r.NextDouble() - 0.5) * 1.2; double d = 1.55 + r.NextDouble() * 0.3;
+            int mx = (int)(320 + Math.Cos(a) * 212 * d), my = (int)(140 + Math.Sin(a) * 100 * d);
+            bool ok = true; for (int dy = -24; dy <= 24 && ok; dy += 8) for (int dx = -34; dx <= 34; dx += 8) if (WaterAt0(mx + dx, my + dy) || PlazaD(mx + dx, my + dy) < 1.05) { ok = false; break; }
+            if (ok) { manorX = mx; manorY = my; break; }
+        }
+        // villages: near water, away from the plaza, the manor and each other
+        var vc = new List<int[]>(); int nv = 3 + r.Next(2);
+        for (int tries = 0; tries < 800 && vc.Count < nv; tries++)
+        {
+            int x = -100 + r.Next(840), y = -250 + r.Next(860);
+            if (WaterAt0(x, y) || PlazaD(x, y) < 1.7) continue;
+            bool nearW = false; for (int k = 0; k < 12 && !nearW; k++) { double a = k * Math.PI / 6; if (WaterAt0(x + Math.Cos(a) * 45, y + Math.Sin(a) * 30)) nearW = true; }
+            if (!nearW) continue;
+            bool far = Math.Abs(x - manorX) > 120 || Math.Abs(y - manorY) > 90; foreach (var v in vc) if (Math.Abs(v[0] - x) < 150 && Math.Abs(v[1] - y) < 110) far = false;
+            if (!far) continue;
+            vc.Add(new[]{ x, y });
+        }
+        string[] names = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/sawmill_repaired", "buildings/coastal_outbuilding" };
+        foreach (var v in vc)
+        {
+            int n = 6 + r.Next(6), placed = 0;
+            for (int tries = 0; tries < 120 && placed < n; tries++)
+            {
+                int x = v[0] + (int)((r.NextDouble() - 0.5) * 90), y = v[1] + (int)((r.NextDouble() - 0.5) * 60);
+                if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
+                bool clash = false; foreach (var b in genB) if (Math.Abs((int)b[2] - x) < 17 && Math.Abs((int)b[3] - y) < 13) clash = true;
+                if (clash) continue;
+                string nm = names[r.Next(names.Length)]; int ang = nm.Contains("angled") ? (r.NextDouble() < 0.5 ? 45 : 315) : 0;
+                genB.Add(new object[]{ nm, ang, x, y }); placed++;
+            }
+        }
+        // paths: plaza edge -> manor and each village, one bend; bridges where a path crosses a narrow water run
+        var targets = new List<int[]> { new[]{ manorX, manorY + 26 } }; targets.AddRange(vc);
+        foreach (var t in targets)
+        {
+            double ang = Math.Atan2((t[1] - 140) / 100.0, (t[0] - 320) / 212.0);
+            double sx = 320 + Math.Cos(ang) * 212 * 0.92, sy = 140 + Math.Sin(ang) * 100 * 0.92;
+            double mx = (sx + t[0]) / 2 + (r.NextDouble() - 0.5) * 50, my = (sy + t[1]) / 2 + (r.NextDouble() - 0.5) * 40;
+            double[][] seg = { new[]{ sx, sy, mx, my }, new[]{ mx, my, t[0], t[1] } };
+            foreach (var g in seg)
+            {
+                paths.Add(new[]{ g[0], g[1], g[2], g[3], 5.0 });
+                double len = Math.Sqrt((g[2] - g[0]) * (g[2] - g[0]) + (g[3] - g[1]) * (g[3] - g[1])); int steps = (int)(len / 2) + 1; int runStart = -1;
+                for (int s = 0; s <= steps; s++)
+                {
+                    double u = s / (double)steps; double x = g[0] + (g[2] - g[0]) * u, y = g[1] + (g[3] - g[1]) * u; bool w = WaterAt0(x, y);
+                    if (w && runStart < 0) runStart = s;
+                    if ((!w || s == steps) && runStart >= 0)
+                    {
+                        double runLen = (s - runStart) * len / steps;
+                        if (runLen > 6 && runLen < 80)
+                        {
+                            double u0 = Math.Max(0, (runStart - 4) / (double)steps), u1 = Math.Min(1, (s + 4) / (double)steps);
+                            bridges.Add(new[]{ g[0] + (g[2] - g[0]) * u0, g[1] + (g[3] - g[1]) * u0, g[0] + (g[2] - g[0]) * u1, g[1] + (g[3] - g[1]) * u1, 7.0 });
+                        }
+                        runStart = -1;
+                    }
+                }
+            }
+        }
+    }
+
     // plaza: top-down stone court where the board sits (matches the game board area, map px)
     const double PX = 320, PY = 140, PRX = 212, PRY = 100; // fits the largest board (8x8, step 23x9, centre 320,140) with a margin
     static double PlazaD(int x, int y) { double dx = (x - PX) / PRX, dy = (y - PY) / PRY; return Math.Sqrt(dx * dx + dy * dy); }
@@ -135,6 +237,7 @@ public static class DotMapMaker
         paths.Add(new double[]{ 352, 392, 420, 440, 5 }); paths.Add(new double[]{ 420, 440, 470, 455, 4 });   // south-east hamlet
         paths.Add(new double[]{ 600, 240, 700, 300, 4 });
 
+        if (RandomLayout) GenLayout(new Random(seed * 31 + 5));
         // 1. kinds
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
         {
@@ -247,13 +350,15 @@ public static class DotMapMaker
         var objs = new List<KeyValuePair<double, Action>>();
         foreach (var b in bridges) { var bb = b; objs.Add(new KeyValuePair<double, Action>(Math.Max(b[1], b[3]), () => DrawBridge(bb))); }
         // manor = the focal point: a compact walled castle cluster on the upper left, open ground around it
-        objs.Add(new KeyValuePair<double, Action>(66, () => DrawCourt(56, 66, 114, 102)));
+        int mX = manorX, mY = manorY; objs.Add(new KeyValuePair<double, Action>(mY - 18, () => DrawCourt(mX - 29, mY - 18, mX + 29, mY + 18)));
         var blds = new List<object[]>();
         Action<string, int, int, int> AddB = (n, a, x, y) => blds.Add(new object[]{ n, a, x, y });
-        AddB("buildings/island_tower", 0, 58, 70); AddB("buildings/island_tower", 0, 112, 70);
-        AddB("buildings/warehouse", 0, 85, 76);
-        AddB("buildings/central_keep", 0, 85, 98);
-        AddB("buildings/island_tower", 0, 58, 104); AddB("buildings/island_tower", 0, 112, 104);
+        AddB("buildings/island_tower", 0, mX - 27, mY - 14); AddB("buildings/island_tower", 0, mX + 27, mY - 14);
+        AddB("buildings/warehouse", 0, mX, mY - 8);
+        AddB("buildings/central_keep", 0, mX, mY + 14);
+        AddB("buildings/island_tower", 0, mX - 27, mY + 20); AddB("buildings/island_tower", 0, mX + 27, mY + 20);
+        if (RandomLayout) { foreach (var g in genB) blds.Add(g); AddB("buildings/cottage_front", 0, mX - 20, mY + 44); AddB("buildings/cottage_angled", 45, mX + 6, mY + 50); AddB("buildings/warehouse", 0, mX + 30, mY + 44); }
+        else {
         // houses gathered outside the gate along the road
         AddB("buildings/cottage_front", 0, 52, 128); AddB("buildings/cottage_angled", 315, 76, 134); AddB("buildings/warehouse", 0, 96, 142);
         AddB("buildings/cottage_front", 0, 30, 140); AddB("buildings/cottage_angled", 45, 56, 152); AddB("buildings/cottage_front", 0, 80, 158);
@@ -273,10 +378,11 @@ public static class DotMapMaker
         int[][] west = { new[]{ -70, 160 }, new[]{ -50, 172 }, new[]{ -88, 180 } };
         foreach (var v in west) AddB("buildings/cottage_front", 0, v[0], v[1]);
         AddB("buildings/coastal_outbuilding", 0, 700, 350); AddB("buildings/cottage_angled", 45, 724, 330);
+        }
         foreach (var bd in blds) { var o = bd; objs.Add(new KeyValuePair<double, Action>((int)o[3], () => Stamp((string)o[0], (int)o[1], (int)o[2], (int)o[3], true))); }
         Func<double, double, bool> nearHouse = (x, y) => { foreach (var o in blds) { int bx2 = (int)o[2], by2 = (int)o[3]; if (Math.Abs(x - bx2) < 13 && y > by2 - 16 && y < by2 + 5) return true; } return false; };
         Func<double, double, bool> nearPath = (x, y) => { foreach (var p in paths) { double t; if (SegDist(x, y, p[0], p[1], p[2], p[3], out t) < 4) return true; } foreach (var b in bridges) { double t; if (SegDist(x, y, b[0], b[1], b[2], b[3], out t) < 6) return true; } return false; };
-        Func<double, double, bool> focalClear = (x, y) => x > 50 && x < 120 && y > 60 && y < 108; // manor court only
+        Func<double, double, bool> focalClear = (x, y) => x > mX - 35 && x < mX + 35 && y > mY - 24 && y < mY + 24; // manor court only
         // props
         var props = new List<object[]>();
         props.Add(new object[]{ "props/square_well", 0, 160, 282 });
@@ -515,7 +621,7 @@ public static class DotMapMaker
     // ---------- fields ----------
     static readonly int[][] Fields = { new[]{ 236, 268, 262, 284 }, new[]{ 250, 236, 282, 252 }, new[]{ 560, 318, 596, 336 }, new[]{ 30, 150, 60, 170 }, new[]{ 600, 196, 630, 214 } }; // x0,y0,x1,y1
     static readonly int[][] FieldCols = { new[]{ C("#6b5a3a"), C("#857048") }, new[]{ C("#58603f"), C("#6c7449") }, new[]{ C("#7a6a45"), C("#958256") } };
-    static bool InField(int x, int y) { return FieldId(x, y) >= 0; }
+    static bool InField(int x, int y) { return !RandomLayout && FieldId(x, y) >= 0; }
     static int FieldId(int x, int y) { for (int k = 0; k < Fields.Length; k++) { var f = Fields[k]; int skew = (y - f[1]) / 3; if (x >= f[0] + skew && x <= f[2] + skew && y >= f[1] && y <= f[3]) return k; } return -1; }
 
     // ---------- pixel rules: one fixed palette, no stray single pixels ----------
@@ -1069,6 +1175,8 @@ public static class DotMapMaker
         }
     }
 }
+
+
 
 
 

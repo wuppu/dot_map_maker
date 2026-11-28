@@ -43,6 +43,7 @@ Procedural generator for top-down oblique pixel-art background maps. Standalone 
 - **Window lights:** window/door pixels are the pack colour `#302E29`.
   - Front lights are cones in the building's facing direction.
   - Side and back lights come from building rectangles (`bRects`).
+- **Layout:** `-RandomLayout` → `GenLayout(Random)` replaces the hand-made lakes, river, paths, bridges and buildings (`genB`) and moves the manor (`manorX/manorY`, core coords); the plaza never moves. `NoiseSalt` (= seed×1013 in random mode) changes every noise field. The default (no switch, seed 7) must keep producing the hand-made map; the README gallery images in `docs/images/` come from seed 7 and random seeds 101/202/303/404.
 - Tunables are public statics: `MaxClump`, `InnerShadeMax`, `LightLen`, `LightSpread`, `ToneStrength`, `ToneChroma`, `TiltBand`, `PaletteRule`, `Focus`, `StaticClouds`.
 
 ## Art rules (read docs/terrain_rules.md before changing visuals)
