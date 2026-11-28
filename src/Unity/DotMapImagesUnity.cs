@@ -47,30 +47,30 @@ public class DotMapImagesUnity : DotMapMaker.IImages
         string name = Path.GetFileName(path);
         bool keep = KeepTexture != null && KeepTexture(name);
         if (!WriteFiles && !keep) return;
-        var tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
-        {
-            filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = Path.GetFileNameWithoutExtension(name)
-        };
         var px = new Color32[w * h];
         for (int y = 0; y < h; y++)
         {
             int row = (h - 1 - y) * w;
             for (int x = 0; x < w; x++) { int c = argb[y * w + x]; px[row + x] = new Color32((byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)(c >> 24)); }
         }
-        tex.SetPixels32(px);
         if (WriteFiles)
         {
+            // encoded on the CPU, no texture: a 2x map writes 5280x5400 previews, and a Texture2D that size per file
+            // ran the Editor out of graphics memory on Direct3D 12 (device removed -> crash)
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllBytes(path, tex.EncodeToPNG());
+            File.WriteAllBytes(path, ImageConversion.EncodeArrayToPNG(px, UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm, (uint)w, (uint)h));
         }
         if (keep)
         {
-            tex.Apply(false, false);
+            var tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
+            {
+                filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = Path.GetFileNameWithoutExtension(name)
+            };
+            tex.SetPixels32(px); tex.Apply(false, false);
             if (Textures.TryGetValue(name, out var old)) Destroy(old);
             Textures[name] = tex;
         }
-        else Destroy(tex);
     }
 
     static void Destroy(UnityEngine.Object o)

@@ -270,17 +270,38 @@ public static class DotMapMaker
             var g = seg[i]; cost += Math.Sqrt((g[2] - g[0]) * (g[2] - g[0]) + (g[3] - g[1]) * (g[3] - g[1]));
             foreach (var run in WaterRuns(g))
             {
-                bool atBend = (i == 0 && run[5] > 0.5) || (i == 1 && run[4] > 0.5);
-                if (atBend) cost += 3000;                                                   // a bridge can't bend
+                bool atBend = BendWet(seg, i, run);
+                // a bridge can't bend: costlier than any straight road, even one over too wide water (it used to cost
+                // 3000, less than a long straight crossing, so a bent bridge won and split a too-long crossing in two)
+                if (atBend) cost += 100000;
                 if (run[3] > 0.5) cost += run[2] <= 80 ? 40 + run[2] * 2 : run[2] <= MaxBridge ? 800 + run[2] * 6 : 20000 + run[2] * 10;
                 else cost += 600 + run[2] * 40;                                             // road in the water along a shore
             }
         }
         return cost;
     }
+    // Water at the road's bend: a run touching it, or a crossing that ends within 10 px of it (its bridge reaches 8 px
+    // past the shore, so the bridges of both legs would meet at the bend and make one bent bridge).
+    static bool BendWet(double[][] seg, int i, double[] run)
+    {
+        var g = seg[i]; double len = Math.Sqrt((g[2] - g[0]) * (g[2] - g[0]) + (g[3] - g[1]) * (g[3] - g[1]));
+        double near = len > 0 ? 10 / len : 1;
+        if (i == 0) return run[5] > 0.5 || (run[3] > 0.5 && run[1] >= 1 - near);
+        return run[4] > 0.5 || (run[3] > 0.5 && run[0] <= near);
+    }
+    static bool ManorSpotDry(int mx, int my)
+    {
+        for (int dy = -24; dy <= 24; dy += 8) for (int dx = -34; dx <= 34; dx += 8) if (WaterAt0(mx + dx, my + dy) || PlazaD(mx + dx, my + dy) < 1.05) return false;
+        return true;
+    }
     static bool HopelessRoad(double[][] seg)
     {
-        foreach (var g in seg) foreach (var run in WaterRuns(g)) if (run[3] > 0.5 && run[2] > MaxBridge) return true;
+        for (int i = 0; i < seg.Length; i++)
+            foreach (var run in WaterRuns(seg[i]))
+            {
+                if (run[3] > 0.5 && run[2] > MaxBridge) return true;
+                if (BendWet(seg, i, run)) return true;   // its bend stands in the water
+            }
         return false;
     }
     static void GenLayout(Random r)
@@ -321,13 +342,23 @@ public static class DotMapMaker
             }
         }
         // manor: on one side of the plaza, on land
+        bool manorFound = false;
         for (int tries = 0; tries < 200; tries++)
         {
             double a = r.NextDouble() < 0.5 ? Math.PI + (r.NextDouble() - 0.5) * 1.2 : (r.NextDouble() - 0.5) * 1.2; double d = Plaza ? 1.55 + r.NextDouble() * 0.3 : r.NextDouble() * 0.9; // no plaza: the manor can take the middle
             int mx = (int)(320 + DCos(a) * 212 * d), my = (int)(140 + DSin(a) * 100 * d);
-            bool ok = true; for (int dy = -24; dy <= 24 && ok; dy += 8) for (int dx = -34; dx <= 34; dx += 8) if (WaterAt0(mx + dx, my + dy) || PlazaD(mx + dx, my + dy) < 1.05) { ok = false; break; }
-            if (ok) { manorX = mx; manorY = my; break; }
+            if (ManorSpotDry(mx, my)) { manorX = mx; manorY = my; manorFound = true; break; }
         }
+        // none of those was dry (lakes crowd the middle, mostly on big maps without the plaza): the manor used to stay at
+        // its old spot, even in a lake. Search outward from the middle, ring by ring, for the first dry spot on the canvas.
+        for (int ring = 1; ring <= 60 && !manorFound; ring++)
+            for (int s = 0; s < 8 * ring && !manorFound; s++)
+            {
+                double a = s * 2 * Math.PI / (8 * ring), d = ring * 0.1;
+                int mx = (int)(320 + DCos(a) * 212 * d), my = (int)(140 + DSin(a) * 100 * d);
+                if (mx - 40 < cx0 || mx + 40 > cx1 || my - 30 < cy0 || my + 30 > cy1) continue;
+                if (ManorSpotDry(mx, my)) { manorX = mx; manorY = my; manorFound = true; }
+            }
         // villages: near water, away from the plaza, the manor and each other
         // each village (building clump) has its own size: 0 small, 1 medium, 2 large, 3 xlarge, 4 xxlarge. Per size: houses, spread,
         // tries, and a half-gap; two villages keep apart by the sum of their half-gaps (medium+medium = the original 150x110).
@@ -408,6 +439,19 @@ public static class DotMapMaker
                 foreach (var nd in nodes) { double dd = (nd[0] - t0[0]) * (nd[0] - t0[0]) + (nd[1] - t0[1]) * (nd[1] - t0[1]); if (dd < bd) { bd = dd; bi = q; bsx = nd[0]; bsy = nd[1]; } }
             }
             var t = todo[bi]; todo.RemoveAt(bi);
+            // a village centre can lie in its cove's water: the road (and later roads from here) ends on the nearest dry
+            // ground instead of a bridge running out to the centre
+            if (WaterAt0(t[0], t[1]))
+            {
+                bool moved = false;
+                for (int rr = 2; rr <= 40 && !moved; rr += 2)
+                    for (int s = 0; s < 4 * rr && !moved; s++)
+                    {
+                        double a = s * 2 * Math.PI / (4 * rr);
+                        int qx = t[0] + (int)NetRound(DCos(a) * rr), qy = t[1] + (int)NetRound(DSin(a) * rr);
+                        if (!WaterAt0(qx, qy) && !WaterAt0(qx + 3, qy) && !WaterAt0(qx - 3, qy) && !WaterAt0(qx, qy + 3) && !WaterAt0(qx, qy - 3)) { t = new[]{ qx, qy }; moved = true; }
+                    }
+            }
             // The road may start from any point already on the network (nearest three) and bends once. Several bends are
             // tried; the cheapest road wins: short, little water, every water crossing a clean bridge (water on both sides,
             // not over the bend, not too long). A road that only grazes a shore or runs into a wide lake costs a lot.
@@ -432,6 +476,23 @@ public static class DotMapMaker
                     double c = RoadCost(cand) + si * 15;   // slight preference for the nearest start
                     if (c < bestCost) { bestCost = c; best = cand; }
                 }
+            // nothing clean among those: look wider (every start, bends anywhere around the way) with its own random
+            // stream, so maps that never get here keep exactly their roads
+            if (best != null && HopelessRoad(best))
+            {
+                var r2 = new Random(t[0] * 7919 + t[1] * 104729 + todo.Count);
+                for (int si = 0; si < starts.Count; si++)
+                    for (int k = 0; k < 40; k++)
+                    {
+                        double sx = starts[si][0], sy = starts[si][1];
+                        double span = Math.Sqrt(starts[si][2]) + 60;
+                        double mx = (sx + t[0]) / 2 + (r2.NextDouble() - 0.5) * span * 1.6, my = (sy + t[1]) / 2 + (r2.NextDouble() - 0.5) * span * 1.6;
+                        double[][] cand = { new[]{ sx, sy, mx, my }, new[]{ mx, my, t[0], t[1] } };
+                        if (HopelessRoad(cand)) continue;
+                        double c = RoadCost(cand) + si * 15;
+                        if (HopelessRoad(best) || c < bestCost) { bestCost = c; best = cand; }
+                    }
+            }
             // still runs into a wide lake (no bridge would reach): leave this place without a road rather than draw one into the water
             if (best == null || HopelessRoad(best)) continue;
             nodes.Add(new double[]{ t[0], t[1] });

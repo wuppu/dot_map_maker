@@ -14,6 +14,12 @@ public class DotMapLights : MonoBehaviour
     public DotMapAtmosphere atmosphere;
 
     public Texture2D LightTexture { get; private set; }
+
+    void OnDestroy()   // the texture is not an asset: free it with the map
+    {
+        if (LightTexture == null) return;
+        if (Application.isPlaying) Destroy(LightTexture); else DestroyImmediate(LightTexture);
+    }
     public int Recomputes { get; private set; }
     public float LastMs { get; private set; }
     public int SourceCount { get; private set; }
