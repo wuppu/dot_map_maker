@@ -38,7 +38,8 @@ Procedural generator for top-down oblique pixel-art background maps. Standalone 
   16. `SaveCloudData`
   17. `SaveConditions` (time × weather shots: grade, cloud-shadow snapshot, lights from `lightI`, rain streaks, stepped mist)
 - After `Downsample`, every array is native resolution. Pixel indices are `y * W + x` with the current `W`.
-- **Masks:** `stamped` (any object pixel), `treeMask`, `bldCols` (building colours), `spriteCols` (object colours).
+- **Masks:** `stamped` (any object pixel), `treeMask`, `bldCols` (building colours), `spriteCols` (object colours), `sunShadow` (ground darkened by a daylight drop shadow).
+  - `SunlessGround()` (cached in `sunless` by `SaveLights`) lifts those shadows. Night/rain previews, night and rain condition shots, and every window-lit pixel start from it, so a lamp never shows the sun's shadow.
   - The palette reduction uses these to keep buildings, trees and terrain in separate colour sets.
   - Any new colour you create for objects must be added to `spriteCols`, or it gets reduced as terrain.
 - **Window lights:** window/door pixels are the pack colour `#302E29`.

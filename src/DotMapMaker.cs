@@ -605,7 +605,7 @@ public static class DotMapMaker
                 int tx = ox + sx + 2, ty = oy + 23 + (sy - 23) / 3 + 2; // squashed footprint, offset lower-right
                 if (sy < 23 - 9) continue;
                 if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue; int i = ty * W + tx;
-                if (!stamped[i]) px[i] = Darker(px[i]);
+                if (!stamped[i]) { px[i] = Darker(px[i]); sunShadow[i] = true; }
             }
         for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
         {
@@ -670,6 +670,30 @@ public static class DotMapMaker
         return a00 + (a10 - a00) * fx + (a01 - a00) * fy + (a00 - a10 - a01 + a11) * fx * fy;
     }
     static bool[] stamped = new bool[W * H];
+    // ground darkened by an object's daylight drop shadow (sun from the upper left, shadow to the lower right)
+    static bool[] sunShadow = new bool[W * H];
+    // The day map with every daylight drop shadow lifted: each shadowed ground pixel takes the colour of the nearest
+    // unshadowed ground of the same kind. Used wherever the sun isn't the light: night, rain, and any pixel lit by a
+    // window (a lamp can't leave the sun's shadow on the spot it lights).
+    static int[] SunlessGround()
+    {
+        var o = (int[])px.Clone();
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        {
+            int j = y * W + x; if (!sunShadow[j] || stamped[j]) continue;
+            bool found = false;
+            for (int r = 1; r <= 8 && !found; r++)
+                for (int dy = -r; dy <= r && !found; dy++) for (int dx = -r; dx <= r; dx++)
+                {
+                    if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != r) continue;
+                    int nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+                    int n = ny * W + nx; if (sunShadow[n] || stamped[n] || kind[n] != kind[j]) continue;
+                    o[j] = px[n]; found = true; break;
+                }
+        }
+        return o;
+    }
+    static int[] sunless;
     static int ShadeOf(int c) { int best = c; double bd = 1e18; double l0 = R(c) * 0.3 + G(c) * 0.59 + B(c) * 0.11; foreach (var m in spriteCols) { double l = R(m) * 0.3 + G(m) * 0.59 + B(m) * 0.11; if (l >= l0 - 6) continue; double d = Dist2(m, Mul(c, 0.78)); if (d < bd) { bd = d; best = m; } } return best == c ? Nearest(Mul(c, 0.75)) : best; }
     static HashSet<int> spriteCols = new HashSet<int>();
     static int Lift(int c, double k) { int r = Math.Min(255, (int)(R(c) * k)), g = Math.Min(255, (int)(G(c) * k)), b = Math.Min(255, (int)(B(c) * k)); return unchecked((int)0xFF000000) | (r << 16) | (g << 8) | b; }
@@ -907,6 +931,7 @@ public static class DotMapMaker
     public static double LightLen = 13, LightSpread = 0.55;
     public static void SaveLights(string dir)
     {
+        sunless = SunlessGround();
         var I = new double[W * H];
         for (int n = 0; n < windows.Count; n++)
         {
@@ -981,7 +1006,7 @@ public static class DotMapMaker
             var outPx = new int[W * H];
             for (int j = 0; j < W * H; j++)
             {
-                int c0 = px[j]; int c = Mix(c0, tint, dark); double v = I[j] * li;
+                int c0 = sunless[j]; int c = Mix(c0, tint, dark); double v = I[j] * li;   // rain / night: no sun, so no sun shadows
                 if (v > 0)
                 {
                     if (v >= 0.99) c = C("#ffe39a"); // the lit window itself
@@ -1026,6 +1051,7 @@ public static class DotMapMaker
             for (int o = 0; o < 4; o++) { v += TileNoise(x * per / (double)T, y * per / (double)T, per, 700 + o) * amp; n += amp; amp *= 0.5; per *= 2; }
             v /= n; cl[y * T + x] = v > 0.62 ? 2 : v > 0.54 ? 1 : 0;
         }
+        if (sunless == null) sunless = SunlessGround();
         string[] times = { "morning", "day", "dusk", "night" }; string[] weathers = { "sunny", "cloudy", "rain", "mist" };
         // time: tint colour, tint amount, darkness, light strength
         int[] tTint = { C("#ffd2a0"), C("#ffffff"), C("#ff8048"), C("#0d1222") };
@@ -1042,7 +1068,10 @@ public static class DotMapMaker
             int ox = 37 * (ti * 4 + wi), oy = 19 * (ti * 4 + wi); // different cloud position per shot
             for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
             {
-                int j = y * W + x, c = px[j];
+                int j = y * W + x;
+                double v = lightI != null ? lightI[j] * light : 0;
+                // daylight drop shadows only where the sun is the light: not at night, not under rain, not under a lamp
+                int c = (ti == 3 || wth == "rain" || v > 0) ? sunless[j] : px[j];
                 bool water = kind[j] == 1 && !stamped[j]; int lv = cl[((y + oy) % T) * T + ((x + ox) % T)];
                 if (shadowCover > 0 && !water && lv >= (shadowCover == 1 ? 2 : 1)) c = Lift(c, lv == 2 ? 0.8 : 0.88);
                 if (water && lv > 0 && wth != "rain") c = Mix(c, C("#8a96a8"), lv == 2 ? 0.22 : 0.12);
@@ -1050,10 +1079,9 @@ public static class DotMapMaker
                 if (tAmt[ti] > 0) c = Mix(c, tTint[ti], tAmt[ti]);
                 double dark = Math.Min(0.8, tDark[ti] + wDark); if (dark > 0) c = Mix(c, ti == 3 ? tTint[3] : C("#1e2836"), dark);
                 if (wth == "mist") { int band = Math.Min(3, (H - y) / (H / 4)); c = Mix(c, ti == 3 ? C("#2a3242") : C("#a3abb5"), 0.12 + band * 0.08); }
-                double v = lightI != null ? lightI[j] * light : 0;
                 if (v > 0)
                 {
-                    int c0 = px[j];
+                    int c0 = sunless[j];
                     if (lightI[j] >= 0.99 && light > 0.3) c = C("#ffe39a");
                     else { int lit = unchecked((int)0xFF000000) | (Math.Min(255, (int)(R(c0) * 1.15 + 24)) << 16) | (Math.Min(255, (int)(G(c0) * 0.98 + 10)) << 8) | Math.Min(255, (int)(B(c0) * 0.62)); c = Mix(c, lit, Math.Min(1, v * 1.25)); }
                 }
@@ -1240,7 +1268,7 @@ public static class DotMapMaker
             int pick = a; if (b == c || b == d) pick = b; else if (c == d) pick = c; // majority of the 2x2 block
             np[y * nw + x] = pick; nk[y * nw + x] = kind[(2 * y) * W + 2 * x]; nd[y * nw + x] = wdist[(2 * y) * W + 2 * x] / 2f;
         }
-        W = nw; H = nh; px = np; kind = nk; wdist = nd; stamped = new bool[W * H]; owner = new int[W * H]; treeMask = new bool[W * H];
+        W = nw; H = nh; px = np; kind = nk; wdist = nd; stamped = new bool[W * H]; owner = new int[W * H]; treeMask = new bool[W * H]; sunShadow = new bool[W * H];
     }
 
     static void DrawTree(double cx, double cy)
