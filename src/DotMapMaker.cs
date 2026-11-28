@@ -183,8 +183,7 @@ public static class DotMapMaker
                     if (cl > 0.58) c = Water[4];
                     if (cl > 0.64) c = Water[5];
                 }
-                // horizontal ripple glints
-                if (Hash(x / 3, y, 34) < 0.012 && near > 2) c = Mix(c, C("#9aa5b4"), 0.6);
+                // (no ripple glints: after the 2x reduction they turn into 1-2 dot specks that read as tiny islands)
                 // shadow band right under land (oblique bank drop) + soft tree reflection below shores
                 for (int k = 1; k <= 3; k++) if (y - k >= 0 && kind[(y - k) * W + x] != 1) { c = Mix(c, Water[0], 0.6 - k * 0.12); break; }
                 // light foam rim along sandy edges (water side, not under a bank face)
