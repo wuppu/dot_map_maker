@@ -21,6 +21,7 @@ public static class DotMapUnity
         public bool staticClouds;
         public bool focus;
         public int maxClump = 10;
+        public int mapWidth = 880, mapHeight = 900;   // canvas in world px (even, at least 640x360); 880x900 = the default
         public string toneRef;                // optional reference picture for colour matching (-Tone)
         public string packDir;                // sprite pack folder (packs/lakeside_village_8dir)
     }
@@ -77,6 +78,7 @@ public static class DotMapUnity
         DotMapMaker.StaticClouds = o.staticClouds;
         DotMapMaker.Focus = o.focus;
         DotMapMaker.MaxClump = o.maxClump;
+        DotMapMaker.MapW = o.mapWidth; DotMapMaker.MapH = o.mapHeight;
         DotMapMaker.ToneRef = string.IsNullOrEmpty(o.toneRef) ? null : o.toneRef;
         DotMapMaker.NoiseSalt = o.randomLayout ? o.seed * 1013 : 0;   // same rule as build.ps1
         var t0 = DateTime.Now;

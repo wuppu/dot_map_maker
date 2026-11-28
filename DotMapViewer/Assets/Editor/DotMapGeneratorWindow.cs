@@ -24,7 +24,13 @@ public class DotMapGeneratorWindow : EditorWindow
         public bool tone;
         public bool staticClouds;
         public int maxClump = 10;
+        public int mapMode = 0;                       // 0 = 1x, 1 = 1.5x, 2 = 2x, 3 = custom
+        public int mapWidth = 880, mapHeight = 900;   // custom canvas (world px)
     }
+    static readonly string[] MapLabels = { "기본 (880×900)", "1.5배 (1320×1350)", "2배 (1760×1800)", "직접 입력" };
+    static readonly int[,] MapSizes = { { 880, 900 }, { 1320, 1350 }, { 1760, 1800 } };
+    int MapW => o.mapMode < 3 ? MapSizes[o.mapMode, 0] : Mathf.Max(640, o.mapWidth);
+    int MapH => o.mapMode < 3 ? MapSizes[o.mapMode, 1] : Mathf.Max(360, o.mapHeight);
 
     Options o = new Options();
     string status = "";
@@ -94,6 +100,20 @@ public class DotMapGeneratorWindow : EditorWindow
             }
         }
         o.noPlaza = EditorGUILayout.Toggle(new GUIContent("광장 없음", "가운데 돌 광장(게임 보드 자리)을 빼요"), o.noPlaza);
+        o.mapMode = EditorGUILayout.Popup(new GUIContent("맵 크기", "캔버스 크기. 무작위 구성은 호수·마을이 넓이에 맞춰 늘어나요. 클수록 만드는 시간과 오브젝트가 늘어요"), o.mapMode, MapLabels);
+        if (o.mapMode == 3)
+        {
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                o.mapWidth = EditorGUILayout.IntField("가로 × 세로", o.mapWidth);
+                o.mapHeight = EditorGUILayout.IntField(o.mapHeight, GUILayout.Width(70));
+            }
+            EditorGUILayout.HelpBox("짝수로 맞춰지고, 640×360보다 작으면 그 크기로 올라가요.", MessageType.None);
+        }
+        if (MapW * MapH > 880 * 900 * 2)
+            EditorGUILayout.HelpBox("큰 맵이에요: 만드는 데 " + Mathf.RoundToInt(3f * MapW * MapH / (880f * 900f)) + "초쯤, 나무 오브젝트가 " + Mathf.RoundToInt(5f * MapW * MapH / (880f * 900f)) + "천 개쯤 생겨요.", MessageType.Info);
+        if (o.mapMode != 0 && !o.randomLayout)
+            EditorGUILayout.HelpBox("기본 구성은 가운데에 그대로 있고 바깥은 숲만 늘어나요. 큰 맵은 무작위 구성과 함께 쓰는 게 좋아요.", MessageType.None);
 
         EditorGUILayout.Space();
         EditorGUILayout.LabelField("고급", EditorStyles.boldLabel);
@@ -128,6 +148,7 @@ public class DotMapGeneratorWindow : EditorWindow
             paletteRule = o.paletteRule,
             staticClouds = o.staticClouds,
             maxClump = o.maxClump,
+            mapWidth = MapW, mapHeight = MapH,
             toneRef = o.tone && File.Exists(ToneRef) ? ToneRef : null,
             packDir = PackDir,
         };

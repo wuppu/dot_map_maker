@@ -7,7 +7,8 @@ public class DotMapObject : MonoBehaviour
     public string kind;        // building / tree
     public string spriteName;  // pack sprite, e.g. buildings/cottage_front
     public int angle;          // pack angle 0..315 (0 = facing the camera)
-    public int order;          // draw order (sortingOrder = order * 2; the odd numbers between are for walkers)
+    public int order;          // the generator's draw order (kept by z inside a row)
+    public int row;            // foot row, top to bottom (sortingOrder = row * 2 + 2; the odd numbers between are for walkers)
     public Vector2 foot;
 
     // box on the map as generated (native px) and where in it the object stands; atlas box of its pixels

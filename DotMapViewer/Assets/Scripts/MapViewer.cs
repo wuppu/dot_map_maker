@@ -25,7 +25,8 @@ public class MapViewer : MonoBehaviour
     // The game moves the clouds, so the maker only exports data: a cloud tile and a water mask. Land gets stepped cloud
     // shadows, water gets a faint stepped sky reflection. Only the three base maps animate; the cond_* shots already have
     // a cloud snapshot baked in.
-    const int NW = 440, NH = 450, T = 256;
+    int NW = 440, NH = 450;   // map size in native px (= world units), taken from the loaded maps
+    const int T = 256;
     static readonly Color32 Sky = new Color32(138, 150, 168, 255);
     struct Mode { public float[] sh, rf; }
     static readonly Dictionary<string, Mode> Modes = new Dictionary<string, Mode>
@@ -72,6 +73,8 @@ public class MapViewer : MonoBehaviour
         foreach (var t in Times) foreach (var w in Weathers) if (all.TryGetValue("cond_" + t + "_" + w, out var s)) maps.Add(s);
         foreach (var s in all.Values.OrderBy(s => s.name)) if (!maps.Contains(s)) maps.Add(s);
         sr = GetComponent<SpriteRenderer>();
+        // the map's size in units (any canvas size the generator was given)
+        if (maps.Count > 0) { var m = maps[0]; NW = Mathf.RoundToInt(m.rect.width / m.pixelsPerUnit); NH = Mathf.RoundToInt(m.rect.height / m.pixelsPerUnit); }
     }
 
     // show maps made in memory (DotMapUnity.Generate with keep = DotMapUnity.ViewerOutputs)
@@ -84,7 +87,7 @@ public class MapViewer : MonoBehaviour
             string name = System.IO.Path.GetFileNameWithoutExtension(kv.Key);
             if (!(name.StartsWith("lake_map_") && name.EndsWith("_1x") || name.StartsWith("cond_"))) continue;
             if (name == "lake_map_lights_1x" || name == "lake_map_water_mask_1x") continue;
-            var t = kv.Value; float ppu = t.width / (float)NW;   // 1x maps are 880 wide, condition shots 440: both 440x450 units
+            var t = kv.Value; float ppu = name.EndsWith("_1x") ? 2f : 1f;   // 1x maps are drawn in 2x2 blocks, condition shots are native: same size in units
             var s = Sprite.Create(t, new Rect(0, 0, t.width, t.height), new Vector2(0.5f, 0.5f), ppu, 0, SpriteMeshType.FullRect);
             s.name = name; all[name] = s; generatedObjects.Add(s);
         }
@@ -195,7 +198,7 @@ public class MapViewer : MonoBehaviour
         basePx = new Color32[NW * NH];
         for (int y = 0; y < NH; y++) for (int x = 0; x < NW; x++)
             basePx[y * NW + x] = src[(th - 1 - y * th / NH) * tw + x * tw / NW];
-        if (outTex == null)
+        if (outTex == null || outTex.width != NW || outTex.height != NH)
         {
             outTex = new Texture2D(NW, NH, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
             outSprite = Sprite.Create(outTex, new Rect(0, 0, NW, NH), new Vector2(0.5f, 0.5f), 1f, 0, SpriteMeshType.FullRect);
@@ -277,7 +280,7 @@ public class MapViewer : MonoBehaviour
     int FitZoom()
     {
         int best = Zooms[0];
-        foreach (var z in Zooms) if (440 * z <= Screen.width && 450 * z <= Screen.height) best = z;
+        foreach (var z in Zooms) if (NW * z <= Screen.width && NH * z <= Screen.height) best = z;
         return best;
     }
 

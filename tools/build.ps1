@@ -15,7 +15,9 @@ param(
   [switch]$RandomLayout,               # lakes, river, villages, manor, paths and bridges from the seed (default: the hand-made layout)
   # size of each village (building clump) in -RandomLayout: one value for all (small/medium/large/xlarge/xxlarge),
   # mixed (random small..xlarge per village), or a list naming each village in turn, e.g. xxlarge,small,small
-  [ValidatePattern('^(small|medium|large|xlarge|xxlarge|mixed)(,(small|medium|large|xlarge|xxlarge|mixed))*$')][string[]]$VillageSize = 'medium'
+  [ValidatePattern('^(small|medium|large|xlarge|xxlarge|mixed)(,(small|medium|large|xlarge|xxlarge|mixed))*$')][string[]]$VillageSize = 'medium',
+  # canvas size: a scale of the default 880x900 (1, 1.5, 2 ...) or an exact WIDTHxHEIGHT in world px (even, at least 640x360)
+  [ValidatePattern('^(\d+(\.\d+)?|\d+x\d+)$')][string]$MapSize = '1'
 )
 $ErrorActionPreference = 'Stop'
 $Out = [IO.Path]::GetFullPath($Out)
@@ -31,6 +33,8 @@ if ($Tone) { [DotMapMaker]::ToneRef = [IO.Path]::GetFullPath("$PSScriptRoot\..\r
 [DotMapMaker]::RandomLayout = [bool]$RandomLayout
 [DotMapMaker]::Plaza = -not $NoPlaza
 [DotMapMaker]::VillageSize = ($VillageSize -join ',').ToLower()
+if ($MapSize -match '^(\d+)x(\d+)$') { [DotMapMaker]::MapW = [int]$Matches[1]; [DotMapMaker]::MapH = [int]$Matches[2] }
+else { $s = [double]::Parse($MapSize, [Globalization.CultureInfo]::InvariantCulture); [DotMapMaker]::MapW = [int]([Math]::Round(880 * $s / 2) * 2); [DotMapMaker]::MapH = [int]([Math]::Round(900 * $s / 2) * 2) }
 if ($RandomLayout) { [DotMapMaker]::NoiseSalt = $Seed * 1013 }
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $r = [DotMapMaker]::Build($Out, $Seed)

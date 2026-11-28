@@ -19,11 +19,78 @@ public static class DotMapMaker
     static IImages Img { get { if (Images == null) throw new InvalidOperationException("DotMapMaker.Images is not set (System.Drawing or Unity adapter)"); return Images; } }
 
     static int W = 880, H = 900; // world canvas (2x native). The original 640x360 layout ("core") sits at OX,OY so phones in landscape AND portrait are covered
-    public const int OX = 120, OY = 270; // core (0,0) in world px; board centre (320,140) core = (440,410) world
+    // Canvas size in world px (even numbers, at least the 640x360 core). The core stays centred: OX = (MapW-640)/2,
+    // OY = (MapH-360)/2, so 880x900 keeps the original OX=120, OY=270 and the default maps exactly as they were.
+    public static int MapW = 880, MapH = 900;
+    public static int OX = 120, OY = 270; // core (0,0) in world px; board centre (320,140) core = (440,410) world at the default size
+    static bool downsampled;   // after Downsample: arrays are native resolution, objects are being drawn
     static int[] px = new int[W * H];
     static byte[] kind = new byte[W * H];          // 0 land, 1 water, 2 plaza, 3 path, 4 clearing
     static float[] wdist = new float[W * H];       // distance to water (land) in px, capped
     static Random rnd;
+
+    // ---------- portable math ----------
+    // Math.Sin/Cos/Atan2/Exp/Pow come from each runtime's own C library and can differ in the last bit between Windows
+    // PowerShell (.NET Framework) and Unity (Mono). Where such a value decides a pixel (an (int) cast, a threshold), one
+    // runtime can tip the other way (seen at 1760x1800: one house faced 0 in one host and 45 in the other). These use only
+    // + - * / Floor Round Sqrt and bit tricks, which IEEE fixes exactly, so both hosts get the same bits.
+    const double PIO2_HI = 1.5707963267341256, PIO2_LO = 6.077100506506192e-11;   // pi/2 split (fdlibm pio2_1, pio2_1t)
+    static double SinPoly(double r) { double z = r * r; return r + r * z * (-1.0 / 6 + z * (1.0 / 120 + z * (-1.0 / 5040 + z * (1.0 / 362880 + z * (-1.0 / 39916800 + z * (1.0 / 6227020800 + z * (-1.0 / 1307674368000))))))); }
+    static double CosPoly(double r) { double z = r * r; return 1 + z * (-0.5 + z * (1.0 / 24 + z * (-1.0 / 720 + z * (1.0 / 40320 + z * (-1.0 / 3628800 + z * (1.0 / 479001600 + z * (-1.0 / 87178291200))))))); }
+    static double Reduce(double x, out int q)
+    {
+        double k = NetRound(x / 1.5707963267948966);
+        q = (int)((long)k & 3);
+        return (x - k * PIO2_HI) - k * PIO2_LO;
+    }
+    public static double DSin(double x) { int q; double r = Reduce(x, out q); return q == 0 ? SinPoly(r) : q == 1 ? CosPoly(r) : q == 2 ? -SinPoly(r) : -CosPoly(r); }
+    public static double DCos(double x) { int q; double r = Reduce(x, out q); return q == 0 ? CosPoly(r) : q == 1 ? -SinPoly(r) : q == 2 ? -CosPoly(r) : SinPoly(r); }
+    static double AtanSmall(double z)   // |z| <= 1: halve the angle twice (|z| <= tan(pi/16)), then the series
+    {
+        z = z / (1 + Math.Sqrt(1 + z * z)); z = z / (1 + Math.Sqrt(1 + z * z));
+        double z2 = z * z, term = z, sum = z;
+        for (int n = 1; n <= 14; n++) { term *= -z2; sum += term / (2 * n + 1); }
+        return 4 * sum;
+    }
+    public static double DAtan2(double y, double x)
+    {
+        if (x == 0 && y == 0) return 0;
+        double ax = Math.Abs(x), ay = Math.Abs(y);
+        double a = ay <= ax ? AtanSmall(ay / ax) : 1.5707963267948966 - AtanSmall(ax / ay);
+        if (x < 0) a = 3.141592653589793 - a;
+        return y < 0 ? -a : a;
+    }
+    public static double DExp(double x)
+    {
+        if (x < -700) return 0; if (x > 700) x = 700;
+        double n = NetRound(x / 0.6931471805599453);
+        double r = (x - n * 0.6931471803691238) - n * 1.9082149292705877e-10;
+        double term = 1, sum = 1;
+        for (int k = 1; k <= 16; k++) { term *= r / k; sum += term; }
+        return sum * BitConverter.Int64BitsToDouble((long)((int)n + 1023) << 52);
+    }
+    public static double DLog(double x)
+    {
+        if (x <= 0) return double.NegativeInfinity;
+        long bits = BitConverter.DoubleToInt64Bits(x); int e = (int)((bits >> 52) & 0x7FF) - 1023;
+        double m = BitConverter.Int64BitsToDouble((bits & 0x000FFFFFFFFFFFFFL) | 0x3FF0000000000000L);
+        if (m > 1.4142135623730951) { m *= 0.5; e++; }
+        double f = (m - 1) / (m + 1), f2 = f * f, term = f, sum = f;
+        for (int k = 1; k <= 16; k++) { term *= f2; sum += term / (2 * k + 1); }
+        return 2 * sum + e * 0.6931471803691238 + e * 1.9082149292705877e-10;
+    }
+    public static double DPow(double a, double b) { return a <= 0 ? 0 : DExp(b * DLog(a)); }
+
+    // .NET Framework's own Math.Round, step by step (COMDouble::Round): x + 0.5, floor, and a tie goes to the even side,
+    // where "tie" means x + 0.5 lands exactly on a whole number after rounding. So 0.5000000000000001 counts as a tie and
+    // goes to 0, while Mono rounds it to 1. The PowerShell build always used this, so keeping it keeps every map as it was.
+    public static double NetRound(double x)
+    {
+        if (x == (double)(long)x) return x;
+        double t = x + 0.5, f = Math.Floor(t);
+        if (f == t && (t % 2.0) != 0) f -= 1.0;
+        return x < 0 ? -Math.Abs(f) : Math.Abs(f);
+    }
 
     // ---------- portable sort ----------
     // List.Sort is unstable and the order of equal keys differs between hosts: Windows PowerShell 5.1 runs .NET Framework's
@@ -219,13 +286,19 @@ public static class DotMapMaker
     static void GenLayout(Random r)
     {
         lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
+        // the canvas in core coordinates, and how much bigger than the default it is: lakes and villages scale with the area
+        // (at the default size every number below is exactly the original one, so old seeds don't change)
+        int cx0 = -OX, cx1 = MapW - OX, cy0 = -OY, cy1 = MapH - OY;
+        double area = (MapW * (double)MapH) / (880.0 * 900.0);
         // lakes: keep clear of the board plaza
         int nl = 5 + r.Next(4);
-        for (int tries = 0; tries < 400 && lakes.Count < nl; tries++)
+        if (area != 1) nl = Math.Max(1, (int)NetRound(nl * area));
+        int lakeTries = (int)(400 * Math.Max(1, area));
+        for (int tries = 0; tries < lakeTries && lakes.Count < nl; tries++)
         {
-            double cx = -140 + r.NextDouble() * 920, cy = -290 + r.NextDouble() * 940, rx = 60 + r.NextDouble() * 150, ry = 40 + r.NextDouble() * 70;
+            double cx = (cx0 - 20) + r.NextDouble() * (cx1 - cx0 + 40), cy = (cy0 - 20) + r.NextDouble() * (cy1 - cy0 + 40), rx = 60 + r.NextDouble() * 150, ry = 40 + r.NextDouble() * 70;
             bool ok = true;
-            for (int k = 0; k < 24 && ok; k++) { double a = k * Math.PI / 12; if (PlazaD((int)(cx + Math.Cos(a) * rx * 1.3), (int)(cy + Math.Sin(a) * ry * 1.3)) < 1.35) ok = false; }
+            for (int k = 0; k < 24 && ok; k++) { double a = k * Math.PI / 12; if (PlazaD((int)(cx + DCos(a) * rx * 1.3), (int)(cy + DSin(a) * ry * 1.3)) < 1.35) ok = false; }
             if (PlazaD((int)cx, (int)cy) < 1.6) ok = false;
             if (ok) lakes.Add(new Blob(cx, cy, rx, ry));
         }
@@ -251,7 +324,7 @@ public static class DotMapMaker
         for (int tries = 0; tries < 200; tries++)
         {
             double a = r.NextDouble() < 0.5 ? Math.PI + (r.NextDouble() - 0.5) * 1.2 : (r.NextDouble() - 0.5) * 1.2; double d = Plaza ? 1.55 + r.NextDouble() * 0.3 : r.NextDouble() * 0.9; // no plaza: the manor can take the middle
-            int mx = (int)(320 + Math.Cos(a) * 212 * d), my = (int)(140 + Math.Sin(a) * 100 * d);
+            int mx = (int)(320 + DCos(a) * 212 * d), my = (int)(140 + DSin(a) * 100 * d);
             bool ok = true; for (int dy = -24; dy <= 24 && ok; dy += 8) for (int dx = -34; dx <= 34; dx += 8) if (WaterAt0(mx + dx, my + dy) || PlazaD(mx + dx, my + dy) < 1.05) { ok = false; break; }
             if (ok) { manorX = mx; manorY = my; break; }
         }
@@ -263,6 +336,7 @@ public static class DotMapMaker
         string[] sizeNames = { "small", "medium", "large", "xlarge", "xxlarge" };
         string[] vsl = VillageSize.ToLower().Split(','); for (int k = 0; k < vsl.Length; k++) vsl[k] = vsl[k].Trim();
         var vc = new List<int[]>(); int nv = 3 + r.Next(2);
+        if (area != 1) nv = Math.Max(1, (int)NetRound(nv * area));   // a bigger canvas holds more villages
         if (vsl.Length > 1) nv = vsl.Length;   // a list names every village in turn
         var vsz = new int[nv];
         for (int k = 0; k < nv; k++)
@@ -277,16 +351,17 @@ public static class DotMapMaker
         // village is waiting behind it, so one oversized village can't block the rest of a list.
         Array.Sort(vsz); Array.Reverse(vsz);
         int slot = 0, slotTries = 0;
-        for (int tries = 0; tries < 800 && slot < nv; tries++)
+        int villageTries = (int)(800 * Math.Max(1, area));
+        for (int tries = 0; tries < villageTries && slot < nv; tries++)
         {
-            if (++slotTries > 800 / nv && slot + 1 < nv && vsz[slot + 1] < vsz[slot]) { vsz[slot]--; slotTries = 0; }
-            int x = -100 + r.Next(840), y = -250 + r.Next(860);
+            if (++slotTries > villageTries / nv && slot + 1 < nv && vsz[slot + 1] < vsz[slot]) { vsz[slot]--; slotTries = 0; }
+            int x = (cx0 + 20) + r.Next(cx1 - cx0 - 40), y = (cy0 + 20) + r.Next(cy1 - cy0 - 40);
             if (WaterAt0(x, y) || PlazaD(x, y) < 1.7) continue;
-            bool nearW = false; for (int k = 0; k < 12 && !nearW; k++) { double a = k * Math.PI / 6; if (WaterAt0(x + Math.Cos(a) * 45, y + Math.Sin(a) * 30)) nearW = true; }
+            bool nearW = false; for (int k = 0; k < 12 && !nearW; k++) { double a = k * Math.PI / 6; if (WaterAt0(x + DCos(a) * 45, y + DSin(a) * 30)) nearW = true; }
             if (!nearW) continue;
             int sz = vsz[slot];
             // keep most of the spread on the canvas (core -120..760 x -270..630)
-            if (sz != 1 && (x < -120 + spX[sz] * 0.3 || x > 760 - spX[sz] * 0.3 || y < -270 + spY[sz] * 0.3 || y > 630 - spY[sz] * 0.3)) continue;
+            if (sz != 1 && (x < cx0 + spX[sz] * 0.3 || x > cx1 - spX[sz] * 0.3 || y < cy0 + spY[sz] * 0.3 || y > cy1 - spY[sz] * 0.3)) continue;
             // stay clear of the manor court and its three outbuildings: the spread must not reach it
             int mgX = sz == 1 ? 120 : Math.Max(120, (int)(spX[sz] / 2) + 50), mgY = sz == 1 ? 90 : Math.Max(90, (int)(spY[sz] / 2) + 70);
             bool far = Math.Abs(x - manorX) > mgX || Math.Abs(y - manorY) > mgY; foreach (var v in vc) if (Math.Abs(v[0] - x) < halfGX[sz] + halfGX[v[2]] && Math.Abs(v[1] - y) < halfGY[sz] + halfGY[v[2]]) far = false;
@@ -304,7 +379,7 @@ public static class DotMapMaker
                 int x = v[0] + (int)((r.NextDouble() - 0.5) * spX[sz]), y = v[1] + (int)((r.NextDouble() - 0.5) * spY[sz]);
                 if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
                 // a house fully on the canvas (anchor = bottom centre, about x±13, y-16..y+5) and off the manor grounds
-                if (sz != 1 && (x < -107 || x > 747 || y < -254 || y > 625 || (Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70))) continue;
+                if (sz != 1 && (x < cx0 + 13 || x > cx1 - 13 || y < cy0 + 16 || y > cy1 - 5 || (Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70))) continue;
                 bool clash = false; foreach (var b in genB) if (Math.Abs((int)b[2] - x) < 17 && Math.Abs((int)b[3] - y) < 13) clash = true;
                 if (clash) continue;
                 string nm = names[r.Next(names.Length)]; int ang = nm.Contains("angled") ? (r.NextDouble() < 0.5 ? 45 : 315) : 0;
@@ -326,8 +401,8 @@ public static class DotMapMaker
                 var t0 = todo[q];
                 if (Plaza)
                 {
-                    double ang0 = Math.Atan2((t0[1] - 140) / 100.0, (t0[0] - 320) / 212.0);
-                    double px0 = 320 + Math.Cos(ang0) * 212 * 0.92, py0 = 140 + Math.Sin(ang0) * 100 * 0.92, dd0 = (px0 - t0[0]) * (px0 - t0[0]) + (py0 - t0[1]) * (py0 - t0[1]);
+                    double ang0 = DAtan2((t0[1] - 140) / 100.0, (t0[0] - 320) / 212.0);
+                    double px0 = 320 + DCos(ang0) * 212 * 0.92, py0 = 140 + DSin(ang0) * 100 * 0.92, dd0 = (px0 - t0[0]) * (px0 - t0[0]) + (py0 - t0[1]) * (py0 - t0[1]);
                     if (dd0 < bd) { bd = dd0; bi = q; bsx = px0; bsy = py0; }
                 }
                 foreach (var nd in nodes) { double dd = (nd[0] - t0[0]) * (nd[0] - t0[0]) + (nd[1] - t0[1]) * (nd[1] - t0[1]); if (dd < bd) { bd = dd; bi = q; bsx = nd[0]; bsy = nd[1]; } }
@@ -339,8 +414,8 @@ public static class DotMapMaker
             var starts = new List<double[]>();
             if (Plaza)
             {
-                double ang0 = Math.Atan2((t[1] - 140) / 100.0, (t[0] - 320) / 212.0);
-                double px0 = 320 + Math.Cos(ang0) * 212 * 0.92, py0 = 140 + Math.Sin(ang0) * 100 * 0.92;
+                double ang0 = DAtan2((t[1] - 140) / 100.0, (t[0] - 320) / 212.0);
+                double px0 = 320 + DCos(ang0) * 212 * 0.92, py0 = 140 + DSin(ang0) * 100 * 0.92;
                 starts.Add(new[]{ px0, py0, (px0 - t[0]) * (px0 - t[0]) + (py0 - t[1]) * (py0 - t[1]) });
             }
             foreach (var nd in nodes) starts.Add(new[]{ nd[0], nd[1], (nd[0] - t[0]) * (nd[0] - t[0]) + (nd[1] - t[1]) * (nd[1] - t[1]) });
@@ -391,7 +466,7 @@ public static class DotMapMaker
             for (int rr = 4; rr <= WaterFaceDist && !wet; rr += 2)   // growing rings: the first ring that touches water is the nearest
             {
                 double sx = 0, sy = 0; int hits = 0;
-                for (int k = 0; k < 24; k++) { double a = k * Math.PI / 12, wx = hx + Math.Cos(a) * rr, wy = hy + Math.Sin(a) * rr; if (WaterAt0(wx, wy)) { sx += wx; sy += wy; hits++; } }
+                for (int k = 0; k < 24; k++) { double a = k * Math.PI / 12, wx = hx + DCos(a) * rr, wy = hy + DSin(a) * rr; if (WaterAt0(wx, wy)) { sx += wx; sy += wy; hits++; } }
                 if (hits > 0) { wet = true; tx = sx / hits; ty = sy / hits; }
             }
             if (!wet)
@@ -411,8 +486,8 @@ public static class DotMapMaker
     // screen direction (x right, y down) -> nearest pack angle; matches the window-light convention (sin = x, cos = y)
     static int FacingAngle(double fx, double fy)
     {
-        double deg = Math.Atan2(fx, fy) * 180 / Math.PI; if (deg < 0) deg += 360;
-        return ((int)Math.Round(deg / 45) % 8) * 45;
+        double deg = DAtan2(fx, fy) * 180 / Math.PI; if (deg < 0) deg += 360;
+        return ((int)NetRound(deg / 45) % 8) * 45;
     }
 
     // plaza: top-down stone court where the board sits (matches the game board area, map px)
@@ -429,7 +504,8 @@ public static class DotMapMaker
     static string sprCacheDir;
     static void ResetState()
     {
-        W = 880; H = 900;
+        MapW = Math.Max(640, MapW + (MapW & 1)); MapH = Math.Max(360, MapH + (MapH & 1));   // even, never smaller than the core
+        W = MapW; H = MapH; OX = (MapW - 640) / 2; OY = (MapH - 360) / 2; downsampled = false;
         px = new int[W * H]; kind = new byte[W * H]; wdist = new float[W * H];
         stamped = new bool[W * H]; sunShadow = new bool[W * H]; treeMask = new bool[W * H]; owner = new int[W * H];
         sunless = null; lightI = null; master = null; curOwner = 0; curObj = 0; objId = new int[W * H]; roadEdge = new bool[W * H]; roadPut = false; objInfos.Clear(); clumpBack = new double[1]; Variant = 0;
@@ -652,7 +728,7 @@ public static class DotMapMaker
 
         // trees (trial 4 look): dense jittered grid with a density mask; species from the clustered autumn field
         var trees = new List<double[]>();
-        for (int gy = -OY - 8; gy < 900 - OY + 8; gy += 8) for (int gx = -OX - 8; gx < 880 - OX + 8; gx += 8)
+        for (int gy = -OY - 8; gy < MapH - OY + 8; gy += 8) for (int gx = -OX - 8; gx < MapW - OX + 8; gx += 8)
         {
             double x = gx + rnd.NextDouble() * 8, y = gy + rnd.NextDouble() * 8;
             int xi = ((int)x + OX) / 2, yi = ((int)y + OY) / 2; if (xi < 0 || yi < 0 || xi >= W || yi >= H) { if (rnd.NextDouble() < 0.6) trees.Add(new[]{ x, y }); continue; }
@@ -668,7 +744,7 @@ public static class DotMapMaker
         }
         foreach (var t in trees)
         {
-            int fx = (int)Math.Round(t[0]), fy = (int)Math.Round(t[1]);
+            int fx = (int)NetRound(t[0]), fy = (int)NetRound(t[1]);
             string nm = TreeSprite(t[0], t[1]); int ang = Angles[(int)(Hash(fx, fy, 91) * 8) & 7];
             int vr = TreeVariant(nm, t[0], t[1]);
             objs.Add(new KeyValuePair<double, Action>(fy, () => { Variant = vr; Stamp(nm, ang, fx, fy, true); Variant = 0; }));
@@ -1133,7 +1209,7 @@ public static class DotMapMaker
             for (int oy = -r; oy <= r; oy++) for (int ox = -r; ox <= r; ox++)
             {
                 int xx = Math.Max(0, Math.Min(W - 1, x + ox)), yy = Math.Max(0, Math.Min(H - 1, y + oy)); int c = src[yy * W + xx];
-                double w = Math.Exp(-(ox * ox + oy * oy) / (2 * sigma * sigma));
+                double w = DExp(-(ox * ox + oy * oy) / (2 * sigma * sigma));
                 sr += R(c) * w; sg += G(c) * w; sb += B(c) * w; n += w;
             }
             int avg = unchecked((int)0xFF000000) | ((int)(sr / n) << 16) | ((int)(sg / n) << 8) | (int)(sb / n);
@@ -1144,10 +1220,10 @@ public static class DotMapMaker
     public static string ToneRef = null; public static double ToneStrength = 0.85, ToneChroma = 0.9;
     static void Lab(int c, out double L, out double A, out double Bb)
     {
-        Func<double, double> lin = v => { v /= 255.0; return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4); };
+        Func<double, double> lin = v => { v /= 255.0; return v <= 0.04045 ? v / 12.92 : DPow((v + 0.055) / 1.055, 2.4); };
         double r = lin(R(c)), g = lin(G(c)), b = lin(B(c));
         double X = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047, Y = r * 0.2126 + g * 0.7152 + b * 0.0722, Z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883;
-        Func<double, double> f = t => t > 0.008856 ? Math.Pow(t, 1 / 3.0) : 7.787 * t + 16 / 116.0;
+        Func<double, double> f = t => t > 0.008856 ? DPow(t, 1 / 3.0) : 7.787 * t + 16 / 116.0;
         double fx = f(X), fy = f(Y), fz = f(Z); L = 116 * fy - 16; A = 500 * (fx - fy); Bb = 200 * (fy - fz);
     }
     static int FromLab(double L, double A, double Bb)
@@ -1156,7 +1232,7 @@ public static class DotMapMaker
         Func<double, double> fi = t => t * t * t > 0.008856 ? t * t * t : (t - 16 / 116.0) / 7.787;
         double X = fi(fx) * 0.95047, Y = fi(fy), Z = fi(fz) * 1.08883;
         double r = X * 3.2406 - Y * 1.5372 - Z * 0.4986, g = -X * 0.9689 + Y * 1.8758 + Z * 0.0415, b = X * 0.0557 - Y * 0.2040 + Z * 1.0570;
-        Func<double, int> gam = v => { v = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.Pow(Math.Max(0, v), 1 / 2.4) - 0.055; return Math.Max(0, Math.Min(255, (int)Math.Round(v * 255))); };
+        Func<double, int> gam = v => { v = v <= 0.0031308 ? 12.92 * v : 1.055 * DPow(Math.Max(0, v), 1 / 2.4) - 0.055; return Math.Max(0, Math.Min(255, (int)NetRound(v * 255))); };
         return unchecked((int)0xFF000000) | (gam(r) << 16) | (gam(g) << 8) | gam(b);
     }
     // reference classes by hue in the old background: 0 water (cyan/blue), 1 foliage (greens), 2 stone/ground (purples, greys)
@@ -1254,7 +1330,7 @@ public static class DotMapMaker
             {
                 int x0 = (int)e[1], y0 = (int)e[2], ang = (int)e[3]; if (x0 < 0 || y0 < 0 || x0 >= w || y0 >= h) continue; int i0 = y0 * w + x0;
                 // facing on screen: front (0) = down; +45 = down-right; 315 = down-left; 90/270 = sideways; 135..225 = away (little light)
-                double rad = ang * Math.PI / 180.0; double fx = Math.Sin(rad), fy = Math.Cos(rad);
+                double rad = ang * Math.PI / 180.0; double fx = DSin(rad), fy = DCos(rad);
                 double strength = fy < -0.2 ? 0.35 : 1.0; // windows facing away from the camera spill little visible light
                 if (fy < 0) fy = 0.25;                     // still cast toward the viewer side a bit
                 double len = Math.Sqrt(fx * fx + fy * fy); fx /= len; fy /= len;
@@ -1342,7 +1418,7 @@ public static class DotMapMaker
         int dx = x1 - x0, dy = y1 - y0, n = Math.Max(Math.Abs(dx), Math.Abs(dy)); if (n <= 1) return false;
         for (int k = skipNear; k < n; k++)
         {
-            int x = x0 + (int)Math.Round(dx * k / (double)n), y = y0 + (int)Math.Round(dy * k / (double)n);
+            int x = x0 + (int)NetRound(dx * k / (double)n), y = y0 + (int)NetRound(dy * k / (double)n);
             if (x < 0 || y < 0 || x >= w || y >= h) return false;
             if (x == x1 && y == y1) return false;
             byte o = occ[y * w + x]; if (o == 0) continue;
@@ -1483,7 +1559,7 @@ public static class DotMapMaker
         return Trees[s];
     }
 
-    static void Put(int x, int y, int c) { x = (x + OX) / 2; y = (y + OY) / 2; if (x >= 0 && y >= 0 && x < W && y < H) { px[y * W + x] = c; if (W < 640) stamped[y * W + x] = true; roadEdge[y * W + x] = roadPut; } }   // court and boat pixels cover any road under them
+    static void Put(int x, int y, int c) { x = (x + OX) / 2; y = (y + OY) / 2; if (x >= 0 && y >= 0 && x < W && y < H) { px[y * W + x] = c; if (downsampled) stamped[y * W + x] = true; roadEdge[y * W + x] = roadPut; } }   // court and boat pixels cover any road under them
 
     static bool Land(int i) { return kind[i] != 1; }
     // rule: where two different ground colours meet, interlock 2x2 pixel clumps instead of a straight cut
@@ -1574,7 +1650,7 @@ public static class DotMapMaker
             int pick = a; if (b == c || b == d) pick = b; else if (c == d) pick = c; // majority of the 2x2 block
             np[y * nw + x] = pick; nk[y * nw + x] = kind[(2 * y) * W + 2 * x]; nd[y * nw + x] = wdist[(2 * y) * W + 2 * x] / 2f;
         }
-        W = nw; H = nh; px = np; kind = nk; wdist = nd; stamped = new bool[W * H]; owner = new int[W * H]; treeMask = new bool[W * H]; sunShadow = new bool[W * H]; objId = new int[W * H]; roadEdge = new bool[W * H];
+        W = nw; H = nh; px = np; kind = nk; wdist = nd; downsampled = true; stamped = new bool[W * H]; owner = new int[W * H]; treeMask = new bool[W * H]; sunShadow = new bool[W * H]; objId = new int[W * H]; roadEdge = new bool[W * H];
     }
 
     static void DrawTree(double cx, double cy)
@@ -1592,7 +1668,7 @@ public static class DotMapMaker
             int lv;
             if (d2 > e * 0.82 && ny > 0) lv = 0;
             else if (s > 0.55) lv = 4; else if (s > 0.15) lv = 3; else if (s > -0.35) lv = 2; else lv = 1;
-            Put((int)Math.Round(cx + dx), (int)Math.Round(ccy + dy), pal[lv]);
+            Put((int)NetRound(cx + dx), (int)NetRound(ccy + dy), pal[lv]);
         }
     }
 
@@ -1652,10 +1728,10 @@ public static class DotMapMaker
         for (int s = 0; s <= n; s++)
         {
             double t = s / (double)n, x = b[0] + (b[2] - b[0]) * t, y = b[1] + (b[3] - b[1]) * t;
-            double arch = Math.Sin(t * Math.PI) * 3; // humped
+            double arch = DSin(t * Math.PI) * 3; // humped
             for (int w = -(int)b[4] / 2; w <= (int)b[4] / 2; w++)
             {
-                int xx = (int)Math.Round(x + w * wx), yy = (int)Math.Round(y + w * wy - arch);
+                int xx = (int)NetRound(x + w * wx), yy = (int)NetRound(y + w * wy - arch);
                 int c = Stone[2]; if (Math.Abs(w) == (int)b[4] / 2) c = Stone[3]; if (w == (int)b[4] / 2) c = Stone[1];
                 roadPut = true; Put(xx, yy, c); roadPut = false;   // the deck is road (layer export); its shadow on the water is not
                 // underside shadow onto water
@@ -1686,8 +1762,8 @@ public static class DotMapMaker
     {
         double len = Math.Sqrt((b[2] - b[0]) * (b[2] - b[0]) + (b[3] - b[1]) * (b[3] - b[1])); if (len < 1e-6) return;
         double dx = (b[2] - b[0]) / len, dy = (b[3] - b[1]) / len;
-        for (int k = 0; fitStart && k < 12 && WaterAt((int)Math.Round(b[0]), (int)Math.Round(b[1])); k++) { b[0] -= dx * 2; b[1] -= dy * 2; }
-        for (int k = 0; fitEnd && k < 12 && WaterAt((int)Math.Round(b[2]), (int)Math.Round(b[3])); k++) { b[2] += dx * 2; b[3] += dy * 2; }
+        for (int k = 0; fitStart && k < 12 && WaterAt((int)NetRound(b[0]), (int)NetRound(b[1])); k++) { b[0] -= dx * 2; b[1] -= dy * 2; }
+        for (int k = 0; fitEnd && k < 12 && WaterAt((int)NetRound(b[2]), (int)NetRound(b[3])); k++) { b[2] += dx * 2; b[3] += dy * 2; }
     }
 
     static void DrawBoat(int x, int y)

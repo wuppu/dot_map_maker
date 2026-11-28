@@ -5,7 +5,7 @@ using UnityEngine;
 // "_1x" files are drawn in 2x2 blocks, so they get 2 pixels per unit; native files 1. Both end up 440x450 units.
 class DotMapImport : AssetPostprocessor
 {
-    public override uint GetVersion() { return 5; }   // bump when the import rules change, so Unity reimports the maps
+    public override uint GetVersion() { return 6; }   // bump when the import rules change, so Unity reimports the maps
 
     void OnPreprocessTexture()
     {
@@ -16,7 +16,7 @@ class DotMapImport : AssetPostprocessor
             li.textureType = TextureImporterType.Default; li.alphaIsTransparency = true;
             li.isReadable = assetPath.EndsWith("_occ.png") || assetPath.EndsWith("layer_objects_atlas.png");   // read on the CPU by DotMapLights (cover and occluders)
             li.filterMode = FilterMode.Point; li.mipmapEnabled = false; li.npotScale = TextureImporterNPOTScale.None;
-            li.wrapMode = TextureWrapMode.Clamp; li.textureCompression = TextureImporterCompression.Uncompressed; li.maxTextureSize = 4096;
+            li.wrapMode = TextureWrapMode.Clamp; li.textureCompression = TextureImporterCompression.Uncompressed; li.maxTextureSize = 8192;   // big maps
             return;
         }
         if (assetPath.StartsWith("Assets/Resources/MapData/"))
@@ -25,7 +25,7 @@ class DotMapImport : AssetPostprocessor
             var di = (TextureImporter)assetImporter;
             di.textureType = TextureImporterType.Default; di.isReadable = true; di.sRGBTexture = true;
             di.filterMode = FilterMode.Point; di.mipmapEnabled = false; di.npotScale = TextureImporterNPOTScale.None;
-            di.textureCompression = TextureImporterCompression.Uncompressed; di.maxTextureSize = 2048;
+            di.textureCompression = TextureImporterCompression.Uncompressed; di.maxTextureSize = 8192;
             return;
         }
         if (!assetPath.StartsWith("Assets/Resources/Maps/")) return;
@@ -37,7 +37,7 @@ class DotMapImport : AssetPostprocessor
         ti.mipmapEnabled = false;
         ti.textureCompression = TextureImporterCompression.Uncompressed;
         ti.npotScale = TextureImporterNPOTScale.None;
-        ti.maxTextureSize = 2048;
+        ti.maxTextureSize = 8192;   // big maps: a 2x map is 1760 wide, a custom one can be more
         ti.alphaIsTransparency = true;
         ti.spritePixelsPerUnit = assetPath.Contains("_1x") ? 2 : 1;
         var s = new TextureImporterSettings(); ti.ReadTextureSettings(s);

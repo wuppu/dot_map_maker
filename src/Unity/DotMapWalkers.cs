@@ -4,7 +4,7 @@ using UnityEngine;
 // Tiny people walking along the roads of a generated map (Play mode). The road network comes from the DotMapRoad
 // segments (roads and bridges, joined where they meet or touch). At every crossing a walker picks another way at
 // random (it turns back only at a dead end). Each walker is a 3x6 px pixel figure with a two-frame step, drawn on whole
-// map pixels; it slips between the buildings and trees by its foot (sortingOrder 2*order+1 sits between objects), rises
+// map pixels; it slips between the buildings and trees by its foot (sortingOrder 2*row+3 sits after a row of objects), rises
 // over bridge humps, and takes the map's time of day and weather through the same material.
 [ExecuteAlways]
 public class DotMapWalkers : MonoBehaviour
@@ -20,7 +20,7 @@ public class DotMapWalkers : MonoBehaviour
     readonly List<Vector2> nodes = new List<Vector2>();
     readonly List<int[]> edges = new List<int[]>();          // { a, b, bridge (0/1) }
     readonly List<List<int>> adj = new List<List<int>>();    // node -> edge ids
-    float[] footY; int[] footOrder;                           // objects by draw order, for sorting walkers among them
+    float[] footY; int[] footRow;                             // objects by draw order, for sorting walkers among them
 
     class Walker { public Transform t; public SpriteRenderer sr, shadow, lantern, glow; public Sprite[] frames; public int edge, from; public float dist, anim; }
     [Tooltip("밤에 등불을 들고 다녀요: 손에 밝은 픽셀 하나 + 발밑을 따뜻하게 밝히는 빛 (창문 불빛이 켜질 때 함께 켜져요)")] public bool lanterns = true;
@@ -75,8 +75,8 @@ public class DotMapWalkers : MonoBehaviour
         BuildGraph(roads);
         LinkPieces(waterMask);
         var objs = new List<DotMapObject>(objects); objs.Sort((a, b) => a.order.CompareTo(b.order));
-        footY = new float[objs.Count]; footOrder = new int[objs.Count];
-        for (int i = 0; i < objs.Count; i++) { footY[i] = objs[i].foot.y; footOrder[i] = objs[i].order; }
+        footY = new float[objs.Count]; footRow = new int[objs.Count];
+        for (int i = 0; i < objs.Count; i++) { footY[i] = objs[i].foot.y; footRow[i] = objs[i].row; }
     }
 
     // ---- graph: segments split where another segment's end touches them, ends closer than 3 px merged ----
@@ -330,6 +330,6 @@ public class DotMapWalkers : MonoBehaviour
         if (footY == null || footY.Length == 0) return 1;
         int lo = 0, hi = footY.Length;   // footY descends with draw order (the generator draws top to bottom)
         while (lo < hi) { int mid = (lo + hi) / 2; if (footY[mid] > y) lo = mid + 1; else hi = mid; }
-        return lo == 0 ? 1 : footOrder[lo - 1] * 2 + 1;
+        return lo == 0 ? 1 : footRow[lo - 1] * 2 + 3;   // just after the row of the last object standing above (rows sort as 2 * row + 2)
     }
 }

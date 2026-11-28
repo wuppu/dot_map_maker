@@ -83,20 +83,26 @@ public static class DotMapLayers
             Ground(rsr, L.roadsSunless ?? L.roads, 2);
         }
 
+        // Sorting: sortingOrder only goes to 32767, too few for one number per object on a big map (a 2x map has over
+        // 22,000). Objects therefore share one number per foot row (2 * row + 2; the odd numbers between are for walkers),
+        // and inside a row their draw order is kept by z (later = nearer the camera), which Unity sorts by next.
         var groups = new Dictionary<string, Transform>();
+        int row = -1, lastFoot = int.MinValue;
         if (L.atlas != null && L.objectsCsv != null)
             foreach (var e in ParseCsv(L.objectsCsv))
             {
+                if (e.footY != lastFoot) { row++; lastFoot = e.footY; }   // the generator draws top to bottom: rows only go down
                 if (!groups.TryGetValue(e.kind, out var group))
                 {
                     var g = new GameObject(e.kind == "building" ? "Buildings" : e.kind == "tree" ? "Trees" : "Objects");
                     g.transform.SetParent(root.transform, false); group = g.transform; groups[e.kind] = group;
                 }
                 var sp = Sprite.Create(L.atlas, AtlasRect(e, L.atlas.height), Vector2.zero, 1f, 0, SpriteMeshType.FullRect);
-                var sr = NewSprite(group, ObjectName(e), sp, e.order * 2, material);   // the generator's draw order, doubled: odd orders are free for walkers (DotMapWalkers)
-                sr.transform.localPosition = BoxPosition(e, mapW, mapH);
+                var sr = NewSprite(group, ObjectName(e), sp, row * 2 + 2, material);
+                var pos = BoxPosition(e, mapW, mapH); pos.z = -e.order * 1e-5f;   // same row: the later object is drawn on top
+                sr.transform.localPosition = pos;
                 var info = sr.gameObject.AddComponent<DotMapObject>();
-                info.kind = e.kind; info.spriteName = e.name; info.angle = e.angle; info.order = e.order;
+                info.kind = e.kind; info.spriteName = e.name; info.angle = e.angle; info.order = e.order; info.row = row;
                 info.foot = new Vector2(e.footX - mapW / 2f, mapH / 2f - e.footY);
                 info.boxSize = new Vector2Int(e.w, e.h); info.footInBox = new Vector2Int(e.footX - e.x, e.footY - e.y); info.atlasPos = new Vector2Int(e.atlasX, e.atlasY);
             }
