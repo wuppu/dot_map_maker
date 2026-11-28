@@ -94,7 +94,7 @@ public static class DotMapMaker
 
     // ---------- random layout (per seed): lakes, a river, villages, a manor, paths and bridges ----------
     public static bool RandomLayout = false;
-    public static string VillageSize = "medium"; // per village: small / medium / large / mixed, or a list "large,small,small" (random layout only)
+    public static string VillageSize = "medium"; // per village: small / medium / large / xlarge / xxlarge / mixed, or a list "xxlarge,small,small" (random layout only)
     static List<object[]> genB = new List<object[]>(); // name, angle, x, y (core coords)
     static int manorX = 85, manorY = 84;               // manor court centre (core coords)
     static bool WaterAt0(double x, double y) { return IsWaterShape((int)x, (int)y); }
@@ -151,19 +151,32 @@ public static class DotMapMaker
         {
             string s = vsl.Length > 1 ? vsl[k] : vsl[0];
             int si = Array.IndexOf(sizeNames, s);
-            vsz[k] = si >= 0 ? si : s == "mixed" ? r.Next(4) : 1;   // mixed: small..xlarge. "medium" draws nothing (keeps old seeds)
+            if (si < 0 && s != "mixed") throw new ArgumentException("VillageSize: unknown size '" + s + "' (small, medium, large, xlarge, xxlarge, mixed)");
+            vsz[k] = si >= 0 ? si : r.Next(4);   // mixed: small..xlarge. "medium" draws nothing (keeps old seeds)
         }
-        for (int tries = 0; tries < 800 && vc.Count < nv; tries++)
+        // Rule for every check below: a medium village keeps the original behaviour and RNG calls, so old seeds don't change.
+        // Big villages go first; a village that finds no room within its share of tries steps down one size when a smaller
+        // village is waiting behind it, so one oversized village can't block the rest of a list.
+        Array.Sort(vsz); Array.Reverse(vsz);
+        int slot = 0, slotTries = 0;
+        for (int tries = 0; tries < 800 && slot < nv; tries++)
         {
+            if (++slotTries > 800 / nv && slot + 1 < nv && vsz[slot + 1] < vsz[slot]) { vsz[slot]--; slotTries = 0; }
             int x = -100 + r.Next(840), y = -250 + r.Next(860);
             if (WaterAt0(x, y) || PlazaD(x, y) < 1.7) continue;
             bool nearW = false; for (int k = 0; k < 12 && !nearW; k++) { double a = k * Math.PI / 6; if (WaterAt0(x + Math.Cos(a) * 45, y + Math.Sin(a) * 30)) nearW = true; }
             if (!nearW) continue;
-            int sz = vsz[vc.Count];
-            bool far = Math.Abs(x - manorX) > 120 || Math.Abs(y - manorY) > 90; foreach (var v in vc) if (Math.Abs(v[0] - x) < halfGX[sz] + halfGX[v[2]] && Math.Abs(v[1] - y) < halfGY[sz] + halfGY[v[2]]) far = false;
+            int sz = vsz[slot];
+            // keep most of the spread on the canvas (core -120..760 x -270..630)
+            if (sz != 1 && (x < -120 + spX[sz] * 0.3 || x > 760 - spX[sz] * 0.3 || y < -270 + spY[sz] * 0.3 || y > 630 - spY[sz] * 0.3)) continue;
+            // stay clear of the manor court and its three outbuildings: the spread must not reach it
+            int mgX = sz == 1 ? 120 : Math.Max(120, (int)(spX[sz] / 2) + 50), mgY = sz == 1 ? 90 : Math.Max(90, (int)(spY[sz] / 2) + 70);
+            bool far = Math.Abs(x - manorX) > mgX || Math.Abs(y - manorY) > mgY; foreach (var v in vc) if (Math.Abs(v[0] - x) < halfGX[sz] + halfGX[v[2]] && Math.Abs(v[1] - y) < halfGY[sz] + halfGY[v[2]]) far = false;
             if (!far) continue;
-            vc.Add(new[]{ x, y, sz });
+            vc.Add(new[]{ x, y, sz }); slot++; slotTries = 0;
         }
+        var genBsz = new List<int>();   // village size of each genB house (for clearing the road through big villages)
+        var genBv = new List<int[]>();  // village (x, y, size) of each genB house (for facing)
         string[] names = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/sawmill_repaired", "buildings/coastal_outbuilding" };
         foreach (var v in vc)
         {
@@ -172,10 +185,12 @@ public static class DotMapMaker
             {
                 int x = v[0] + (int)((r.NextDouble() - 0.5) * spX[sz]), y = v[1] + (int)((r.NextDouble() - 0.5) * spY[sz]);
                 if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
+                // a house fully on the canvas (anchor = bottom centre, about x±13, y-16..y+5) and off the manor grounds
+                if (sz != 1 && (x < -107 || x > 747 || y < -254 || y > 625 || (Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70))) continue;
                 bool clash = false; foreach (var b in genB) if (Math.Abs((int)b[2] - x) < 17 && Math.Abs((int)b[3] - y) < 13) clash = true;
                 if (clash) continue;
                 string nm = names[r.Next(names.Length)]; int ang = nm.Contains("angled") ? (r.NextDouble() < 0.5 ? 45 : 315) : 0;
-                genB.Add(new object[]{ nm, ang, x, y }); placed++;
+                genB.Add(new object[]{ nm, ang, x, y }); genBsz.Add(sz); genBv.Add(v); placed++;
             }
         }
         // paths: plaza edge -> manor and each village, one bend; bridges where a path crosses a narrow water run
@@ -229,6 +244,46 @@ public static class DotMapMaker
                 }
             }
         }
+        // roads run to each village centre; in non-medium villages, houses standing on the road give way, so the road
+        // becomes the village's main street instead of vanishing under roofs (medium villages keep the old look)
+        for (int i = genB.Count - 1; i >= 0; i--)
+        {
+            if (genBsz[i] == 1) continue;
+            int hx = (int)genB[i][2], hy = (int)genB[i][3] - 6;
+            foreach (var p in paths) { double t; if (SegDist(hx, hy, p[0], p[1], p[2], p[3], out t) < 12) { genB.RemoveAt(i); genBsz.RemoveAt(i); genBv.RemoveAt(i); break; } }
+        }
+        // facing, first match wins: a house within WaterFaceDist of the water looks out over the nearest water; else a house near
+        // a road turns its front to the nearest point of that road; else it faces its village centre.
+        // Snapped to the pack's 8 angles (0 = front toward the camera/down, 90 = right, 180 = away, 270 = left).
+        for (int i = 0; i < genB.Count; i++)
+        {
+            double hx = (int)genB[i][2], hy = (int)genB[i][3] - 6, bd = 1e9, tx = 0, ty = 0;
+            bool wet = false;
+            for (int rr = 4; rr <= WaterFaceDist && !wet; rr += 2)   // growing rings: the first ring that touches water is the nearest
+            {
+                double sx = 0, sy = 0; int hits = 0;
+                for (int k = 0; k < 24; k++) { double a = k * Math.PI / 12, wx = hx + Math.Cos(a) * rr, wy = hy + Math.Sin(a) * rr; if (WaterAt0(wx, wy)) { sx += wx; sy += wy; hits++; } }
+                if (hits > 0) { wet = true; tx = sx / hits; ty = sy / hits; }
+            }
+            if (!wet)
+            {
+                foreach (var p in paths)
+                {
+                    double t; double d = SegDist(hx, hy, p[0], p[1], p[2], p[3], out t);
+                    if (d < bd) { bd = d; tx = p[0] + (p[2] - p[0]) * t; ty = p[1] + (p[3] - p[1]) * t; }
+                }
+                if (bd > 45) { tx = genBv[i][0]; ty = genBv[i][1]; }
+            }
+            double fx = tx - hx, fy = ty - hy;
+            genB[i][1] = (fx * fx + fy * fy < 4) ? 0 : FacingAngle(fx, fy);
+        }
+    }
+    public static int WaterFaceDist = 30; // houses this close to water (core px) face the water
+    // screen direction (x right, y down) -> nearest pack angle; matches the window-light convention (sin = x, cos = y)
+    static int FacingAngle(double fx, double fy)
+    {
+        double deg = Math.Atan2(fx, fy) * 180 / Math.PI; if (deg < 0) deg += 360;
+        return ((int)Math.Round(deg / 45) % 8) * 45;
     }
 
     // plaza: top-down stone court where the board sits (matches the game board area, map px)
