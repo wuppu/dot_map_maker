@@ -20,7 +20,7 @@ Procedural generator for top-down oblique pixel-art background maps. Standalone 
   - `Stamp`, `Put` and `WaterAt` add the offset themselves.
   - Board centre: core (320,140), world (440,410). Tile step: 23×9.
 - **Pipeline (`Build`):**
-  1. kinds (water / plaza / path / clearing)
+  1. kinds (water / plaza / path / clearing), then `RemoveSpecks` (no dot-like islands, puddles or thin land slivers; see `MinIslandArea` / `MinPondArea` / `MinLandWidth`)
   2. distance to water
   3. terrain paint
   4. bank faces

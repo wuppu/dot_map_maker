@@ -147,6 +147,9 @@ public static class DotMapMaker
                 foreach (var p in paths) { double t; double d = SegDist(X, Y, p[0], p[1], p[2], p[3], out t); if (d < p[4] * 0.5 + (Fbm(x * 0.2, y * 0.2, 9, 2) - 0.5) * 1.6) { k = 3; break; } }
             kind[i] = k;
         }
+        // rule: no dot-like specks. Land bits in the water (and puddles in the land) smaller than a minimum area are removed,
+        // and land that is too thin to read (narrower than MinLandWidth) is eroded away.
+        RemoveSpecks();
         // 2. distance to water for land (cheap brute within 6px)
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
         {
@@ -818,6 +821,48 @@ public static class DotMapMaker
         if (n > 0.59) return r < 0.5 ? "vegetation/tree_small_ochre" : "vegetation/tree_gold";
         if (r < 0.06) return "vegetation/tree_small_ochre";
         return m > 0.55 ? "vegetation/tree_teal" : "vegetation/tree_dark_green";
+    }
+    // world px (the map is still 2x here): 1 native dot = 2x2 world px
+    public static int MinIslandArea = 900;   // land bodies smaller than this become water (900 world px ~ 15x15 native)
+    public static int MinPondArea = 400;     // water bodies smaller than this become land
+    public static int MinLandWidth = 6;      // land narrower than this (world px) between two waters is removed
+    static void RemoveSpecks()
+    {
+        // thin slivers first: a land pixel with water within MinLandWidth/2 on opposite sides (horizontal or vertical)
+        int hw = MinLandWidth / 2; var thin = new List<int>();
+        for (int y = hw; y < H - hw; y++) for (int x = hw; x < W - hw; x++)
+        {
+            int i = y * W + x; if (kind[i] == 1 || kind[i] == 2) continue;
+            bool l = false, r = false, u = false, d = false;
+            for (int k = 1; k <= hw; k++) { if (kind[i - k] == 1) l = true; if (kind[i + k] == 1) r = true; if (kind[i - k * W] == 1) u = true; if (kind[i + k * W] == 1) d = true; }
+            if ((l && r) || (u && d)) thin.Add(i);
+        }
+        foreach (int i in thin) kind[i] = 1;
+        // then small bodies, both ways
+        FillSmall(false, MinIslandArea, 1);
+        FillSmall(true, MinPondArea, 0);
+    }
+    // flood-fill components of water (water=true) or land (water=false); components smaller than minArea become the other kind
+    static void FillSmall(bool water, int minArea, byte to)
+    {
+        var seen = new bool[W * H]; var stack = new Stack<int>(); var comp = new List<int>();
+        for (int s = 0; s < W * H; s++)
+        {
+            if (seen[s] || ((kind[s] == 1) != water)) continue;
+            comp.Clear(); stack.Push(s); seen[s] = true; bool edge = false, plaza = false;
+            while (stack.Count > 0)
+            {
+                int j = stack.Pop(); comp.Add(j); int x = j % W, y = j / W; if (kind[j] == 2) plaza = true;
+                if (x == 0 || y == 0 || x == W - 1 || y == H - 1) edge = true;
+                if (x > 0 && !seen[j - 1] && ((kind[j - 1] == 1) == water)) { seen[j - 1] = true; stack.Push(j - 1); }
+                if (x < W - 1 && !seen[j + 1] && ((kind[j + 1] == 1) == water)) { seen[j + 1] = true; stack.Push(j + 1); }
+                if (y > 0 && !seen[j - W] && ((kind[j - W] == 1) == water)) { seen[j - W] = true; stack.Push(j - W); }
+                if (y < H - 1 && !seen[j + W] && ((kind[j + W] == 1) == water)) { seen[j + W] = true; stack.Push(j + W); }
+            }
+            // bodies cut by the canvas edge continue off-map, and the board plaza must stay: keep those
+            if (edge || plaza || comp.Count >= minArea) continue;
+            foreach (int j in comp) kind[j] = to;
+        }
     }
     static double TreeR(double x, double y) { return 3.0 + Hash((int)(x * 7), (int)(y * 7), 2) * 2.6 + (Fbm(x * 0.02, y * 0.02, 22, 2) - 0.5) * 2; }
 
