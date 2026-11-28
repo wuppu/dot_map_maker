@@ -12,6 +12,20 @@
 | **어두운 비 미리보기** | **불빛 레이어 `lake_map_lights_1x.png`** |
 | ![어두운 비](docs/images/map_default_rain.png) | ![불빛 레이어](docs/images/layer_lights.png) |
 
+### 시간대 × 날씨
+
+빌드하면 시간대 4가지와 날씨 4가지를 조합한 16장(`out/cond_<시간>_<날씨>.png`)과 모음 그림(`out/cond_grid.png`)이 함께 만들어져요. 어두울수록 건물 불빛이 켜지고, 맑거나 흐린 날에는 구름 그림자가 땅 위에 져요.
+
+가로는 맑음 → 흐림 → 비 → 안개, 세로는 아침 → 낮 → 저녁 → 밤이에요.
+
+![시간대 × 날씨](docs/images/conditions_grid.png)
+
+| 아침 · 맑음 | 저녁 · 흐림 |
+|---|---|
+| ![아침 맑음](docs/images/cond_morning_sunny.png) | ![저녁 흐림](docs/images/cond_dusk_cloudy.png) |
+| **밤 · 비** | **낮 · 안개** |
+| ![밤 비](docs/images/cond_night_rain.png) | ![낮 안개](docs/images/cond_day_mist.png) |
+
 **불빛:** 창문이 바라보는 방향으로 땅을 밝히고, 옆이나 뒤 벽 창문의 빛도 있어요. 게임에서는 배경을 어둡게 한 뒤 불빛 레이어를 더하기 합성으로 얹어요.
 
 **구름:** 구름 자체는 그리지 않아요. 이어 붙여도 끊기지 않는 구름 그림을 천천히 흘리면서 땅에는 그림자, 물에는 옅은 비침으로 써요. `tools\serve.ps1`로 움직이는 미리보기를 볼 수 있어요.
@@ -84,6 +98,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1
 | `lake_map_rain_preview_1x.png`, `lake_map_night_preview_1x.png` | 880×900 | 어두운 비·밤 미리보기 |
 | `lake_map_water_mask_1x.png` | 880×900 | 물 영역(흰색) |
 | `cloud_tile_512.png` | 512×512 | 이어 붙여도 끊기지 않는 3단계 구름 그림. 땅엔 그림자, 물엔 비침으로 써요 |
+| `cond_<시간>_<날씨>.png`, `cond_grid.png` | 440×450 / 1760×1800 | 시간대(아침·낮·저녁·밤) × 날씨(맑음·흐림·비·안개) 미리보기 |
 | `preview.html` | | 움직이는 구름 미리보기 |
 
 ## 움직이는 구름 미리보기
@@ -116,4 +131,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
 ## 라이선스
 
 코드와 문서는 [MIT](LICENSE)예요. `packs/`와 `reference/`에 넣는 그림은 각자의 라이선스를 따르고, 이 저장소에는 들어 있지 않아요.
+
 

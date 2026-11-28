@@ -458,7 +458,7 @@ public static class DotMapMaker
         if (PaletteRule) ReducePalette(0); // fixed palette rule: terrain 24 + trees 36, building colours kept
         Save(System.IO.Path.Combine(outDir, "lake_map_sharp_3x.png"), 6);
         if (Focus) FocusBlur();
-        SaveLights(outDir); SaveCloudData(outDir);
+        SaveLights(outDir); SaveCloudData(outDir); SaveConditions(outDir);
         var houses = blds;
 
         var dir = outDir; System.IO.Directory.CreateDirectory(dir);
@@ -893,6 +893,7 @@ public static class DotMapMaker
         // step the intensity into a few bands
         Func<double, double> step = v => v >= 0.95 ? 1.0 : v >= 0.6 ? 0.62 : v >= 0.38 ? 0.4 : v >= 0.18 ? 0.22 : v >= 0.07 ? 0.1 : 0;
         for (int j = 0; j < I.Length; j++) I[j] = step(I[j]);
+        lightI = I;
         int warm = C("#ffc070");
         // export: light map for an additive layer in the game (RGB = warm light, A = intensity)
         using (var bmp = new Bitmap(W * 2, H * 2, PixelFormat.Format32bppArgb))
@@ -922,6 +923,61 @@ public static class DotMapMaker
                 outPx[j] = c;
             }
             var keep = px; px = outPx; Save(System.IO.Path.Combine(dir, "lake_map_" + mode + "_preview_1x.png"), 2); px = keep;
+        }
+    }
+    // ---------- condition shots: time of day x weather, with lights and a cloud-shadow snapshot ----------
+    static double[] lightI;
+    public static void SaveConditions(string dir)
+    {
+        const int T = 256; var cl = new int[T * T];
+        for (int y = 0; y < T; y++) for (int x = 0; x < T; x++)
+        {
+            double v = 0, amp = 0.5, n = 0; int per = 4;
+            for (int o = 0; o < 4; o++) { v += TileNoise(x * per / (double)T, y * per / (double)T, per, 700 + o) * amp; n += amp; amp *= 0.5; per *= 2; }
+            v /= n; cl[y * T + x] = v > 0.62 ? 2 : v > 0.54 ? 1 : 0;
+        }
+        string[] times = { "morning", "day", "dusk", "night" }; string[] weathers = { "sunny", "cloudy", "rain", "mist" };
+        // time: tint colour, tint amount, darkness, light strength
+        int[] tTint = { C("#ffd2a0"), C("#ffffff"), C("#ff8048"), C("#0d1222") };
+        double[] tAmt = { 0.1, 0.0, 0.2, 0.0 }, tDark = { 0.0, 0.0, 0.18, 0.62 }, tLight = { 0.0, 0.0, 0.55, 1.0 };
+        int shotW = W, shotH = H; var grid = new int[shotW * 4 * shotH * 4];
+        for (int ti = 0; ti < 4; ti++) for (int wi = 0; wi < 4; wi++)
+        {
+            string wth = weathers[wi]; var o = new int[W * H];
+            double desat = wth == "cloudy" ? 0.3 : wth == "rain" ? 0.4 : wth == "mist" ? 0.35 : 0;
+            double wDark = wth == "cloudy" ? 0.12 : wth == "rain" ? 0.3 : wth == "mist" ? 0.08 : 0;
+            double light = Math.Min(1, tLight[ti] + (wth == "rain" ? 0.45 : wth == "mist" ? 0.25 : wth == "cloudy" ? 0.15 : 0));
+            if (ti == 1 && wth != "rain") light = 0; // no lights in clear-ish daytime
+            double shadowCover = wth == "sunny" ? 1 : wth == "cloudy" ? 2 : 0; // which cloud levels cast shadows (rain/mist: diffuse, none)
+            int ox = 37 * (ti * 4 + wi), oy = 19 * (ti * 4 + wi); // different cloud position per shot
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+            {
+                int j = y * W + x, c = px[j];
+                bool water = kind[j] == 1 && !stamped[j]; int lv = cl[((y + oy) % T) * T + ((x + ox) % T)];
+                if (shadowCover > 0 && !water && lv >= (shadowCover == 1 ? 2 : 1)) c = Lift(c, lv == 2 ? 0.8 : 0.88);
+                if (water && lv > 0 && wth != "rain") c = Mix(c, C("#8a96a8"), lv == 2 ? 0.22 : 0.12);
+                if (desat > 0) { int l = (R(c) * 30 + G(c) * 59 + B(c) * 11) / 100; c = Mix(c, unchecked((int)0xFF000000) | (l << 16) | (l << 8) | l, desat); }
+                if (tAmt[ti] > 0) c = Mix(c, tTint[ti], tAmt[ti]);
+                double dark = Math.Min(0.8, tDark[ti] + wDark); if (dark > 0) c = Mix(c, ti == 3 ? tTint[3] : C("#1e2836"), dark);
+                if (wth == "mist") { int band = Math.Min(3, (H - y) / (H / 4)); c = Mix(c, ti == 3 ? C("#2a3242") : C("#a3abb5"), 0.12 + band * 0.08); }
+                double v = lightI != null ? lightI[j] * light : 0;
+                if (v > 0)
+                {
+                    int c0 = px[j];
+                    if (lightI[j] >= 0.99 && light > 0.3) c = C("#ffe39a");
+                    else { int lit = unchecked((int)0xFF000000) | (Math.Min(255, (int)(R(c0) * 1.15 + 24)) << 16) | (Math.Min(255, (int)(G(c0) * 0.98 + 10)) << 8) | Math.Min(255, (int)(B(c0) * 0.62)); c = Mix(c, lit, Math.Min(1, v * 1.25)); }
+                }
+                if (wth == "rain" && Hash(x, y / 3, 811) < 0.01) c = Mix(c, C("#a9b7cc"), 0.45); // 1px rain streaks (3 rows)
+                o[j] = c;
+            }
+            var keep = px; px = o; Save(System.IO.Path.Combine(dir, "cond_" + times[ti] + "_" + wth + ".png"), 1); px = keep;
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) grid[(ti * shotH + y) * (shotW * 4) + wi * shotW + x] = o[y * W + x];
+        }
+        using (var bmp = new Bitmap(shotW * 4, shotH * 4, PixelFormat.Format32bppArgb))
+        {
+            var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            for (int y = 0; y < bmp.Height; y++) System.Runtime.InteropServices.Marshal.Copy(grid, y * bmp.Width, data.Scan0 + y * data.Stride, bmp.Width);
+            bmp.UnlockBits(data); bmp.Save(System.IO.Path.Combine(dir, "cond_grid.png"), ImageFormat.Png);
         }
     }
     static bool bldPix(int i) { return stamped[i] && !treeMask[i] && bldCols.Contains(px[i]); }
@@ -1199,6 +1255,7 @@ public static class DotMapMaker
         }
     }
 }
+
 
 
 

@@ -36,6 +36,7 @@ Procedural generator for top-down oblique pixel-art background maps. Standalone 
   14. `FocusBlur` (optional)
   15. `SaveLights`
   16. `SaveCloudData`
+  17. `SaveConditions` (time × weather shots: grade, cloud-shadow snapshot, lights from `lightI`, rain streaks, stepped mist)
 - After `Downsample`, every array is native resolution. Pixel indices are `y * W + x` with the current `W`.
 - **Masks:** `stamped` (any object pixel), `treeMask`, `bldCols` (building colours), `spriteCols` (object colours).
   - The palette reduction uses these to keep buildings, trees and terrain in separate colour sets.
@@ -62,4 +63,5 @@ Procedural generator for top-down oblique pixel-art background maps. Standalone 
 - Files use CRLF. Multi-line `String.Replace` in PowerShell silently fails on line-ending mismatch, so prefer the Edit tool or single-line replacements, and grep afterwards to confirm.
 - `Save()` writes into the output folder, which `build.ps1` creates. If you call `Build` directly, create the folder first.
 - Commit messages: Korean, short summary line.
+
 
