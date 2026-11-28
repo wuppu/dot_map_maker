@@ -29,15 +29,22 @@ public static class DotMapUnity
     {
         public string summary;
         public Dictionary<string, Texture2D> textures;   // file name -> texture, for the outputs `keep` picked
+        public Dictionary<string, string> texts;         // file name -> text (layer_objects.csv)
         public double seconds;
     }
 
-    // what the map viewer uses: base map, night/rain previews, condition shots, lights layer and the cloud data
+    // the object layers: terrain without objects, the objects' atlas and their table (see DotMapLayers)
+    public static bool LayerOutputs(string file)
+    {
+        return file == "layer_terrain_native.png" || file == "layer_objects_atlas.png" || file == "layer_objects.csv";
+    }
+
+    // what the map viewer uses: base map, night/rain previews, condition shots, lights layer, cloud data and the object layers
     public static bool ViewerOutputs(string file)
     {
         return file == "lake_map_1x.png" || file == "lake_map_night_preview_1x.png" || file == "lake_map_rain_preview_1x.png"
             || file == "lake_map_lights_1x.png" || file == "cloud_tile_512.png" || file == "lake_map_water_mask_1x.png"
-            || (file.StartsWith("cond_") && file != "cond_grid.png");
+            || (file.StartsWith("cond_") && file != "cond_grid.png") || LayerOutputs(file);
     }
 
     // outDir: write every PNG there (same files as tools/build.ps1), or null to keep results in memory only.
@@ -59,6 +66,6 @@ public static class DotMapUnity
         DotMapMaker.NoiseSalt = o.randomLayout ? o.seed * 1013 : 0;   // same rule as build.ps1
         var t0 = DateTime.Now;
         string summary = DotMapMaker.Build(outDir ?? "dotmap", o.seed);
-        return new Result { summary = summary, textures = img.Textures, seconds = (DateTime.Now - t0).TotalSeconds };
+        return new Result { summary = summary, textures = img.Textures, texts = img.Texts, seconds = (DateTime.Now - t0).TotalSeconds };
     }
 }

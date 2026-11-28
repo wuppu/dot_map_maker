@@ -13,6 +13,9 @@ Procedural generator for top-down oblique pixel-art background maps. One generat
   - Never use `List.Sort` (unstable; .NET Framework and Mono order ties differently). Use `SortNetFx`, a step-by-step copy of the legacy .NET quicksort the PowerShell host runs.
   - Never let a result depend on `HashSet` / `Dictionary` enumeration order with ties; keep an ordered list (`spriteColOrder`).
   - After a change, check: PowerShell output unchanged where intended, and the Unity output equals the PowerShell output (`DotMapUnity.Generate` into a folder, then compare PNG pixels).
+- **Object layers** (`SaveLayers`, right after the sharp map, before `FocusBlur`): `layer_terrain_native.png` (objects filled from nearby ground), `layer_objects_atlas.png` and `layer_objects.csv` (one row per building/tree: draw order, sprite, angle, box, foot, atlas box).
+  - `Stamp` registers each object (`objInfos`) and tags its pixels in `objId`; a clump's outline ring takes the id of the object it outlines. Roads, bridges and the manor court stay terrain (walkable ground).
+  - Terrain + objects drawn by order must recompose `lake_map_native.png` exactly (holds without `-Focus`). Unity side: `DotMapLayers.Build` makes one GameObject per object (`DotMapObject`, `sortingOrder` = draw order).
 
 ## Build and check
 

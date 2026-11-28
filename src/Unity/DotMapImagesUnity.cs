@@ -10,6 +10,19 @@ public class DotMapImagesUnity : DotMapMaker.IImages
     public bool WriteFiles = true;                  // write the PNGs like the PowerShell build
     public Func<string, bool> KeepTexture;          // file name -> keep that output in memory as a Texture2D
     public readonly Dictionary<string, Texture2D> Textures = new Dictionary<string, Texture2D>();
+    public readonly Dictionary<string, string> Texts = new Dictionary<string, string>();   // kept text outputs (layer_objects.csv)
+
+    public void SaveText(string path, string text)
+    {
+        string name = Path.GetFileName(path);
+        if (WriteFiles)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(path, text, new System.Text.UTF8Encoding(false));
+        }
+        if (KeepTexture != null && KeepTexture(name)) Texts[name] = text;
+    }
 
     public int[] Load(string path, out int w, out int h)
     {

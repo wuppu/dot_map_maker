@@ -13,6 +13,7 @@ public static class DotMapMaker
     {
         int[] Load(string path, out int w, out int h);
         void Save(string path, int w, int h, int[] argb);   // creates the folder if needed
+        void SaveText(string path, string text);              // creates the folder if needed
     }
     public static IImages Images;
     static IImages Img { get { if (Images == null) throw new InvalidOperationException("DotMapMaker.Images is not set (System.Drawing or Unity adapter)"); return Images; } }
@@ -367,7 +368,7 @@ public static class DotMapMaker
         W = 880; H = 900;
         px = new int[W * H]; kind = new byte[W * H]; wdist = new float[W * H];
         stamped = new bool[W * H]; sunShadow = new bool[W * H]; treeMask = new bool[W * H]; owner = new int[W * H];
-        sunless = null; lightI = null; master = null; curOwner = 0; clumpBack = new double[1]; Variant = 0;
+        sunless = null; lightI = null; master = null; curOwner = 0; curObj = 0; objId = new int[W * H]; objInfos.Clear(); clumpBack = new double[1]; Variant = 0;
         lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
         manorX = 85; manorY = 84;
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
@@ -615,6 +616,7 @@ public static class DotMapMaker
         ToneMatch(); // test: shift water / trees / ground toward the game's current background colours
         if (PaletteRule) ReducePalette(0); // fixed palette rule: terrain 24 + trees 36, building colours kept
         Save(System.IO.Path.Combine(outDir, "lake_map_sharp_3x.png"), 6);
+        SaveLayers(outDir);
         if (Focus) FocusBlur();
         SaveLights(outDir); SaveCloudData(outDir); SaveConditions(outDir);
         var houses = blds;
@@ -666,6 +668,9 @@ public static class DotMapMaker
         // rule: objects stand on land only (foot and both foot corners must be land; off-map feet are allowed at the border)
         if (fx >= 0 && fy >= 0 && fx < W && fy < H)
             for (int dx = -2; dx <= 2; dx += 2) { int qx = Math.Max(0, Math.Min(W - 1, fx + dx)); if (kind[fy * W + qx] == 1) return; }
+        // every stamped object gets an id in draw order; its pixels are tagged with it (objId) for the object layer export
+        curObj = objInfos.Count + 1;
+        objInfos.Add(new ObjInfo { name = name, angle = angle, variant = Variant, footX = fx, footY = fy });
         // rule: objects near the water are mirrored as ONE flat colour per object (slightly different per object)
         int waterBelow = -1;
         for (int k = 1; k <= 6 && fy + k < H; k++) if (fx >= 0 && fx < W && fy + k >= 0 && kind[(fy + k) * W + fx] == 1) { waterBelow = k; break; }
@@ -706,7 +711,7 @@ public static class DotMapMaker
                 else if (down) c = Lift(c, 0.62);
                 else if (down2) c = Lift(c, 0.8);
             }
-            px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; AddSpriteCol(c);
+            px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; objId[ty * W + tx] = curObj; AddSpriteCol(c);
             if (name.StartsWith("buildings")) { bldCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == WindowCol) { windows.Add(ty * W + tx); windowAng.Add(angle); } }
             else if (name.StartsWith("vegetation/tree")) treeMask[ty * W + tx] = true;
         }
@@ -723,6 +728,78 @@ public static class DotMapMaker
     // ---------- moving clouds (game side): water mask + a tileable cloud texture ----------
     // The clouds themselves are never drawn. The game scrolls cloud_tile over the map: on land it darkens (shadow),
     // on water (mask) it lightens faintly (reflection). Both use the same texture, so shadow and reflection move together.
+    // ---------- object layers (for game engines): terrain without objects + every building and tree on its own ----------
+    // The flat map stays the reference picture. Drawing layer_terrain_native.png, then every object in `order` (draw
+    // order) at (x, y), gives back the sharp lake_map_native.png pixel for pixel. Pixels an object lost to an object
+    // drawn later stay transparent in it: that later object always covers the spot. A clump's outline ring belongs to
+    // the object it outlines. Ground-level things (roads, bridges, the manor court) stay in the terrain.
+    struct ObjInfo { public string name; public int angle, variant, footX, footY; }
+    static List<ObjInfo> objInfos = new List<ObjInfo>();
+    static int curObj; static int[] objId = new int[W * H];
+    public static void SaveLayers(string dir)
+    {
+        int n = objInfos.Count;
+        var bx0 = new int[n + 1]; var by0 = new int[n + 1]; var bx1 = new int[n + 1]; var by1 = new int[n + 1];
+        for (int k = 0; k <= n; k++) { bx0[k] = int.MaxValue; by0[k] = int.MaxValue; bx1[k] = -1; by1[k] = -1; }
+        for (int i = 0; i < W * H; i++)
+        {
+            int id = objId[i]; if (id <= 0) continue; int x = i % W, y = i / W;
+            if (x < bx0[id]) bx0[id] = x; if (x > bx1[id]) bx1[id] = x; if (y < by0[id]) by0[id] = y; if (y > by1[id]) by1[id] = y;
+        }
+        // terrain: object pixels take the nearest terrain pixel of the same kind (any kind if none is near). Hidden under
+        // the objects in the game, it only shows if an object is moved or removed.
+        var ter = (int[])px.Clone();
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        {
+            int j = y * W + x; if (objId[j] <= 0) continue;
+            int any = -1, same = -1;
+            for (int r = 1; r <= 24 && same < 0; r++)
+                for (int dy = -r; dy <= r && same < 0; dy++) for (int dx = -r; dx <= r; dx++)
+                {
+                    if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != r) continue;
+                    int nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+                    int q = ny * W + nx; if (objId[q] > 0) continue;
+                    if (any < 0) any = q;
+                    if (kind[q] == kind[j]) { same = q; break; }
+                }
+            int src = same >= 0 ? same : any; if (src >= 0) ter[j] = px[src];
+        }
+        Img.Save(System.IO.Path.Combine(dir, "layer_terrain_native.png"), W, H, ter);
+        // atlas: shelf packing, tallest first, 1 px gaps
+        var ids = new List<int>();
+        for (int k = 1; k <= n; k++) if (bx1[k] >= 0) ids.Add(k);
+        SortNetFx(ids, (a, b) => { int ha = by1[a] - by0[a], hb = by1[b] - by0[b]; return ha != hb ? hb.CompareTo(ha) : a.CompareTo(b); });
+        const int AW = 2048; int cx = 1, cy = 1, rowH = 0; var ax = new int[n + 1]; var ay = new int[n + 1];
+        foreach (int k in ids)
+        {
+            int w = bx1[k] - bx0[k] + 1, h = by1[k] - by0[k] + 1;
+            if (cx + w + 1 > AW) { cx = 1; cy += rowH + 1; rowH = 0; }
+            ax[k] = cx; ay[k] = cy; cx += w + 1; if (h > rowH) rowH = h;
+        }
+        int AH = cy + rowH + 1;
+        var atlas = new int[AW * AH];
+        for (int i = 0; i < W * H; i++)
+        {
+            int id = objId[i]; if (id <= 0) continue; int x = i % W, y = i / W;
+            atlas[(ay[id] + y - by0[id]) * AW + ax[id] + x - bx0[id]] = px[i];
+        }
+        Img.Save(System.IO.Path.Combine(dir, "layer_objects_atlas.png"), AW, AH, atlas);
+        // the table: one row per object, in draw order
+        var sb = new System.Text.StringBuilder();
+        sb.Append("# Dot Map Maker object layer: native px, origin = top-left of the map. Draw the terrain, then the objects by order.\n");
+        sb.Append("# x,y,w,h = the object's box on the map; atlasX,atlasY = the same box in layer_objects_atlas.png; footX,footY = where it stands.\n");
+        sb.Append("order,kind,name,angle,variant,x,y,w,h,footX,footY,atlasX,atlasY\n");
+        for (int k = 1; k <= n; k++)
+        {
+            if (bx1[k] < 0) continue; var o = objInfos[k - 1];
+            string kindName = o.name.StartsWith("buildings") ? "building" : o.name.StartsWith("vegetation") ? "tree" : "object";
+            sb.Append(k).Append(',').Append(kindName).Append(',').Append(o.name).Append(',').Append(o.angle).Append(',').Append(o.variant).Append(',')
+              .Append(bx0[k]).Append(',').Append(by0[k]).Append(',').Append(bx1[k] - bx0[k] + 1).Append(',').Append(by1[k] - by0[k] + 1).Append(',')
+              .Append(o.footX).Append(',').Append(o.footY).Append(',').Append(ax[k]).Append(',').Append(ay[k]).Append('\n');
+        }
+        Img.SaveText(System.IO.Path.Combine(dir, "layer_objects.csv"), sb.ToString());
+    }
+
     public static void SaveCloudData(string dir)
     {
         var mask = new int[W * 2 * H * 2];
@@ -1313,7 +1390,7 @@ public static class DotMapMaker
             {
                 if (n < 0 || !stamped[n] || owner[n] > 0) continue;
                 if (area[comp[n]] < minArea && !treeMask[n]) continue; // trees get an outline even when standing alone
-                px[i] = Nearest(Mul(src[n], 0.42)); break;
+                px[i] = Nearest(Mul(src[n], 0.42)); objId[i] = objId[n]; break;   // the ring belongs to the object it outlines
             }
         }
     }
@@ -1346,7 +1423,7 @@ public static class DotMapMaker
             int pick = a; if (b == c || b == d) pick = b; else if (c == d) pick = c; // majority of the 2x2 block
             np[y * nw + x] = pick; nk[y * nw + x] = kind[(2 * y) * W + 2 * x]; nd[y * nw + x] = wdist[(2 * y) * W + 2 * x] / 2f;
         }
-        W = nw; H = nh; px = np; kind = nk; wdist = nd; stamped = new bool[W * H]; owner = new int[W * H]; treeMask = new bool[W * H]; sunShadow = new bool[W * H];
+        W = nw; H = nh; px = np; kind = nk; wdist = nd; stamped = new bool[W * H]; owner = new int[W * H]; treeMask = new bool[W * H]; sunShadow = new bool[W * H]; objId = new int[W * H];
     }
 
     static void DrawTree(double cx, double cy)

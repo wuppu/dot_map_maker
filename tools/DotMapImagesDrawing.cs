@@ -18,6 +18,13 @@ public class DotMapImagesDrawing : DotMapMaker.IImages
         }
     }
 
+    public void SaveText(string path, string text)
+    {
+        string dir = System.IO.Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+        System.IO.File.WriteAllText(path, text, new System.Text.UTF8Encoding(false));
+    }
+
     public void Save(string path, int w, int h, int[] argb)
     {
         string dir = System.IO.Path.GetDirectoryName(path);

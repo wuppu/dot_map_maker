@@ -102,6 +102,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1
 | `cloud_tile_512.png` | 512×512 | 이어 붙여도 끊기지 않는 3단계 구름 그림. 땅엔 그림자, 물엔 비침으로 써요 |
 | `cond_<시간>_<날씨>.png`, `cond_grid.png` | 440×450 / 1760×1800 | 시간대(아침·낮·저녁·밤) × 날씨(맑음·흐림·비·안개) 미리보기 |
 | `preview.html` | | 움직이는 구름 미리보기 |
+| `layer_terrain_native.png` | 440×450 | 건물·나무를 뺀 지형 |
+| `layer_objects_atlas.png`, `layer_objects.csv` | 2048×약 150 / 표 | 건물·나무 하나하나의 그림 모음과 표(그리는 순서, 스프라이트, 방향, 위치, 발 위치). 지형 위에 순서대로 그리면 `lake_map_native.png`와 같아요 |
 
 ## 움직이는 구름 미리보기
 
@@ -136,7 +138,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
    Texture2D map = r.textures["lake_map_1x.png"];
    ```
    `outDir`에 폴더를 주면 `tools\build.ps1`과 똑같은 PNG를 써요. 한 장에 2~4초 걸려요.
-3. 플레이어 빌드에서는 스프라이트 팩이 실제 폴더여야 해요. 데스크톱이라면 `StreamingAssets`에 두고 `Application.streamingAssetsPath`로 가리키면 돼요. Android와 WebGL의 StreamingAssets는 일반 폴더가 아니라서 아직 지원하지 않아요.
+3. **건물·나무를 오브젝트로:** `keep`에 `DotMapUnity.LayerOutputs`를 넣으면 지형 그림과 오브젝트 층이 함께 나와요. `DotMapLayers.Build`가 지형 스프라이트 하나와 건물·나무마다 GameObject를 하나씩 만들어요. 각 GameObject에는 `DotMapObject`(종류, 스프라이트, 방향, 발 위치)가 붙고, `sortingOrder`는 생성기의 그리는 순서예요. 이렇게 겹쳐 그린 결과는 한 장 그림과 픽셀까지 같아요.
+   ```csharp
+   var r = DotMapUnity.Generate(options, null, DotMapUnity.LayerOutputs);
+   DotMapLayers.Build(transform, r.textures["layer_terrain_native.png"],
+       r.textures["layer_objects_atlas.png"], r.texts["layer_objects.csv"]);
+   ```
+4. 플레이어 빌드에서는 스프라이트 팩이 실제 폴더여야 해요. 데스크톱이라면 `StreamingAssets`에 두고 `Application.streamingAssetsPath`로 가리키면 돼요. Android와 WebGL의 StreamingAssets는 일반 폴더가 아니라서 아직 지원하지 않아요.
 
 ## 폴더
 
