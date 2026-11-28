@@ -5,7 +5,7 @@ using UnityEngine;
 // "_1x" files are drawn in 2x2 blocks, so they get 2 pixels per unit; native files 1. Both end up 440x450 units.
 class DotMapImport : AssetPostprocessor
 {
-    public override uint GetVersion() { return 4; }   // bump when the import rules change, so Unity reimports the maps
+    public override uint GetVersion() { return 5; }   // bump when the import rules change, so Unity reimports the maps
 
     void OnPreprocessTexture()
     {
@@ -14,7 +14,7 @@ class DotMapImport : AssetPostprocessor
             // terrain and object atlas: exact pixels, 1 px = 1 unit (the sprites are cut at runtime by DotMapLayers)
             var li = (TextureImporter)assetImporter;
             li.textureType = TextureImporterType.Default; li.alphaIsTransparency = true;
-            li.isReadable = assetPath.EndsWith("_occ.png");   // the occluder maps are read on the CPU by DotMapLights
+            li.isReadable = assetPath.EndsWith("_occ.png") || assetPath.EndsWith("layer_objects_atlas.png");   // read on the CPU by DotMapLights (cover and occluders)
             li.filterMode = FilterMode.Point; li.mipmapEnabled = false; li.npotScale = TextureImporterNPOTScale.None;
             li.wrapMode = TextureWrapMode.Clamp; li.textureCompression = TextureImporterCompression.Uncompressed; li.maxTextureSize = 4096;
             return;

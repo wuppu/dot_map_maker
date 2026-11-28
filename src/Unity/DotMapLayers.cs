@@ -93,7 +93,7 @@ public static class DotMapLayers
                     g.transform.SetParent(root.transform, false); group = g.transform; groups[e.kind] = group;
                 }
                 var sp = Sprite.Create(L.atlas, AtlasRect(e, L.atlas.height), Vector2.zero, 1f, 0, SpriteMeshType.FullRect);
-                var sr = NewSprite(group, ObjectName(e), sp, e.order, material);   // sortingOrder = the generator's draw order
+                var sr = NewSprite(group, ObjectName(e), sp, e.order * 2, material);   // the generator's draw order, doubled: odd orders are free for walkers (DotMapWalkers)
                 sr.transform.localPosition = BoxPosition(e, mapW, mapH);
                 var info = sr.gameObject.AddComponent<DotMapObject>();
                 info.kind = e.kind; info.spriteName = e.name; info.angle = e.angle; info.order = e.order;
@@ -130,9 +130,13 @@ public static class DotMapLayers
             {
                 var lights = root.AddComponent<DotMapLights>();
                 lights.atmosphere = atm;
-                lights.Init(root.GetComponentsInChildren<DotMapObject>(true), L.objectsOcc, L.terrainOcc, L.lightsCsv, mapW, mapH);
+                lights.Init(root.GetComponentsInChildren<DotMapObject>(true), L.objectsOcc, L.terrainOcc, L.lightsCsv, mapW, mapH, L.atlas);
             }
         }
+        // tiny people walking the roads (Play mode)
+        var roadObjs = root.GetComponentsInChildren<DotMapRoad>(true);
+        if (roadObjs.Length > 0)
+            root.AddComponent<DotMapWalkers>().Init(roadObjs, root.GetComponentsInChildren<DotMapObject>(true), material, L.waterMask);
         return root;
     }
 

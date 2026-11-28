@@ -130,6 +130,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
   - **G** 새 맵, **L** 오브젝트/한 장 보기
   - **T** 시간 흐름, **[ ]** 1시간 앞뒤, **W** 날씨, **Y** 효과 켜기/끄기
   - **M** 건물 하나 옮기기 (불빛이 따라와요)
+  - **J** 길을 걷는 사람 켜기/끄기 (기본은 꺼짐), **K** 사람 10명 더
 - 만든 맵(`Assets/Resources/Maps`, `MapData`, `Layers`)은 생성 결과물이라 git에 넣지 않아요.
 
 다른 Unity 프로젝트에서 쓰려면:
@@ -162,7 +163,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
    var atm = map.GetComponent<DotMapAtmosphere>(); atm.timeFlows = true; atm.weather = DotMapAtmosphere.Weather.Rain;
    ```
 6. **실시간 불빛:** 같은 호출로 `DotMapLights`가 붙어요. 건물이나 나무를 옮기거나 숨기면 창문 불빛과 그 그림자를 Unity가 다시 계산해요(한 번에 약 10ms). 캐릭터 같은 스프라이트에 `DotMapLightOccluder`를 붙이면 그것도 빛을 가려요. 아무것도 옮기지 않으면 생성기가 만든 불빛 지도와 픽셀까지 같아요.
-7. 플레이어 빌드에서는 스프라이트 팩이 실제 폴더여야 해요. `DotMap/Atmosphere` 셰이더가 빌드에 포함되도록 Always Included Shaders에 넣어 주세요. 데스크톱이라면 `StreamingAssets`에 두고 `Application.streamingAssetsPath`로 가리키면 돼요. Android와 WebGL의 StreamingAssets는 일반 폴더가 아니라서 아직 지원하지 않아요.
+7. **길을 걷는 사람:** 길이 있으면 `DotMapWalkers`가 붙어요. 기본은 꺼져 있고(`count = 0`), 수를 정하면 Play 중에 1×3픽셀 사람들(`size`로 3×6도 가능)이 길과 다리를 따라 걷고, 교차점에서 갈 길을 무작위로 골라요. 끊긴 길 조각은 광장 같은 땅 위로 이어서 건너요(물 위는 안 지나가요). 건물·나무와 발 위치로 앞뒤가 정해지고, 시간·날씨 효과도 함께 받아요. `count`, `speed`로 조절하고, `blockLight`를 켜면 창문 불빛도 가려요. 낮에는 발 아래에 그림자가 따라다니고(`shadows`, `DotMap/Shadow` 셰이더: 아래 땅 ×0.7), 밤·비에는 사라져요. 밤에는 등불을 들고 다녀요(`lanterns`): 손에 밝은 픽셀 하나와 발밑을 세 단계로 밝히는 빛(`DotMap/Lantern`, `DotMap/Glow` 셰이더)이 창문 불빛과 함께 켜져요.
+8. 플레이어 빌드에서는 스프라이트 팩이 실제 폴더여야 해요. `DotMap/Atmosphere` 셰이더가 빌드에 포함되도록 Always Included Shaders에 넣어 주세요. 데스크톱이라면 `StreamingAssets`에 두고 `Application.streamingAssetsPath`로 가리키면 돼요. Android와 WebGL의 StreamingAssets는 일반 폴더가 아니라서 아직 지원하지 않아요.
 
 ## 폴더
 

@@ -891,7 +891,7 @@ public static class DotMapMaker
         ls.Append("# the owner's foot (order = owner object); absX,absY = the source on the map as generated.\n");
         ls.Append("order,kind,x,y,angle,dirx,diry,strength,rx0,ry0,rx1,ry1,absX,absY\n");
         var lci = System.Globalization.CultureInfo.InvariantCulture;
-        foreach (var e in LightEmitters())
+        foreach (var e in LightEmitters(true))
         {
             int o = (int)e[11]; if (o <= 0 || o > objInfos.Count) continue; var fo = objInfos[o - 1];
             ls.Append(o).Append(',').Append((int)e[0]).Append(',').Append(e[1] - fo.footX).Append(',').Append(e[2] - fo.footY).Append(',').Append((int)e[3]).Append(',')
@@ -1215,11 +1215,16 @@ public static class DotMapMaker
     //   kind 0 = a window or door the camera sees: (x, y) is the window pixel, a its facing angle (pack angle, degrees)
     //   kind 1 = a window on a hidden wall (side or back): light leaves (x, y) along (dirx, diry) at `strength`;
     //            rx0..ry1 is its building's box, which gets none of it. owner = object id (draw order) of the building.
-    public static List<double[]> LightEmitters()
+    //   A window pixel that an object drawn later covers (a tree or another house in front) gives no light: includeCovered
+    //   = false drops it (the bake); true keeps it for engines, where it lights up again once the cover moves away.
+    public static List<double[]> LightEmitters(bool includeCovered)
     {
         var list = new List<double[]>();
         for (int n = 0; n < windows.Count; n++)
+        {
+            if (!includeCovered && objId[windows[n]] != windowObj[n]) continue;
             list.Add(new double[]{ 0, windows[n] % W, windows[n] / W, windowAng[n], 0, 0, 0, 0, 0, 0, 0, windowObj[n] });
+        }
         // windows / doors on the other walls (left, right, back): not visible from this camera, but their light
         // falls on the ground beside and behind the building. Each wall gets one with some probability.
         foreach (var r in bRects)
@@ -1298,7 +1303,7 @@ public static class DotMapMaker
     public static void SaveLights(string dir)
     {
         sunless = SunlessGround();
-        var I = ComputeLightMap(W, H, LightEmitters(), LightOccluders());
+        var I = ComputeLightMap(W, H, LightEmitters(false), LightOccluders());
         lightI = I;
         int warm = C("#ffc070");
         // export: light map for an additive layer in the game (RGB = warm light, A = intensity)

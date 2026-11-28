@@ -158,6 +158,7 @@ public class MapViewer : MonoBehaviour
         moveStatus = pick.name + " 를 (" + d.x + ", " + d.y + ") 옮겼어요";
     }
     DotMapAtmosphere Atm() { var ov = ObjectsView(); return ov != null ? ov.Atmosphere : null; }
+    DotMapWalkers Walkers() { var a = Atm(); return a != null ? a.GetComponent<DotMapWalkers>() : null; }
 
     MapObjectsView ObjectsView()
     {
@@ -323,6 +324,8 @@ public class MapViewer : MonoBehaviour
                 case KeyCode.W: if (Atm() != null) Atm().weather = (DotMapAtmosphere.Weather)(((int)Atm().weather + 1) % 4); e.Use(); break;
                 case KeyCode.Y: if (Atm() != null) Atm().effectsOn = !Atm().effectsOn; e.Use(); break;
                 case KeyCode.M: MoveRandomBuilding(); e.Use(); break;
+                case KeyCode.J: { var wk = Walkers(); if (wk != null) wk.count = wk.count > 0 ? 0 : 14; e.Use(); break; }
+                case KeyCode.K: { var wk = Walkers(); if (wk != null) wk.count = Mathf.Min(200, wk.count + 10); e.Use(); break; }
             }
         }
         else if (e.type == EventType.ScrollWheel) { StepZoom(e.delta.y < 0 ? 1 : -1); e.Use(); }
@@ -341,6 +344,8 @@ public class MapViewer : MonoBehaviour
                      + (a.timeFlows ? "   (시간 흐름)" : "   (시간 멈춤)") + (a.effectsOn ? "" : "   [효과 끔]");
                 var lt = a.GetComponent<DotMapLights>();
                 if (lt != null) text += "\n불빛: 실시간 계산, 광원 " + lt.SourceCount + "개, " + lt.Recomputes + "번 계산 (마지막 " + lt.LastMs.ToString("0") + "ms)";
+                var wkr = a.GetComponent<DotMapWalkers>();
+                if (wkr != null) text += "\n사람 " + wkr.WalkerCount + "명이 길(교차점 " + wkr.NodeCount + "개, 구간 " + wkr.EdgeCount + "개)을 걷는 중";
                 if (!string.IsNullOrEmpty(moveStatus)) text += "\n" + moveStatus;
             }
         }
@@ -353,7 +358,7 @@ public class MapViewer : MonoBehaviour
         if (showHelp)
         {
             text += "\n←/→ 맵 바꾸기   휠 · +/- 확대   드래그 이동   F 맞춤   G 새 맵 만들기   L 오브젝트/한 장   H 도움말 숨기기";
-            text += overlay ? "\nT 시간 흐름/멈춤   [ ] 1시간 앞뒤   W 날씨 바꾸기   Y 시간·날씨 효과 켜기/끄기   M 건물 하나 옮기기 (불빛이 따라와요)" : "\nP 구름 멈춤/재생";
+            text += overlay ? "\nT 시간 흐름/멈춤   [ ] 1시간 앞뒤   W 날씨 바꾸기   Y 시간·날씨 효과 켜기/끄기   M 건물 하나 옮기기 (불빛이 따라와요)\nJ 사람 켜기/끄기   K 사람 10명 더" : "\nP 구름 멈춤/재생";
         }
         var style = new GUIStyle(GUI.skin.box) { alignment = TextAnchor.UpperLeft, fontSize = 14, padding = new RectOffset(10, 10, 6, 6) };
         style.normal.textColor = Color.white;

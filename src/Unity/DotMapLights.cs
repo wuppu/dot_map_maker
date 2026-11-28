@@ -22,7 +22,7 @@ public class DotMapLights : MonoBehaviour
     byte[] terrainOcc;
     class Src
     {
-        public DotMapObject obj; public Transform tr; public byte[] occ; public int w, h;
+        public DotMapObject obj; public Transform tr; public byte[] occ; public bool[] cover; public int w, h;
         public readonly List<double[]> emit = new List<double[]>();   // relative to the foot
         public Vector3 lastPos; public bool lastActive;
     }
@@ -37,7 +37,9 @@ public class DotMapLights : MonoBehaviour
     // occ textures: red = tree, green = building (layer_objects_occ.png in the atlas layout, layer_terrain_occ.png)
     static byte Code(Color32 c) { return c.a < 128 ? (byte)0 : c.r > 128 ? (byte)1 : c.g > 128 ? (byte)2 : (byte)0; }
 
-    public void Init(DotMapObject[] objects, Texture2D objectsOcc, Texture2D terrainOccTex, string lightsCsv, int w, int h)
+    // atlas (layer_objects_atlas.png, readable) tells which pixels each object covers, so a window hidden behind a
+    // tree or another house gives no light; without it the occluder pixels stand in for the cover
+    public void Init(DotMapObject[] objects, Texture2D objectsOcc, Texture2D terrainOccTex, string lightsCsv, int w, int h, Texture2D atlas = null)
     {
         mapW = w; mapH = h; srcs.Clear(); staticEmit.Clear();
         terrainOcc = new byte[w * h];
@@ -48,19 +50,22 @@ public class DotMapLights : MonoBehaviour
         }
         Color32[] ap = null; int aw = 0, ah = 0;
         if (objectsOcc != null && objectsOcc.isReadable) { ap = objectsOcc.GetPixels32(); aw = objectsOcc.width; ah = objectsOcc.height; }
+        Color32[] cp = null; int cw = 0, ch = 0;
+        if (atlas != null && atlas.isReadable) { cp = atlas.GetPixels32(); cw = atlas.width; ch = atlas.height; }
         var byOrder = new Dictionary<int, Src>();
         foreach (var o in objects)
         {
             var s = new Src { obj = o, tr = o.transform, w = o.boxSize.x, h = o.boxSize.y };
-            s.occ = new byte[s.w * s.h];
-            if (ap != null)
-                for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++)
-                {
-                    int ax = o.atlasPos.x + x, ay = o.atlasPos.y + y; if (ax >= aw || ay >= ah) continue;
-                    s.occ[y * s.w + x] = Code(ap[(ah - 1 - ay) * aw + ax]);
-                }
+            s.occ = new byte[s.w * s.h]; s.cover = new bool[s.w * s.h];
+            for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++)
+            {
+                int ax = o.atlasPos.x + x, ay = o.atlasPos.y + y;
+                if (ap != null && ax < aw && ay < ah) s.occ[y * s.w + x] = Code(ap[(ah - 1 - ay) * aw + ax]);
+                s.cover[y * s.w + x] = cp != null && ax < cw && ay < ch ? cp[(ch - 1 - ay) * cw + ax].a >= 128 : s.occ[y * s.w + x] != 0;
+            }
             srcs.Add(s); byOrder[o.order] = s;
         }
+        srcs.Sort((a, b) => a.obj.order.CompareTo(b.obj.order));   // draw order: later objects cover earlier ones
         SourceCount = 0;
         if (!string.IsNullOrEmpty(lightsCsv))
             foreach (var raw in lightsCsv.Split('\n'))
@@ -75,7 +80,8 @@ public class DotMapLights : MonoBehaviour
                 else
                 {
                     double ox = P(12) - P(2), oy = P(13) - P(3);   // the hidden building's foot, as generated
-                    staticEmit.Add(new[] { e[0], e[1] + ox, e[2] + oy, e[3], e[4], e[5], e[6], e[7] + ox, e[8] + oy, e[9] + ox, e[10] + oy, order });
+                    // its building is fully hidden: its visible windows are covered too, only its hidden-wall light stays
+                    if (e[0] > 0.5) staticEmit.Add(new[] { e[0], e[1] + ox, e[2] + oy, e[3], e[4], e[5], e[6], e[7] + ox, e[8] + oy, e[9] + ox, e[10] + oy, order });
                 }
                 SourceCount++;
             }
@@ -114,7 +120,9 @@ public class DotMapLights : MonoBehaviour
         var t0 = System.Diagnostics.Stopwatch.StartNew();
         int W = mapW, H = mapH;
         var occ = (byte[])terrainOcc.Clone();
+        var top = new int[W * H];   // which object shows at each pixel now (draw order; 0 = ground)
         var em = new List<double[]>(staticEmit);
+        var placed = new List<double[]>();   // window sources, checked against `top` once every object is in place
         foreach (var s in srcs)
         {
             if (s.tr == null || !s.tr.gameObject.activeInHierarchy) continue;
@@ -125,14 +133,23 @@ public class DotMapLights : MonoBehaviour
                 int my = by + y; if (my < 0 || my >= H) continue;
                 for (int x = 0; x < s.w; x++)
                 {
-                    byte c = s.occ[y * s.w + x]; if (c == 0) continue;
                     int mx = bx + x; if (mx < 0 || mx >= W) continue;
-                    occ[my * W + mx] = c;
+                    int k = y * s.w + x;
+                    if (s.cover[k]) { top[my * W + mx] = s.obj.order; occ[my * W + mx] = s.occ[k]; }
                 }
             }
             double fx = bx + s.obj.footInBox.x, fy = by + s.obj.footInBox.y;
             foreach (var r in s.emit)
-                em.Add(new[] { r[0], r[1] + fx, r[2] + fy, r[3], r[4], r[5], r[6], r[7] + fx, r[8] + fy, r[9] + fx, r[10] + fy, r[11] });
+            {
+                var e = new[] { r[0], r[1] + fx, r[2] + fy, r[3], r[4], r[5], r[6], r[7] + fx, r[8] + fy, r[9] + fx, r[10] + fy, r[11] };
+                if (e[0] < 0.5) placed.Add(e); else em.Add(e);
+            }
+        }
+        // a window pixel covered by an object drawn later (a tree or a house in front) gives no light
+        foreach (var e in placed)
+        {
+            int x = (int)e[1], y = (int)e[2];
+            if (x >= 0 && y >= 0 && x < W && y < H && top[y * W + x] == (int)e[11]) em.Add(e);
         }
         foreach (var o in extra) if (o != null && o.isActiveAndEnabled) Rasterize(o, occ, W, H);
 
