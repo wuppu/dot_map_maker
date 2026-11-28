@@ -1,0 +1,46 @@
+using UnityEditor;
+using UnityEngine;
+
+// Map PNGs in Assets/Resources/Maps import as crisp sprites: point filter, no compression, no mipmaps.
+// "_1x" files are drawn in 2x2 blocks, so they get 2 pixels per unit; native files 1. Both end up 440x450 units.
+class DotMapImport : AssetPostprocessor
+{
+    public override uint GetVersion() { return 3; }   // bump when the import rules change, so Unity reimports the maps
+
+    void OnPreprocessTexture()
+    {
+        if (assetPath.StartsWith("Assets/Resources/Layers/"))
+        {
+            // terrain and object atlas: exact pixels, 1 px = 1 unit (the sprites are cut at runtime by DotMapLayers)
+            var li = (TextureImporter)assetImporter;
+            li.textureType = TextureImporterType.Default; li.isReadable = false; li.alphaIsTransparency = true;
+            li.filterMode = FilterMode.Point; li.mipmapEnabled = false; li.npotScale = TextureImporterNPOTScale.None;
+            li.wrapMode = TextureWrapMode.Clamp; li.textureCompression = TextureImporterCompression.Uncompressed; li.maxTextureSize = 4096;
+            return;
+        }
+        if (assetPath.StartsWith("Assets/Resources/MapData/"))
+        {
+            // cloud tile and water mask: raw data read by MapViewer on the CPU
+            var di = (TextureImporter)assetImporter;
+            di.textureType = TextureImporterType.Default; di.isReadable = true; di.sRGBTexture = true;
+            di.filterMode = FilterMode.Point; di.mipmapEnabled = false; di.npotScale = TextureImporterNPOTScale.None;
+            di.textureCompression = TextureImporterCompression.Uncompressed; di.maxTextureSize = 2048;
+            return;
+        }
+        if (!assetPath.StartsWith("Assets/Resources/Maps/")) return;
+        var ti = (TextureImporter)assetImporter;
+        ti.isReadable = true;   // the base maps feed the moving-cloud overlay
+        ti.textureType = TextureImporterType.Sprite;
+        ti.spriteImportMode = SpriteImportMode.Single;
+        ti.filterMode = FilterMode.Point;
+        ti.mipmapEnabled = false;
+        ti.textureCompression = TextureImporterCompression.Uncompressed;
+        ti.npotScale = TextureImporterNPOTScale.None;
+        ti.maxTextureSize = 2048;
+        ti.alphaIsTransparency = true;
+        ti.spritePixelsPerUnit = assetPath.Contains("_1x") ? 2 : 1;
+        var s = new TextureImporterSettings(); ti.ReadTextureSettings(s);
+        s.spriteAlignment = (int)SpriteAlignment.Center; s.spriteMeshType = SpriteMeshType.FullRect;
+        ti.SetTextureSettings(s);
+    }
+}

@@ -124,6 +124,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
 
 `src/` 폴더가 그대로 Unity 패키지(`com.dotmapmaker.core`)예요. 같은 `DotMapMaker.cs`를 PowerShell 빌드와 Unity가 함께 쓰고, 두 곳의 결과는 픽셀까지 같아요.
 
+**바로 보기:** 저장소의 `DotMapViewer/`가 Unity 6(6000.6) 프로젝트예요. Unity Hub에서 이 폴더를 열면 패키지(`file:../../src`)가 자동으로 연결돼요. 처음 열 때 스프라이트 팩이 있으면 기본 맵을 하나 만들어요.
+- **DotMap → Generator:** 옵션을 골라 맵을 만들어요.
+- **Play:** 맵을 오브젝트로 보여 줘요. 단축키는 이렇습니다:
+  - **G** 새 맵, **L** 오브젝트/한 장 보기
+  - **T** 시간 흐름, **[ ]** 1시간 앞뒤, **W** 날씨, **Y** 효과 켜기/끄기
+- 만든 맵(`Assets/Resources/Maps`, `MapData`, `Layers`)은 생성 결과물이라 git에 넣지 않아요.
+
+다른 Unity 프로젝트에서 쓰려면:
+
 1. Unity 프로젝트의 `Packages/manifest.json`에 추가해요:
    ```json
    "com.dotmapmaker.core": "file:D:/dot_map_maker/src"
@@ -161,6 +170,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
 | `src/Unity/` | Unity 어댑터(`DotMapImagesUnity`)와 실행 API(`DotMapUnity`) |
 | `src/package.json`, `src/DotMapMaker.asmdef` | `src/`를 Unity 패키지로 만들어요 |
 | `tools/DotMapImagesDrawing.cs` | PowerShell 빌드용 어댑터(System.Drawing) |
+| `DotMapViewer/` | Unity 프로젝트: 맵 뷰어, Generator 창, 실시간 시간·날씨 |
 | `tools/build.ps1` | 빌드 스크립트 |
 | `tools/serve.ps1` | 미리보기 서버 |
 | `preview/preview.html` | 움직이는 구름 미리보기 원본(빌드 때 `out/`으로 복사) |

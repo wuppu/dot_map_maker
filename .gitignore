@@ -6,3 +6,29 @@ packs/*
 !packs/README.md
 reference/*
 !reference/README.md
+
+# Unity project (DotMapViewer): what Unity regenerates
+DotMapViewer/[Ll]ibrary/
+DotMapViewer/[Tt]emp/
+DotMapViewer/[Oo]bj/
+DotMapViewer/[Ll]ogs/
+DotMapViewer/[Bb]uild/
+DotMapViewer/[Bb]uilds/
+DotMapViewer/[Uu]ser[Ss]ettings/
+DotMapViewer/.vs/
+DotMapViewer/.vscode/
+DotMapViewer/*.csproj
+DotMapViewer/*.sln
+DotMapViewer/*.slnx
+DotMapViewer/*.vsconfig
+# generated maps (made by DotMap > Generator, or on first open)
+DotMapViewer/Assets/Resources.meta
+DotMapViewer/Assets/Resources/Maps/
+DotMapViewer/Assets/Resources/Maps.meta
+DotMapViewer/Assets/Resources/MapData/
+DotMapViewer/Assets/Resources/MapData.meta
+DotMapViewer/Assets/Resources/Layers/
+DotMapViewer/Assets/Resources/Layers.meta
+# a player build reads the sprite pack from here (local art, see packs/)
+DotMapViewer/Assets/StreamingAssets/lakeside_village_8dir/
+DotMapViewer/Assets/StreamingAssets/lakeside_village_8dir.meta

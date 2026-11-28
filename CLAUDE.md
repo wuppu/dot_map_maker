@@ -8,6 +8,8 @@ Procedural generator for top-down oblique pixel-art background maps. One generat
   - PowerShell: `tools/DotMapImagesDrawing.cs` (System.Drawing). `build.ps1` compiles both files and sets `Images`.
   - Unity: `src/Unity/DotMapImagesUnity.cs` (Texture2D, main thread) and `src/Unity/DotMapUnity.cs` (`Options`, `Generate(options, outDir or null, keep)`; null `outDir` keeps results in memory). Unity-only files may use modern C#; `DotMapMaker.cs` stays C# 5.
   - `src/package.json` + `src/DotMapMaker.asmdef` make `src/` a Unity package. Unity writes `.meta` files next to them; keep those in git.
+- **`DotMapViewer/`** is the Unity project in this repo (Unity 6000.6.11f1, Built-in pipeline, Gamma). It uses the package as `file:../../src` and finds the repo through `DotMapPaths` (no absolute paths). Generated maps under `Assets/Resources/{Maps,MapData,Layers}` and Unity's own folders (Library, Temp, Logs, UserSettings, *.csproj) are gitignored. On first open with no maps, `DotMapSetup` runs `DotMapGeneratorWindow.GenerateDefault()`.
+  - The open Editor only reloads changed scripts when its window has focus. Batch checks: run a copy of the project with `-batchmode -executeMethod`, not the project an open Editor holds.
 - **Both hosts must give identical pixels.** Rules that keep it so:
   - `Build` starts with `ResetState()`: Build may run many times in one process. Every new per-build static field goes into that list (it also restores `Trees` / `Roof`, which `Build` desaturates in place).
   - Never use `List.Sort` (unstable; .NET Framework and Mono order ties differently). Use `SortNetFx`, a step-by-step copy of the legacy .NET quicksort the PowerShell host runs.

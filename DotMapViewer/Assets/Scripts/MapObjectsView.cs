@@ -1,0 +1,76 @@
+using UnityEngine;
+
+// Shows the map as objects with live time and weather: Terrain + Roads sprites, one GameObject per building and tree,
+// the road network as data objects, and a DotMapAtmosphere on the root (DotMapLayers). Built from
+// Assets/Resources/Layers (imported by DotMap > Generator / Import). Children are rebuilt whenever this is enabled and
+// are not saved with the scene, so the scene file stays small; they still show in the Hierarchy to select and inspect.
+[ExecuteAlways]
+public class MapObjectsView : MonoBehaviour
+{
+    GameObject root;
+    Material material;
+    public int ObjectCount { get; private set; }
+    public int RoadCount { get; private set; }
+    public DotMapAtmosphere Atmosphere { get; private set; }
+
+    // kept across rebuilds (a new map keeps the current time and weather)
+    float keepTime = 12f; bool keepFlow; DotMapAtmosphere.Weather keepWeather;
+
+    void OnEnable() { Rebuild(); }
+    void OnDisable() { Clear(); }
+
+    public void Rebuild()
+    {
+        T Load<T>(string n) where T : Object { return Resources.Load<T>("Layers/" + n); }
+        var L = new DotMapLayers.Layers
+        {
+            terrain = Load<Texture2D>("layer_terrain_native"), terrainSunless = Load<Texture2D>("layer_terrain_sunless_native"),
+            roads = Load<Texture2D>("layer_roads_native"), roadsSunless = Load<Texture2D>("layer_roads_sunless_native"),
+            atlas = Load<Texture2D>("layer_objects_atlas"),
+            objectsCsv = Load<TextAsset>("layer_objects")?.text, roadsCsv = Load<TextAsset>("layer_roads")?.text,
+            cloudTile = Load<Texture2D>("cloud_tile_512"), waterMask = Load<Texture2D>("lake_map_water_mask_1x"), lightMap = Load<Texture2D>("lake_map_lights_1x"),
+        };
+        if (L.terrain == null || L.atlas == null || L.objectsCsv == null) { Clear(); return; }
+        Use(L);
+    }
+
+    // build from a map made in memory (Play mode)
+    public void Use(DotMapLayers.Layers L)
+    {
+        Clear();
+        if (material == null) material = DotMapLayers.AtmosphereMaterial();
+        if (material != null) material.hideFlags = HideFlags.DontSave;
+        root = DotMapLayers.Build(transform, L, material);
+        SetDontSave(root.transform);
+        root.SetActive(visible);
+        ObjectCount = root.GetComponentsInChildren<DotMapObject>(true).Length;
+        RoadCount = root.GetComponentsInChildren<DotMapRoad>(true).Length;
+        Atmosphere = root.GetComponent<DotMapAtmosphere>();
+        if (Atmosphere != null) { Atmosphere.timeOfDay = keepTime; Atmosphere.timeFlows = keepFlow; Atmosphere.weather = keepWeather; Atmosphere.dayLengthSeconds = 120f; }
+        var viewer = FindAnyObjectByType<MapViewer>(); if (viewer != null) viewer.Refresh();
+    }
+
+    bool visible = true;
+    // hide or show the objects without rebuilding them (the viewer shows them for the day map only)
+    public void SetVisible(bool on) { visible = on; if (root != null) root.SetActive(on); if (!on) Shader.SetGlobalFloat("_DM_On", 0); }
+
+    static void SetDontSave(Transform t)
+    {
+        t.gameObject.hideFlags = HideFlags.DontSave;
+        foreach (Transform c in t) SetDontSave(c);
+    }
+
+    void Clear()
+    {
+        if (Atmosphere != null) { keepTime = Atmosphere.timeOfDay; keepFlow = Atmosphere.timeFlows; keepWeather = Atmosphere.weather; }
+        // the sprites were made with Sprite.Create (not assets): free them with their objects
+        foreach (var r in GetComponentsInChildren<SpriteRenderer>(true))
+            if (r.sprite != null) { if (Application.isPlaying) Destroy(r.sprite); else DestroyImmediate(r.sprite); }
+        for (int i = transform.childCount - 1; i >= 0; i--)
+        {
+            var c = transform.GetChild(i).gameObject;
+            if (Application.isPlaying) Destroy(c); else DestroyImmediate(c);
+        }
+        root = null; ObjectCount = 0; RoadCount = 0; Atmosphere = null;
+    }
+}
