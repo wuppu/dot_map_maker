@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 // Dot Map Maker - original top-down oblique pixel background generator: autumn forest, lakes, river, bridge, village, manor, central stone plaza.
@@ -211,6 +211,8 @@ public static class DotMapMaker
         }
         for (int i = 0; i + 1 < river.Count; i++)
         {
+            double mg = Math.Max(river[i][2], river[i + 1][2]) * 0.625 + 1;   // outside the segment's box by more than its widest half width: no hit
+            if (x < Math.Min(river[i][0], river[i + 1][0]) - mg || x > Math.Max(river[i][0], river[i + 1][0]) + mg || y < Math.Min(river[i][1], river[i + 1][1]) - mg || y > Math.Max(river[i][1], river[i + 1][1]) + mg) continue;
             double t; double d = SegDist(x, y, river[i][0], river[i][1], river[i + 1][0], river[i + 1][1], out t);
             double w = river[i][2] + (river[i + 1][2] - river[i][2]) * t;
             if (d < w * 0.5 * (1 + n * 0.5)) return true;
@@ -226,83 +228,339 @@ public static class DotMapMaker
 
     // ---------- random layout (per seed): lakes, a river, villages, a manor, paths and bridges ----------
     public static bool RandomLayout = false;
-    public static string VillageSize = "medium"; // per village: small / medium / large / xlarge / xxlarge / mixed, or a list "xxlarge,small,small" (random layout only)
+    public static string VillageSize = "medium"; // per village: small / medium / large / xlarge / xxlarge / huge / mixed, or a list "xxlarge,small,small" (random layout only)
     static List<object[]> genB = new List<object[]>(); // name, angle, x, y (core coords)
     static int manorX = 85, manorY = 84;               // manor court centre (core coords)
     static bool WaterAt0(double x, double y) { return IsWaterShape((int)x, (int)y); }
 
     // ---------- roads and water (random layout) ----------
     public static double MaxBridge = 140;   // longest water crossing a bridge may span (core px); wider water is avoided
-    // Water runs along one road segment (core coords): { u0, u1, length, crossing (1: water on both sides at most of the
-    // run), touches the segment start (1/0), touches the segment end (1/0) }.
-    static List<double[]> WaterRuns(double[] g)
+    // Roads are searched, not drawn: the cheapest path (Dijkstra) on an RG px grid over the canvas.
+    //   land step: its length, x5 right next to the water and x2 one cell further, so roads keep off the shore;
+    //   water: only by a straight bridge from solid land (SolidLand cells from the water) across one stretch of water
+    //   (thin land inside it is crossed too) to the first solid land beyond, at most MaxBridge long, with water on both
+    //   sides of its middle; it costs BridgeCost + BridgeLenCost per px of water, so a detour shorter than that wins and
+    //   needless bridges are not built;
+    //   blocked: the plaza inside its ring, the manor court, a 6 px canvas margin.
+    // A search starts at the place and stops at the first cell of the network (a road, the plaza ring, the manor gate),
+    // so a road meets the nearest point of the network. The cell path is pulled straight wherever the straight line stays
+    // clear of the shore, then rounded into curves (Chaikin); bridges stay straight.
+    public static double BridgeCost = 60, BridgeLenCost = 4;
+    const int RG = 4, SolidLand = 3;
+    static int rgW, rgH, rgX0, rgY0;
+    static bool[] rgWater, rgBlock, rgGoal;
+    static int[] rgDist;
+    static List<double[]>[] rgBridges;
+    static double[] rgDirX, rgDirY;
+    static void RoadGridInit(int cx0, int cx1, int cy0, int cy1)
     {
-        var runs = new List<double[]>();
-        double len = Math.Sqrt((g[2] - g[0]) * (g[2] - g[0]) + (g[3] - g[1]) * (g[3] - g[1])); if (len < 1e-6) return runs;
-        double dx0 = (g[2] - g[0]) / len, dy0 = (g[3] - g[1]) / len;
-        int steps = (int)(len / 2) + 1, rs = -1;
+        rgX0 = cx0; rgY0 = cy0; rgW = (cx1 - cx0) / RG + 1; rgH = (cy1 - cy0) / RG + 1;
+        int n = rgW * rgH; rgWater = new bool[n]; rgBlock = new bool[n]; rgGoal = new bool[n]; rgDist = new int[n]; rgBridges = new List<double[]>[n];
+        rgDirX = new double[16]; rgDirY = new double[16];
+        for (int k = 0; k < 16; k++) { rgDirX[k] = DCos(k * Math.PI / 8); rgDirY[k] = DSin(k * Math.PI / 8); }
+        var q = new int[n]; int qh = 0, qt = 0;
+        for (int gy = 0; gy < rgH; gy++) for (int gx = 0; gx < rgW; gx++)
+        {
+            int i = gy * rgW + gx, x = rgX0 + gx * RG, y = rgY0 + gy * RG;
+            rgWater[i] = WaterAt0(x, y);
+            rgBlock[i] = PlazaD(x, y) < 0.95 || (Math.Abs(x - manorX) <= 40 && Math.Abs(y - manorY) < 24) || x < cx0 + 6 || x > cx1 - 6 || y < cy0 + 6 || y > cy1 - 6;
+            if (rgWater[i]) { rgDist[i] = 0; q[qt++] = i; } else rgDist[i] = 99;
+        }
+        while (qh < qt)   // cells to the nearest water cell (8 neighbours), up to 8
+        {
+            int i = q[qh++], gx = i % rgW, gy = i / rgW;
+            if (rgDist[i] >= 8) continue;
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+            {
+                int nx = gx + dx, ny = gy + dy; if (nx < 0 || ny < 0 || nx >= rgW || ny >= rgH) continue;
+                int j = ny * rgW + nx; if (rgDist[j] > rgDist[i] + 1) { rgDist[j] = rgDist[i] + 1; q[qt++] = j; }
+            }
+        }
+    }
+    static int RgCell(double x, double y)
+    {
+        int gx = (int)Math.Floor((x - rgX0) / RG + 0.5), gy = (int)Math.Floor((y - rgY0) / RG + 0.5);
+        return gx < 0 || gy < 0 || gx >= rgW || gy >= rgH ? -1 : gy * rgW + gx;
+    }
+    static double RgX(int i) { return rgX0 + (i % rgW) * RG; }
+    static double RgY(int i) { return rgY0 + (i / rgW) * RG; }
+    static double RgMult(int i) { return rgDist[i] <= 1 ? 5 : rgDist[i] == 2 ? 2 : 1; }
+    // straight bridges that start at cell i: { dirX, dirY, landing cell, water length, length to the landing cell }
+    static List<double[]> RgBridgeEdges(int i)
+    {
+        if (rgBridges[i] != null) return rgBridges[i];
+        var list = new List<double[]>(); rgBridges[i] = list;
+        if (rgWater[i] || rgBlock[i] || rgDist[i] != SolidLand) return list;
+        double x = RgX(i), y = RgY(i);
+        for (int k = 0; k < 16; k++)
+        {
+            double dx = rgDirX[k], dy = rgDirY[k], entry = -1, exit = -1; int land = -1;
+            for (double s = 2; s <= MaxBridge + 40; s += 2)
+            {
+                int c = RgCell(x + dx * s, y + dy * s); if (c < 0 || rgBlock[c]) break;
+                if (rgWater[c]) { if (entry < 0) entry = s; exit = s; if (s - entry > MaxBridge) break; continue; }
+                if (entry < 0) { if (s > 20) break; continue; }   // still on the near shore
+                if (rgDist[c] >= SolidLand) { land = c; break; }   // the first solid land beyond the water
+                if (s - entry > MaxBridge) break;                  // thin land inside the crossing: keep going
+            }
+            if (land < 0) continue;
+            double wl = exit - entry + 2; if (wl > MaxBridge) continue;
+            double m = (entry + exit) / 2, mx = x + dx * m, my = y + dy * m;   // a real crossing: water on both sides of its middle
+            int c1 = RgCell(mx - dy * 12, my + dx * 12), c2 = RgCell(mx + dy * 12, my - dx * 12);
+            if (c1 < 0 || c2 < 0 || !rgWater[c1] || !rgWater[c2]) continue;
+            double lx = RgX(land) - x, ly = RgY(land) - y;
+            list.Add(new[]{ dx, dy, land, wl, Math.Sqrt(lx * lx + ly * ly) });
+        }
+        return list;
+    }
+    // binary heap (cost, then cell index: ties never depend on the runtime)
+    static bool HeapLess(List<double> k, List<int> v, int a, int b) { return k[a] < k[b] || (k[a] == k[b] && v[a] < v[b]); }
+    static void HeapSwap(List<double> k, List<int> v, int a, int b) { double tk = k[a]; k[a] = k[b]; k[b] = tk; int tv = v[a]; v[a] = v[b]; v[b] = tv; }
+    static void HeapPush(List<double> k, List<int> v, double key, int val)
+    {
+        k.Add(key); v.Add(val); int i = k.Count - 1;
+        while (i > 0) { int p = (i - 1) / 2; if (!HeapLess(k, v, i, p)) break; HeapSwap(k, v, i, p); i = p; }
+    }
+    static int HeapPop(List<double> k, List<int> v, out double key)
+    {
+        key = k[0]; int val = v[0], last = k.Count - 1;
+        k[0] = k[last]; v[0] = v[last]; k.RemoveAt(last); v.RemoveAt(last);
+        int i = 0;
+        while (true)
+        {
+            int l = 2 * i + 1, r = l + 1, m = i;
+            if (l < k.Count && HeapLess(k, v, l, m)) m = l;
+            if (r < k.Count && HeapLess(k, v, r, m)) m = r;
+            if (m == i) break; HeapSwap(k, v, i, m); i = m;
+        }
+        return val;
+    }
+    // cheapest road from cell src to the nearest goal cell: the cells (src first) and, per cell, the bridge that reached it (-1: walked)
+    static List<int> RgSearch(int src, List<int> via)
+    {
+        int n = rgW * rgH; var cost = new double[n]; var prev = new int[n]; var prevBr = new int[n]; var done = new bool[n];
+        for (int i = 0; i < n; i++) { cost[i] = double.MaxValue; prev[i] = -1; prevBr[i] = -1; }
+        var hk = new List<double>(); var hv = new List<int>();
+        cost[src] = 0; HeapPush(hk, hv, 0, src);
+        int found = -1;
+        while (hk.Count > 0)
+        {
+            double cc; int c = HeapPop(hk, hv, out cc);
+            if (done[c] || cc > cost[c]) continue;
+            done[c] = true;
+            if (rgGoal[c]) { found = c; break; }
+            int gx = c % rgW, gy = c / rgW;
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+            {
+                if (dx == 0 && dy == 0) continue;
+                int nx = gx + dx, ny = gy + dy; if (nx < 0 || ny < 0 || nx >= rgW || ny >= rgH) continue;
+                int j = ny * rgW + nx; if (done[j] || rgWater[j] || (rgBlock[j] && !rgGoal[j])) continue;
+                double step = (dx != 0 && dy != 0 ? RG * 1.4142135623730951 : RG) * 0.5 * (RgMult(c) + RgMult(j));
+                if (cc + step < cost[j]) { cost[j] = cc + step; prev[j] = c; prevBr[j] = -1; HeapPush(hk, hv, cost[j], j); }
+            }
+            var br = RgBridgeEdges(c);
+            for (int b = 0; b < br.Count; b++)
+            {
+                int j = (int)br[b][2]; if (done[j]) continue;
+                double step = (br[b][4] - br[b][3]) + BridgeCost + br[b][3] * BridgeLenCost;
+                if (cc + step < cost[j]) { cost[j] = cc + step; prev[j] = c; prevBr[j] = b; HeapPush(hk, hv, cost[j], j); }
+            }
+        }
+        if (found < 0) return null;
+        var path = new List<int>(); via.Clear();
+        for (int c = found; c >= 0; c = prev[c]) { path.Add(c); via.Add(prevBr[c]); }
+        path.Reverse(); via.Reverse();
+        return path;
+    }
+    // a straight piece of road is clear when it keeps off water, blocked ground and the shore (within 10 px of a run's
+    // own end it may come close: bridge heads, the plaza ring, a village by the water)
+    static bool RgClear(double ax, double ay, double bx, double by, bool endA, bool endB)
+    {
+        double len = Math.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay)); int steps = (int)(len / 2) + 1;
         for (int s = 0; s <= steps; s++)
         {
-            double u = s / (double)steps; bool w = WaterAt0(g[0] + (g[2] - g[0]) * u, g[1] + (g[3] - g[1]) * u);
-            if (w && rs < 0) rs = s;
-            if ((!w || s == steps) && rs >= 0)
-            {
-                double runLen = (s - rs) * len / steps;
-                // a real crossing has water on BOTH sides of the road along the run (checked at a quarter, half, three quarters)
-                int hits = 0;
-                for (int q = 1; q <= 3; q++)
-                {
-                    double um = (rs + (s - rs) * q / 4.0) / steps, cx = g[0] + (g[2] - g[0]) * um, cy = g[1] + (g[3] - g[1]) * um;
-                    if (WaterAt0(cx - dy0 * 12, cy + dx0 * 12) && WaterAt0(cx + dy0 * 12, cy - dx0 * 12)) hits++;
-                }
-                runs.Add(new[]{ rs / (double)steps, s / (double)steps, runLen, hits >= 2 ? 1.0 : 0.0, rs == 0 ? 1.0 : 0.0, (w && s == steps) ? 1.0 : 0.0 });
-                rs = -1;
-            }
+            double u = s / (double)steps;
+            if ((endA && u * len < 10) || (endB && (1 - u) * len < 10)) continue;
+            int c = RgCell(ax + (bx - ax) * u, ay + (by - ay) * u);
+            if (c < 0 || rgWater[c] || (rgBlock[c] && !rgGoal[c]) || rgDist[c] < 2) return false;
         }
-        return runs;
+        return true;
     }
-    // price of a two-segment road: its length plus what its water costs
-    static double RoadCost(double[][] seg)
+    // a rounded road only has to stay out of the water and off blocked ground (it may pass close to a shore)
+    static bool RgRunClear(List<double[]> p)
     {
-        double cost = 0;
-        for (int i = 0; i < seg.Length; i++)
+        for (int k = 0; k + 1 < p.Count; k++)
         {
-            var g = seg[i]; cost += Math.Sqrt((g[2] - g[0]) * (g[2] - g[0]) + (g[3] - g[1]) * (g[3] - g[1]));
-            foreach (var run in WaterRuns(g))
+            double ax = p[k][0], ay = p[k][1], bx = p[k + 1][0], by = p[k + 1][1], len = Math.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+            int steps = (int)(len / 2) + 1;
+            for (int s = 0; s <= steps; s++)
             {
-                bool atBend = BendWet(seg, i, run);
-                // a bridge can't bend: costlier than any straight road, even one over too wide water (it used to cost
-                // 3000, less than a long straight crossing, so a bent bridge won and split a too-long crossing in two)
-                if (atBend) cost += 100000;
-                if (run[3] > 0.5) cost += run[2] <= 80 ? 40 + run[2] * 2 : run[2] <= MaxBridge ? 800 + run[2] * 6 : 20000 + run[2] * 10;
-                else cost += 600 + run[2] * 40;                                             // road in the water along a shore
+                double u = s / (double)steps;
+                if ((k == 0 && u * len < 6) || (k + 2 == p.Count && (1 - u) * len < 6)) continue;
+                int c = RgCell(ax + (bx - ax) * u, ay + (by - ay) * u);
+                if (c < 0 || rgWater[c] || (rgBlock[c] && !rgGoal[c])) return false;
             }
         }
-        return cost;
+        return true;
     }
-    // Water at the road's bend: a run touching it, or a crossing that ends within 10 px of it (its bridge reaches 8 px
-    // past the shore, so the bridges of both legs would meet at the bend and make one bent bridge).
-    static bool BendWet(double[][] seg, int i, double[] run)
+    // long straight pieces get a gentle wander: a point every ~36 px pushed sideways by noise (up to 7 px) where the
+    // ground allows, so a road over open land isn't ruled straight
+    static List<double[]> RgWiggle(List<double[]> p)
     {
-        var g = seg[i]; double len = Math.Sqrt((g[2] - g[0]) * (g[2] - g[0]) + (g[3] - g[1]) * (g[3] - g[1]));
-        double near = len > 0 ? 10 / len : 1;
-        if (i == 0) return run[5] > 0.5 || (run[3] > 0.5 && run[1] >= 1 - near);
-        return run[4] > 0.5 || (run[3] > 0.5 && run[0] <= near);
+        var o = new List<double[]>(); o.Add(p[0]);
+        for (int k = 0; k + 1 < p.Count; k++)
+        {
+            double ax = p[k][0], ay = p[k][1], bx = p[k + 1][0], by = p[k + 1][1], len = Math.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+            int n = (int)(len / 44);
+            for (int m = 1; m < n; m++)
+            {
+                double u = m / (double)n, x = ax + (bx - ax) * u, y = ay + (by - ay) * u;
+                double off = (Fbm(x * 0.015, y * 0.015, 53, 2) - 0.5) * 48, nx = -(by - ay) / len, ny = (bx - ax) / len;
+                int c = RgCell(x + nx * off, y + ny * off);
+                if (c >= 0 && !rgWater[c] && !rgBlock[c] && rgDist[c] >= 2) { x += nx * off; y += ny * off; }
+                o.Add(new[]{ x, y });
+            }
+            o.Add(p[k + 1]);
+        }
+        return o;
+    }
+    // drop every corner the straight line can skip (protected points stay: they line a road up with its bridge)
+    static List<double[]> RgPull(List<double[]> run, List<bool> prot)
+    {
+        var o = new List<double[]>(); o.Add(run[0]); int i = 0, last = run.Count - 1;
+        while (i < last)
+        {
+            int lim = last; for (int k = i + 1; k < last; k++) if (prot[k]) { lim = k; break; }
+            int j = lim;
+            while (j > i + 1 && !RgClear(run[i][0], run[i][1], run[j][0], run[j][1], i == 0, j == last)) j--;
+            o.Add(run[j]); i = j;
+        }
+        return o;
+    }
+    // corner cutting: each pass replaces a corner by two points at 1/4 and 3/4 of its sides; both ends stay
+    static List<double[]> Chaikin(List<double[]> p, int passes)
+    {
+        for (int it = 0; it < passes && p.Count >= 3; it++)
+        {
+            var q = new List<double[]>(); q.Add(p[0]);
+            for (int k = 0; k + 1 < p.Count; k++)
+            {
+                double ax = p[k][0], ay = p[k][1], bx = p[k + 1][0], by = p[k + 1][1];
+                if (k > 0) q.Add(new[]{ ax * 0.75 + bx * 0.25, ay * 0.75 + by * 0.25 });
+                if (k + 2 < p.Count) q.Add(new[]{ ax * 0.25 + bx * 0.75, ay * 0.25 + by * 0.75 });
+            }
+            q.Add(p[p.Count - 1]); p = q;
+        }
+        return p;
+    }
+    // cell path -> road polyline from the place (sx, sy) to the junction (ex, ey), with its bridges (x0, y0, x1, y1)
+    static List<double[]> RgShape(List<int> path, List<int> via, double sx, double sy, double ex, double ey, List<double[]> outBridges)
+    {
+        var runs = new List<List<double[]>>(); var prots = new List<List<bool>>();
+        var cur = new List<double[]>(); var prot = new List<bool>(); cur.Add(new[]{ sx, sy }); prot.Add(false);
+        for (int k = 1; k < path.Count; k++)
+        {
+            int c = path[k];
+            if (via[k] < 0) { cur.Add(new[]{ RgX(c), RgY(c) }); prot.Add(false); continue; }
+            // a bridge from path[k-1] to c: its exact ends on the water shape, 8 px onto each shore
+            int c0 = path[k - 1]; var rec = RgBridgeEdges(c0)[via[k]];
+            double x = RgX(c0), y = RgY(c0), dx = rec[0], dy = rec[1], reach = rec[4], en = -1, ex2 = -1;
+            for (double s = 0; s <= reach; s += 1) if (WaterAt0(x + dx * s, y + dy * s)) { if (en < 0) en = s; ex2 = s; }
+            if (en < 0) { en = reach * 0.4; ex2 = reach * 0.6; }
+            double a0 = Math.Max(0, en - 8), b0 = Math.Min(reach, ex2 + 8);
+            double[] A = { x + dx * a0, y + dy * a0 }, B = { x + dx * b0, y + dy * b0 };
+            if (cur.Count > 1) prot[prot.Count - 1] = true;   // the cell before the bridge lines the road up with it
+            cur.Add(A); prot.Add(false); runs.Add(cur); prots.Add(prot);
+            outBridges.Add(new[]{ A[0], A[1], B[0], B[1] });
+            cur = new List<double[]>(); prot = new List<bool>();
+            cur.Add(B); prot.Add(false); cur.Add(new[]{ RgX(c), RgY(c) }); prot.Add(true);
+        }
+        cur.Add(new[]{ ex, ey }); prot.Add(false); runs.Add(cur); prots.Add(prot);
+        var line = new List<double[]>();
+        for (int r = 0; r < runs.Count; r++)
+        {
+            var straight = RgPull(runs[r], prots[r]);
+            var round = Chaikin(RgWiggle(straight), 3);
+            if (!RgRunClear(round)) round = Chaikin(straight, 3);
+            if (!RgRunClear(round)) round = straight;
+            foreach (var p in round)
+            {
+                if (line.Count > 0) { var l = line[line.Count - 1]; if (Math.Abs(l[0] - p[0]) < 0.01 && Math.Abs(l[1] - p[1]) < 0.01) continue; }
+                line.Add(p);
+            }
+        }
+        return line;
+    }
+    // a river polyline through its control points, rounded (Catmull-Rom, 8 steps a span) and meandering a little
+    // (noise along its length, none at its ends): no straight canals
+    static List<double[]> SmoothRiver(List<double[]> pts)
+    {
+        var o = new List<double[]>(); int n = pts.Count;
+        for (int i = 0; i + 1 < n; i++)
+            for (int s = 0; s < 8 || (i + 2 == n && s == 8); s++)
+            {
+                double t = s / 8.0, t2 = t * t, t3 = t2 * t;
+                var p0 = pts[Math.Max(0, i - 1)]; var p1 = pts[i]; var p2 = pts[i + 1]; var p3 = pts[Math.Min(n - 1, i + 2)];
+                double x = 0.5 * (2 * p1[0] + (p2[0] - p0[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (3 * p1[0] - p0[0] - 3 * p2[0] + p3[0]) * t3);
+                double y = 0.5 * (2 * p1[1] + (p2[1] - p0[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (3 * p1[1] - p0[1] - 3 * p2[1] + p3[1]) * t3);
+                o.Add(new[]{ x, y, p1[2] + (p2[2] - p1[2]) * t });
+            }
+        double total = 0; var arc = new double[o.Count];
+        for (int k = 1; k < o.Count; k++) { double dx = o[k][0] - o[k - 1][0], dy = o[k][1] - o[k - 1][1]; total += Math.Sqrt(dx * dx + dy * dy); arc[k] = total; }
+        var m = new List<double[]>();
+        for (int k = 0; k < o.Count; k++)
+        {
+            int a = Math.Max(0, k - 1), b = Math.Min(o.Count - 1, k + 1);
+            double tx = o[b][0] - o[a][0], ty = o[b][1] - o[a][1], tl = Math.Sqrt(tx * tx + ty * ty) + 1e-9;
+            double u = total > 0 ? arc[k] / total : 0, fade = Math.Min(1, Math.Min(u, 1 - u) * 6);
+            double off = (Fbm(arc[k] * 0.012, 3.7, 41, 3) - 0.5) * 44 * fade;
+            m.Add(new[]{ o[k][0] - ty / tl * off, o[k][1] + tx / tl * off, o[k][2] });
+        }
+        return m;
+    }
+    // a building's box around its foot, in core px (sprite box with its outline, from the pack sprites): half width,
+    // reach above the foot, reach below it
+    static void HouseBox(string name, out int hw, out int up, out int down)
+    {
+        if (name.EndsWith("coastal_outbuilding")) { hw = 9; up = 14; down = 6; }
+        else if (name.EndsWith("cottage_angled")) { hw = 14; up = 14; down = 6; }
+        else if (name.EndsWith("cottage_front")) { hw = 11; up = 12; down = 6; }
+        else if (name.EndsWith("warehouse")) { hw = 16; up = 18; down = 8; }
+        else if (name.Contains("sawmill")) { hw = 15; up = 18; down = 10; }
+        else if (name.EndsWith("island_tower")) { hw = 10; up = 22; down = 4; }
+        else if (name.EndsWith("central_keep")) { hw = 18; up = 26; down = 12; }
+        else { hw = 14; up = 18; down = 8; }
+    }
+    // Two houses clash only when their ground footprints overlap: the floor each stands on, its sprite width without the
+    // outline, from the front wall (the foot) back 40% of its height. Roofs and walls may overlap in the picture (a house
+    // in front covers part of the one behind, as the oblique view allows); two houses never stand on the same ground.
+    static bool HousesOverlap(string na, int xa, int ya, string nb, int xb, int yb)
+    {
+        int ha, ua, da, hb, ub, db; HouseBox(na, out ha, out ua, out da); HouseBox(nb, out hb, out ub, out db);
+        // footprints keep at least one map pixel (2 core px) apart
+        double fa = ha - 2, fb = hb - 2, ba = ua * 0.4, bb = ub * 0.4, gap = 2;
+        return xa - fa < xb + fb + gap && xb - fb < xa + fa + gap && ya - ba < yb + 2 + gap && yb - bb < ya + 2 + gap;
+    }
+    // water within `margin` px of a house's ground footprint (houses keep a strip of shore in front of them)
+    public static int HouseShoreGap = 8;
+    static bool HouseNearWater(string name, int x, int y, int margin)
+    {
+        int hw, up, down; HouseBox(name, out hw, out up, out down);
+        int y0 = y - (int)(up * 0.4) - margin, y1 = y + 2 + margin;
+        for (int yy = y0; yy <= y1; yy += 4) for (int xx = x - hw - margin; xx <= x + hw + margin; xx += 4) if (WaterAt0(xx, yy)) return true;
+        return false;
+    }
+    // distance from a point to a building's box (0 inside)
+    static double HouseBoxDist(double x, double y, string name, int bx, int by)
+    {
+        int hw, up, down; HouseBox(name, out hw, out up, out down);
+        double dx = Math.Max(0, Math.Max(bx - hw - x, x - (bx + hw))), dy = Math.Max(0, Math.Max(by - up - y, y - (by + down)));
+        return Math.Sqrt(dx * dx + dy * dy);
     }
     static bool ManorSpotDry(int mx, int my)
     {
         for (int dy = -24; dy <= 24; dy += 8) for (int dx = -34; dx <= 34; dx += 8) if (WaterAt0(mx + dx, my + dy) || PlazaD(mx + dx, my + dy) < 1.05) return false;
         return true;
-    }
-    static bool HopelessRoad(double[][] seg)
-    {
-        for (int i = 0; i < seg.Length; i++)
-            foreach (var run in WaterRuns(seg[i]))
-            {
-                if (run[3] > 0.5 && run[2] > MaxBridge) return true;
-                if (BendWet(seg, i, run)) return true;   // its bend stands in the water
-            }
-        return false;
     }
     static void GenLayout(Random r)
     {
@@ -338,7 +596,9 @@ public static class DotMapMaker
                 }
                 bool ok = true;
                 for (int k = 0; k + 1 < pts.Count && ok; k++) for (int s = 0; s <= 10; s++) { double t = s / 10.0; if (PlazaD((int)(pts[k][0] + (pts[k + 1][0] - pts[k][0]) * t), (int)(pts[k][1] + (pts[k + 1][1] - pts[k][1]) * t)) < 1.3) ok = false; }
-                if (ok) { river.AddRange(pts); break; }
+                var sm = ok ? SmoothRiver(pts) : null;
+                if (ok) foreach (var p in sm) if (PlazaD((int)p[0], (int)p[1]) < 1.3) { ok = false; break; }   // its bends stay off the plaza too
+                if (ok) { river.AddRange(sm); break; }
             }
         }
         // manor: on one side of the plaza, on land
@@ -360,11 +620,11 @@ public static class DotMapMaker
                 if (ManorSpotDry(mx, my)) { manorX = mx; manorY = my; manorFound = true; }
             }
         // villages: near water, away from the plaza, the manor and each other
-        // each village (building clump) has its own size: 0 small, 1 medium, 2 large, 3 xlarge, 4 xxlarge. Per size: houses, spread,
-        // tries, and a half-gap; two villages keep apart by the sum of their half-gaps (medium+medium = the original 150x110).
-        int[] hMin = { 3, 6, 12, 20, 30 }, hRange = { 3, 6, 8, 10, 15 }, hTries = { 120, 120, 400, 700, 1200 }, halfGX = { 60, 75, 105, 140, 175 }, halfGY = { 45, 55, 75, 95, 120 };
-        double[] spX = { 60, 90, 140, 200, 260 }, spY = { 40, 60, 90, 120, 160 };
-        string[] sizeNames = { "small", "medium", "large", "xlarge", "xxlarge" };
+        // each village (building clump) has its own size: 0 small, 1 medium, 2 large, 3 xlarge, 4 xxlarge, 5 huge. Per size: houses,
+        // spread, tries, and a half-gap; two villages keep apart by the sum of their half-gaps (medium+medium = the original 150x110).
+        int[] hMin = { 3, 6, 12, 20, 30, 65 }, hRange = { 3, 6, 8, 10, 15, 36 }, hTries = { 120, 120, 400, 700, 1200, 5000 }, halfGX = { 60, 75, 105, 140, 175, 280 }, halfGY = { 45, 55, 75, 95, 120, 190 };
+        double[] spX = { 60, 90, 140, 200, 260, 380 }, spY = { 40, 60, 90, 120, 160, 240 };
+        string[] sizeNames = { "small", "medium", "large", "xlarge", "xxlarge", "huge" };
         string[] vsl = VillageSize.ToLower().Split(','); for (int k = 0; k < vsl.Length; k++) vsl[k] = vsl[k].Trim();
         var vc = new List<int[]>(); int nv = 3 + r.Next(2);
         if (area != 1) nv = Math.Max(1, (int)NetRound(nv * area));   // a bigger canvas holds more villages
@@ -374,7 +634,7 @@ public static class DotMapMaker
         {
             string s = vsl.Length > 1 ? vsl[k] : vsl[0];
             int si = Array.IndexOf(sizeNames, s);
-            if (si < 0 && s != "mixed") throw new ArgumentException("VillageSize: unknown size '" + s + "' (small, medium, large, xlarge, xxlarge, mixed)");
+            if (si < 0 && s != "mixed") throw new ArgumentException("VillageSize: unknown size '" + s + "' (small, medium, large, xlarge, xxlarge, huge, mixed)");
             vsz[k] = si >= 0 ? si : r.Next(4);   // mixed: small..xlarge. "medium" draws nothing (keeps old seeds)
         }
         // Rule for every check below: a medium village keeps the original behaviour and RNG calls, so old seeds don't change.
@@ -399,6 +659,27 @@ public static class DotMapMaker
             if (!far) continue;
             vc.Add(new[]{ x, y, sz }); slot++; slotTries = 0;
         }
+        // one or two forest villages (small or medium) in a clearing deep in the woods: no water within 60 px, the usual
+        // gaps to the plaza, the manor and the other villages. Their own random stream (from this map's layout), so the
+        // waterside villages and their houses stay exactly as they were.
+        {
+            var rf = new Random(vc.Count * 7919 + manorX * 104729 + manorY * 15485863 + lakes.Count);
+            int want = 1 + rf.Next(2), got = 0;
+            for (int tries = 0; tries < (int)(600 * Math.Max(1, area)) && got < want; tries++)
+            {
+                int sz = rf.Next(2);
+                int x = (cx0 + 40) + rf.Next(cx1 - cx0 - 80), y = (cy0 + 40) + rf.Next(cy1 - cy0 - 80);
+                if (PlazaD(x, y) < 1.9) continue;
+                bool wet = false;
+                for (int rr = 0; rr <= 60 && !wet; rr += 15) for (int k = 0; k < 16 && !wet; k++) { double a = k * Math.PI / 8; if (WaterAt0(x + DCos(a) * rr, y + DSin(a) * rr)) wet = true; }
+                if (wet) continue;
+                if (x < cx0 + spX[sz] * 0.5 || x > cx1 - spX[sz] * 0.5 || y < cy0 + spY[sz] * 0.5 || y > cy1 - spY[sz] * 0.5) continue;
+                bool far = Math.Abs(x - manorX) > 120 || Math.Abs(y - manorY) > 90;
+                foreach (var v in vc) if (Math.Abs(v[0] - x) < halfGX[sz] + halfGX[v[2]] && Math.Abs(v[1] - y) < halfGY[sz] + halfGY[v[2]]) far = false;
+                if (!far) continue;
+                vc.Add(new[]{ x, y, sz }); got++;
+            }
+        }
         var genBsz = new List<int>();   // village size of each genB house (for clearing the road through big villages)
         var genBv = new List<int[]>();  // village (x, y, size) of each genB house (for facing)
         string[] names = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/sawmill_repaired", "buildings/coastal_outbuilding" };
@@ -407,20 +688,44 @@ public static class DotMapMaker
             int sz = v[2], n = hMin[sz] + r.Next(hRange[sz]), placed = 0;
             for (int tries = 0; tries < hTries[sz] && placed < n; tries++)
             {
-                int x = v[0] + (int)((r.NextDouble() - 0.5) * spX[sz]), y = v[1] + (int)((r.NextDouble() - 0.5) * spY[sz]);
+                // medium keeps its even spread; other sizes gather toward the centre (sum of two randoms), so a big village
+                // reads as one dense place with thinner edges instead of houses strewn evenly over its whole area
+                double ux = sz == 1 ? r.NextDouble() - 0.5 : (r.NextDouble() + r.NextDouble()) * 0.5 - 0.5;
+                double uy = sz == 1 ? r.NextDouble() - 0.5 : (r.NextDouble() + r.NextDouble()) * 0.5 - 0.5;
+                int x = v[0] + (int)(ux * spX[sz]), y = v[1] + (int)(uy * spY[sz]);
                 if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
                 // a house fully on the canvas (anchor = bottom centre, about x±13, y-16..y+5) and off the manor grounds
                 if (sz != 1 && (x < cx0 + 13 || x > cx1 - 13 || y < cy0 + 16 || y > cy1 - 5 || (Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70))) continue;
-                bool clash = false; foreach (var b in genB) if (Math.Abs((int)b[2] - x) < 17 && Math.Abs((int)b[3] - y) < 13) clash = true;
+                // houses may overlap only the way roofs allow (HousesOverlap); none heaped on another, so every
+                // house still reads on its own (they used to only keep 17x13 px between anchors and stacked into each other)
+                string nm = names[r.Next(names.Length)];
+                if (HouseNearWater(nm, x, y, HouseShoreGap)) continue;   // a little shore between a house and the water
+                bool clash = false; foreach (var b in genB) if (HousesOverlap(nm, x, y, (string)b[0], (int)b[2], (int)b[3])) { clash = true; break; }
                 if (clash) continue;
-                string nm = names[r.Next(names.Length)]; int ang = nm.Contains("angled") ? (r.NextDouble() < 0.5 ? 45 : 315) : 0;
+                int ang = nm.Contains("angled") ? (r.NextDouble() < 0.5 ? 45 : 315) : 0;
                 genB.Add(new object[]{ nm, ang, x, y }); genBsz.Add(sz); genBv.Add(v); placed++;
             }
         }
-        // paths: plaza edge -> manor and each village, one bend; bridges where a path crosses a narrow water run
-        // Road network as a tree: each place connects to the NEAREST already-connected point (plaza ring or manor gate,
-        // or a village already on the network), so two roads never run side by side toward the same area.
+        // paths: every place (the manor gate when there is a plaza, each village) joins the road network by its cheapest
+        // road (RgSearch), the place nearest the network first. The network starts as the plaza ring (or the manor gate)
+        // and grows with every road, so roads meet with a T instead of running side by side.
+        RoadGridInit(cx0, cx1, cy0, cy1);
+        if (Plaza) { for (int i = 0; i < rgW * rgH; i++) { double pd = PlazaD((int)RgX(i), (int)RgY(i)); if (pd >= 0.95 && pd < 1.12 && !rgWater[i]) rgGoal[i] = true; } }
+        else { for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) { int c = RgCell(manorX + dx * RG, manorY + 26 + dy * RG); if (c >= 0 && !rgWater[c]) { rgGoal[c] = true; rgBlock[c] = false; } } }
+        var via = new List<int>();
         var targets = new List<int[]>(); if (Plaza) targets.Add(new[]{ manorX, manorY + 26 }); targets.AddRange(vc);
+        // a huge village gets several streets: three more points out toward its edge (38% of its spread, 120 degrees
+        // apart, turned by a hash of its centre) join the network too, so roads run into it from several sides
+        foreach (var v in vc)
+        {
+            if (v[2] != 5) continue;
+            double a0 = Hash(v[0], v[1], 77) * 2 * Math.PI;
+            for (int k = 0; k < 3; k++)
+            {
+                double a = a0 + k * 2 * Math.PI / 3;
+                targets.Add(new[]{ v[0] + (int)NetRound(DCos(a) * spX[5] * 0.38), v[1] + (int)NetRound(DSin(a) * spY[5] * 0.38) });
+            }
+        }
         var nodes = new List<double[]>(); if (!Plaza) nodes.Add(new double[]{ manorX, manorY + 26 });
         var todo = new List<int[]>(targets);
         while (todo.Count > 0)
@@ -452,70 +757,65 @@ public static class DotMapMaker
                         if (!WaterAt0(qx, qy) && !WaterAt0(qx + 3, qy) && !WaterAt0(qx - 3, qy) && !WaterAt0(qx, qy + 3) && !WaterAt0(qx, qy - 3)) { t = new[]{ qx, qy }; moved = true; }
                     }
             }
-            // The road may start from any point already on the network (nearest three) and bends once. Several bends are
-            // tried; the cheapest road wins: short, little water, every water crossing a clean bridge (water on both sides,
-            // not over the bend, not too long). A road that only grazes a shore or runs into a wide lake costs a lot.
-            var starts = new List<double[]>();
-            if (Plaza)
+            // the cheapest road from this place to the network (see RoadGridInit / RgSearch); none if water cuts it off
+            int src = RgCell(t[0], t[1]);
+            if (src < 0 || rgWater[src] || (rgBlock[src] && !rgGoal[src]))
             {
-                double ang0 = DAtan2((t[1] - 140) / 100.0, (t[0] - 320) / 212.0);
-                double px0 = 320 + DCos(ang0) * 212 * 0.92, py0 = 140 + DSin(ang0) * 100 * 0.92;
-                starts.Add(new[]{ px0, py0, (px0 - t[0]) * (px0 - t[0]) + (py0 - t[1]) * (py0 - t[1]) });
-            }
-            foreach (var nd in nodes) starts.Add(new[]{ nd[0], nd[1], (nd[0] - t[0]) * (nd[0] - t[0]) + (nd[1] - t[1]) * (nd[1] - t[1]) });
-            SortNetFx(starts, (a, b) => a[2].CompareTo(b[2]));
-            double bestCost = 1e18; double[][] best = null;
-            for (int si = 0; si < Math.Min(3, starts.Count); si++)
-                for (int k = 0; k < 10; k++)
+                int bestC = -1; double bestD2 = 1e18;
+                for (int dy = -6; dy <= 6; dy++) for (int dx = -6; dx <= 6; dx++)
                 {
-                    double sx = starts[si][0], sy = starts[si][1];
-                    double spreadX = k < 5 ? 50 : 140, spreadY = k < 5 ? 40 : 100;
-                    double ox = k == 0 ? 0 : (r.NextDouble() - 0.5) * spreadX, oy = k == 0 ? 0 : (r.NextDouble() - 0.5) * spreadY;
-                    double mx = (sx + t[0]) / 2 + ox, my = (sy + t[1]) / 2 + oy;
-                    double[][] cand = { new[]{ sx, sy, mx, my }, new[]{ mx, my, t[0], t[1] } };
-                    double c = RoadCost(cand) + si * 15;   // slight preference for the nearest start
-                    if (c < bestCost) { bestCost = c; best = cand; }
+                    int c = RgCell(t[0] + dx * RG, t[1] + dy * RG); if (c < 0 || rgWater[c] || (rgBlock[c] && !rgGoal[c])) continue;
+                    double d2 = dx * dx + dy * dy; if (d2 < bestD2) { bestD2 = d2; bestC = c; }
                 }
-            // nothing clean among those: look wider (every start, bends anywhere around the way) with its own random
-            // stream, so maps that never get here keep exactly their roads
-            if (best != null && HopelessRoad(best))
-            {
-                var r2 = new Random(t[0] * 7919 + t[1] * 104729 + todo.Count);
-                for (int si = 0; si < starts.Count; si++)
-                    for (int k = 0; k < 40; k++)
-                    {
-                        double sx = starts[si][0], sy = starts[si][1];
-                        double span = Math.Sqrt(starts[si][2]) + 60;
-                        double mx = (sx + t[0]) / 2 + (r2.NextDouble() - 0.5) * span * 1.6, my = (sy + t[1]) / 2 + (r2.NextDouble() - 0.5) * span * 1.6;
-                        double[][] cand = { new[]{ sx, sy, mx, my }, new[]{ mx, my, t[0], t[1] } };
-                        if (HopelessRoad(cand)) continue;
-                        double c = RoadCost(cand) + si * 15;
-                        if (HopelessRoad(best) || c < bestCost) { bestCost = c; best = cand; }
-                    }
+                src = bestC;
             }
-            // still runs into a wide lake (no bridge would reach): leave this place without a road rather than draw one into the water
-            if (best == null || HopelessRoad(best)) continue;
-            nodes.Add(new double[]{ t[0], t[1] });
-            for (int gi = 0; gi < 2; gi++)
+            if (src < 0) continue;
+            var cells = RgSearch(src, via);
+            if (cells == null) continue;
+            // where it meets the network: the nearest point of a road, else the plaza ring or the manor gate
+            int gc = cells[cells.Count - 1]; double gx0 = RgX(gc), gy0 = RgY(gc), jx = gx0, jy = gy0, bestJ = 1e18;
+            foreach (var p in paths) { double tt; double d = SegDist(gx0, gy0, p[0], p[1], p[2], p[3], out tt); if (d < bestJ) { bestJ = d; jx = p[0] + (p[2] - p[0]) * tt; jy = p[1] + (p[3] - p[1]) * tt; } }
+            if (bestJ > 8)
             {
-                var g = best[gi];
-                paths.Add(new[]{ g[0], g[1], g[2], g[3], 5.0 });
-                double len = Math.Sqrt((g[2] - g[0]) * (g[2] - g[0]) + (g[3] - g[1]) * (g[3] - g[1])), ext = len > 0 ? 8 / len : 0;
-                foreach (var run in WaterRuns(g))
+                if (Plaza && PlazaD((int)gx0, (int)gy0) < 1.3) { double ang0 = DAtan2((gy0 - 140) / 100.0, (gx0 - 320) / 212.0); jx = 320 + DCos(ang0) * 212 * 0.92; jy = 140 + DSin(ang0) * 100 * 0.92; }
+                else { jx = manorX; jy = manorY + 26; }
+            }
+            var newBridges = new List<double[]>();
+            var line = RgShape(cells, via, t[0], t[1], jx, jy, newBridges);
+            nodes.Add(new double[]{ t[0], t[1] });
+            for (int k = 0; k + 1 < line.Count; k++) paths.Add(new[]{ line[k][0], line[k][1], line[k + 1][0], line[k + 1][1], 5.0 });
+            foreach (var b in newBridges) bridges.Add(new[]{ b[0], b[1], b[2], b[3], 7.0 });
+            // the new road is network now: later places may join it anywhere on land
+            for (int k = 0; k + 1 < line.Count; k++)
+            {
+                double ax = line[k][0], ay = line[k][1], bx = line[k + 1][0], by = line[k + 1][1], len = Math.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+                for (double s = 0; s <= len; s += 2)
                 {
-                    if (run[3] < 0.5 || run[2] > MaxBridge) continue;   // grazing a shore: no bridge
-                    double u0 = Math.Max(0, run[0] - ext), u1 = Math.Min(1, run[1] + ext);
-                    bridges.Add(new[]{ g[0] + (g[2] - g[0]) * u0, g[1] + (g[3] - g[1]) * u0, g[0] + (g[2] - g[0]) * u1, g[1] + (g[3] - g[1]) * u1, 7.0 });
+                    int c = RgCell(ax + (bx - ax) * s / Math.Max(len, 1e-9), ay + (by - ay) * s / Math.Max(len, 1e-9));
+                    if (c >= 0 && !rgWater[c] && !rgBlock[c]) rgGoal[c] = true;
                 }
             }
         }
-        // roads run to each village centre; in non-medium villages, houses standing on the road give way, so the road
-        // becomes the village's main street instead of vanishing under roofs (medium villages keep the old look)
+        // no building on a road: roads are laid out after the houses, so every house whose picture (its sprite box without
+        // the outline) touches a road or a bridge gives way, and the road reads as the village street
         for (int i = genB.Count - 1; i >= 0; i--)
         {
-            if (genBsz[i] == 1) continue;
-            int hx = (int)genB[i][2], hy = (int)genB[i][3] - 6;
-            foreach (var p in paths) { double t; if (SegDist(hx, hy, p[0], p[1], p[2], p[3], out t) < 12) { genB.RemoveAt(i); genBsz.RemoveAt(i); genBv.RemoveAt(i); break; } }
+            int hx = (int)genB[i][2], hy = (int)genB[i][3], hw, up, down; HouseBox((string)genB[i][0], out hw, out up, out down);
+            double x0 = hx - hw + 2, x1 = hx + hw - 2, y0 = hy - up + 2, y1 = hy + down - 2;
+            bool onRoad = false;
+            foreach (var p in paths)
+            {
+                double m = p[4] * 0.5 + 1;
+                if (x1 < Math.Min(p[0], p[2]) - m || x0 > Math.Max(p[0], p[2]) + m || y1 < Math.Min(p[1], p[3]) - m || y0 > Math.Max(p[1], p[3]) + m) continue;
+                for (double yy = y0; yy <= y1 && !onRoad; yy += 2) for (double xx = x0; xx <= x1 && !onRoad; xx += 2) { double t; if (SegDist(xx, yy, p[0], p[1], p[2], p[3], out t) < m) onRoad = true; }
+                if (onRoad) break;
+            }
+            foreach (var b in bridges)
+            {
+                if (onRoad) break;
+                for (double yy = y0; yy <= y1 && !onRoad; yy += 2) for (double xx = x0; xx <= x1 && !onRoad; xx += 2) { double t; if (SegDist(xx, yy, b[0], b[1], b[2], b[3], out t) < b[4] * 0.5 + 1) onRoad = true; }
+            }
+            if (onRoad) { genB.RemoveAt(i); genBsz.RemoveAt(i); genBv.RemoveAt(i); }
         }
         // facing, first match wins: a house within WaterFaceDist of the water looks out over the nearest water; else a house near
         // a road turns its front to the nearest point of that road; else it faces its village centre.
@@ -572,6 +872,7 @@ public static class DotMapMaker
         sunless = null; lightI = null; master = null; curOwner = 0; curObj = 0; objId = new int[W * H]; roadEdge = new bool[W * H]; roadPut = false; objInfos.Clear(); clumpBack = new double[1]; Variant = 0;
         lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
         manorX = 85; manorY = 84;
+        rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null;   // road grid (random layout)
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
         windows.Clear(); windowAng.Clear(); windowObj.Clear();
         for (int i = 0; i < Trees.Length; i++) Array.Copy(TreesStart[i], Trees[i], Trees[i].Length);
@@ -630,7 +931,12 @@ public static class DotMapMaker
             if (pd < 1.0 + (Fbm(x * 0.08, y * 0.08, 5, 2) - 0.5) * 0.08) k = 2;
             else if (k == 0 && pd < 1.18) k = 4;
             if (k == 0 || k == 4)
-                foreach (var p in paths) { double t; double d = SegDist(X, Y, p[0], p[1], p[2], p[3], out t); if (d < p[4] * 0.5 + (Fbm(x * 0.2, y * 0.2, 9, 2) - 0.5) * 1.6) { k = 3; break; } }
+                foreach (var p in paths)
+                {
+                    double mg = p[4] * 0.5 + 1;   // box reject: curved roads are many short segments
+                    if (X < Math.Min(p[0], p[2]) - mg || X > Math.Max(p[0], p[2]) + mg || Y < Math.Min(p[1], p[3]) - mg || Y > Math.Max(p[1], p[3]) + mg) continue;
+                    double t; double d = SegDist(X, Y, p[0], p[1], p[2], p[3], out t); if (d < p[4] * 0.5 + (Fbm(x * 0.2, y * 0.2, 9, 2) - 0.5) * 1.6) { k = 3; break; }
+                }
             kind[i] = k;
         }
         // rule: no dot-like specks. Land bits in the water (and puddles in the land) smaller than a minimum area are removed,
@@ -765,7 +1071,12 @@ public static class DotMapMaker
         }
         foreach (var bd in blds) { var o = bd; objs.Add(new KeyValuePair<double, Action>((int)o[3], () => Stamp((string)o[0], (int)o[1], (int)o[2], (int)o[3], true))); }
         Func<double, double, bool> nearHouse = (x, y) => { foreach (var o in blds) { int bx2 = (int)o[2], by2 = (int)o[3]; if (Math.Abs(x - bx2) < 13 && y > by2 - 16 && y < by2 + 5) return true; } return false; };
-        Func<double, double, bool> nearPath = (x, y) => { foreach (var p in paths) { double t; if (SegDist(x, y, p[0], p[1], p[2], p[3], out t) < 4) return true; } foreach (var b in bridges) { double t; if (SegDist(x, y, b[0], b[1], b[2], b[3], out t) < 6) return true; } return false; };
+        Func<double, double, bool> nearPath = (x, y) =>
+        {
+            foreach (var p in paths) { if (x < Math.Min(p[0], p[2]) - 5 || x > Math.Max(p[0], p[2]) + 5 || y < Math.Min(p[1], p[3]) - 5 || y > Math.Max(p[1], p[3]) + 5) continue; double t; if (SegDist(x, y, p[0], p[1], p[2], p[3], out t) < 4) return true; }
+            foreach (var b in bridges) { double t; if (SegDist(x, y, b[0], b[1], b[2], b[3], out t) < 6) return true; }
+            return false;
+        };
         Func<double, double, bool> focalClear = (x, y) => x > mX - 35 && x < mX + 35 && y > mY - 24 && y < mY + 24; // manor court only
         // props
         var props = new List<object[]>();
@@ -800,7 +1111,12 @@ public static class DotMapMaker
             double want = 0.05 + (dens - 0.42) * 2.6 + (Plaza ? Math.Min(0.55, (pd - 1.15) * 0.7) : 0.3);
             if (Fbm(x * 0.04, y * 0.04, 23, 2) < 0.36) want -= 0.7;
             if (k == 4) want -= 0.6;
-            if (nearHouse(x, y) || InField((int)x, (int)y) || nearPath(x, y) || focalClear(x, y)) continue;
+            if (InField((int)x, (int)y) || nearPath(x, y) || focalClear(x, y)) continue;
+            // houses keep a yard: no tree within 3 px of a building's box, and up to 18 px away the chance rises from 0
+            // to full, so the trees thin out toward the houses instead of growing into them
+            double hd = 1e9; foreach (var o in blds) { double d = HouseBoxDist(x, y, (string)o[0], (int)o[2], (int)o[3]); if (d < hd) hd = d; }
+            if (hd < 3) continue;
+            if (hd < 18) want *= (hd - 3) / 15;
             if (rnd.NextDouble() < want) trees.Add(new[]{ x, y });
         }
         foreach (var t in trees)
@@ -1057,7 +1373,13 @@ public static class DotMapMaker
     public static void SaveCloudData(string dir)
     {
         var mask = new int[W * 2 * H * 2];
-        for (int y = 0; y < H * 2; y++) for (int x = 0; x < W * 2; x++) { bool w = kind[(y / 2) * W + x / 2] == 1 && !stamped[(y / 2) * W + x / 2]; mask[y * W * 2 + x] = w ? unchecked((int)0xFFFFFFFF) : unchecked((int)0xFF000000); }
+        // white = open water; green (red 0, so water readers that look at red ignore it) = a tree is the top pixel there
+        // (rain on leaves glints instead of splashing); black = anything else
+        for (int y = 0; y < H * 2; y++) for (int x = 0; x < W * 2; x++)
+        {
+            int i = (y / 2) * W + x / 2; bool w = kind[i] == 1 && !stamped[i];
+            mask[y * W * 2 + x] = w ? unchecked((int)0xFFFFFFFF) : TreeTop(i) ? unchecked((int)0xFF00FF00) : unchecked((int)0xFF000000);
+        }
         Img.Save(System.IO.Path.Combine(dir, "lake_map_water_mask_1x.png"), W * 2, H * 2, mask);
         // tileable cloud field at native resolution, stepped into 3 levels (0 clear, 128 thin, 255 thick)
         const int T = 256;
@@ -1210,8 +1532,7 @@ public static class DotMapMaker
     static double LoneSpecies(double x, double y) { double r = Hash((int)x, (int)y, 55); return r < 0.25 ? 2 : (r < 0.4 ? 3 : (r < 0.7 ? 0 : 1)); }
     static string SpeciesName(double sp, int x, int y)
     {
-        double r = Hash(x, y, 56);
-        if (r < 0.012) return "vegetation/dead_tree";
+        double r = Hash(x, y, 56);   // no leafless trees (the pack's dead_tree is never used)
         int s = (int)sp;
         if (r > 0.9) s = s >= 2 ? (s == 2 ? 3 : 2) : (s == 0 ? 1 : 0); // a little variety inside a clump, same family
         return s == 0 ? "vegetation/tree_dark_green" : s == 1 ? "vegetation/tree_teal" : s == 2 ? "vegetation/tree_gold" : "vegetation/tree_small_ochre";
@@ -1411,7 +1732,7 @@ public static class DotMapMaker
                         if (occ[j] == 2 && along < 3) v *= 0.3;                                    // its own wall
                     }
                     v *= strength;
-                    if (along > 1 && OccludedIn(occ, w, h, x0, y0, x, y, 3)) v = 0;   // something stands between the window and this pixel
+                    if (along > 1) v *= LightPass(occ, w, h, x0, y0, x, y, 3);   // something stands between the window and this pixel
                     I[j] = Math.Max(I[j], v); // brightest source wins (no blown-out sums)
                 }
             }
@@ -1427,7 +1748,7 @@ public static class DotMapMaker
                     double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx); if (along <= 0) continue;
                     double half = 1.0 + along * LightSpread; if (lat > half + 0.5) continue;
                     double v = (1 - along / len) * (lat > half - 0.5 ? 0.6 : 1.0) * e[6]; if (v <= 0) continue;
-                    if (OccludedIn(occ, w, h, ex, ey, x, y, 1)) continue;
+                    v *= LightPass(occ, w, h, ex, ey, x, y, 1); if (v <= 0) continue;
                     int j = y * w + x; I[j] = Math.Max(I[j], v);
                 }
             }
@@ -1471,22 +1792,25 @@ public static class DotMapMaker
             var keep = px; px = outPx; Save(System.IO.Path.Combine(dir, "lake_map_" + mode + "_preview_1x.png"), 2); px = keep;
         }
     }
-    // Light stops at objects: march from the light source to the target pixel; if a tree or another building pixel
-    // lies strictly between them, the target is in shadow. The blocking object itself still gets lit on its facing side.
-    // skipNear: first pixels next to the source belong to its own wall and never block.
-    static bool OccludedIn(byte[] occ, int w, int h, int x0, int y0, int x1, int y1, int skipNear)
+    // How much light gets from the source to the target pixel: march between them. Another building (or the far side of
+    // this one) stops it (0). Leaves let a little through: each tree pixel passes TreeLeak of it, and light that went
+    // through any leaves keeps TreeLeakMax at most, so a thin edge or a gap between crowns leaks a faint glow while a
+    // thick wood stays dark. The object in the way is still lit on its facing side. skipNear: the source's own wall.
+    public static double TreeLeak = 0.7, TreeLeakMax = 0.6;
+    static double LightPass(byte[] occ, int w, int h, int x0, int y0, int x1, int y1, int skipNear)
     {
-        int dx = x1 - x0, dy = y1 - y0, n = Math.Max(Math.Abs(dx), Math.Abs(dy)); if (n <= 1) return false;
+        int dx = x1 - x0, dy = y1 - y0, n = Math.Max(Math.Abs(dx), Math.Abs(dy)); if (n <= 1) return 1;
+        double pass = 1; bool leaves = false;
         for (int k = skipNear; k < n; k++)
         {
             int x = x0 + (int)NetRound(dx * k / (double)n), y = y0 + (int)NetRound(dy * k / (double)n);
-            if (x < 0 || y < 0 || x >= w || y >= h) return false;
-            if (x == x1 && y == y1) return false;
+            if (x < 0 || y < 0 || x >= w || y >= h) break;
+            if (x == x1 && y == y1) break;
             byte o = occ[y * w + x]; if (o == 0) continue;
-            if (o == 1) return true;                              // a tree crown in the way
-            if (k > skipNear + 1) return true;                    // another building (or the far side of this one)
+            if (o == 1) { pass *= TreeLeak; leaves = true; continue; }   // a tree crown in the way: a little gets through
+            if (k > skipNear + 1) return 0;                              // another building (or the far side of this one)
         }
-        return false;
+        return leaves ? Math.Min(pass, TreeLeakMax) : pass;
     }
     // ---------- condition shots: time of day x weather, with lights and a cloud-shadow snapshot ----------
     static double[] lightI;
@@ -1533,7 +1857,7 @@ public static class DotMapMaker
                     if (lightI[j] >= 0.99 && light > 0.3) c = C("#ffe39a");
                     else { int lit = unchecked((int)0xFF000000) | (Math.Min(255, (int)(R(c0) * 1.15 + 24)) << 16) | (Math.Min(255, (int)(G(c0) * 0.98 + 10)) << 8) | Math.Min(255, (int)(B(c0) * 0.62)); c = Mix(c, lit, Math.Min(1, v * 1.25)); }
                 }
-                if (wth == "rain" && Hash(x, y / 3, 811) < 0.01) c = Mix(c, C("#a9b7cc"), 0.45); // 1px rain streaks (3 rows)
+                if (wth == "rain") { int rd = RainAt(x, y, 0); if (rd == 1) c = Mix(c, C("#a9b7cc"), 0.45); else if (rd == 2) c = Mix(c, C("#c3cfdf"), 0.55); else if (rd == 3) c = Lift(c, 1.3); }
                 o[j] = c;
             }
             var keep = px; px = o; Save(System.IO.Path.Combine(dir, "cond_" + times[ti] + "_" + wth + ".png"), 1); px = keep;
@@ -1541,6 +1865,48 @@ public static class DotMapMaker
         }
         Img.Save(System.IO.Path.Combine(dir, "cond_grid.png"), shotW * 4, shotH * 4, grid);
     }
+    // ---------- rain: drops that land ----------
+    // The map is cut into 5x12 px cells; a cell holds one drop (rain density 0.35) with its own landing pixel and phase.
+    // Each second a drop falls 36 px down onto its landing pixel (a 1x2 streak, first 0.4 s), then splashes there for
+    // 0.25 s in two steps: on water a tiny ring (the landing pixel, then the pixels left and right of it), elsewhere one
+    // droplet a row above, only in the first step. A splash on a roof shows on that roof; a drop that lands on a tree
+    // doesn't splash, the leaf pixel it hits glints brighter for the first step (3).
+    // DotMapAtmosphere.shader draws live rain with the same cells and timing but on a half-pixel grid with the bigger
+    // shapes (1x3 streak, ring, two droplets), so it reads finer than the map; its own hash, so not the same drops.
+    public const int RainCW = 5, RainCH = 12, RainFall = 36;
+    const double RainDensity = 0.35, RainFallT = 0.4, RainSplashT = 0.25;
+    static int FloorDiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+    static bool RainDrop(int cx, int cy, double t, out int lx, out int ly, out double ph)
+    {
+        lx = cx * RainCW + (int)(Hash(cx, cy, 902) * RainCW); ly = cy * RainCH + (int)(Hash(cx, cy, 903) * RainCH);
+        double p = t + Hash(cx, cy, 904); ph = p - Math.Floor(p);
+        return Hash(cx, cy, 901) < RainDensity;
+    }
+    // 0 nothing, 1 a falling drop, 2 a splash, 3 a glint on leaves, at map pixel (x, y) and time t (s)
+    static int RainAt(int x, int y, double t)
+    {
+        int lx, ly; double ph; int cx = FloorDiv(x, RainCW);
+        for (int cy = FloorDiv(y, RainCH); cy <= FloorDiv(y + RainFall, RainCH); cy++)
+        {
+            if (!RainDrop(cx, cy, t, out lx, out ly, out ph) || lx != x || ph >= RainFallT) continue;
+            int head = ly - (int)Math.Floor((1 - ph / RainFallT) * RainFall);
+            if (y <= head && y > head - 2) return 1;
+        }
+        for (int cy = FloorDiv(y - 1, RainCH); cy <= FloorDiv(y + 1, RainCH); cy++)
+            for (int cx2 = FloorDiv(x - 2, RainCW); cx2 <= FloorDiv(x + 2, RainCW); cx2++)
+            {
+                if (!RainDrop(cx2, cy, t, out lx, out ly, out ph) || ph < RainFallT || ph >= RainFallT + RainSplashT) continue;
+                bool late = ph - RainFallT >= RainSplashT / 2; int dx = Math.Abs(x - lx), dy = y - ly;
+                bool inMap = lx >= 0 && ly >= 0 && lx < W && ly < H;
+                bool wet = inMap && kind[ly * W + lx] == 1 && !stamped[ly * W + lx];
+                if (inMap && !wet && TreeTop(ly * W + lx)) { if (!late && dx == 0 && dy == 0) return 3; continue; }   // leaves: a glint, no splash
+                bool hit = wet ? (!late ? dx == 0 && dy == 0 : dx == 1 && dy == 0)
+                               : (!late && dx == 0 && dy == -1);
+                if (hit) return 2;
+            }
+        return 0;
+    }
+    static bool TreeTop(int i) { return stamped[i] && treeMask[i]; }
     static bool bldPix(int i) { return stamped[i] && !treeMask[i] && bldCols.Contains(px[i]); }
     static double Dist2(int a, int b) { double dr = R(a) - R(b), dg = G(a) - G(b), db = B(a) - B(b); return dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11; }
     // variants come in patches (low-frequency noise) so neighbouring trees share a shade, with a little per-tree jitter
@@ -1561,8 +1927,7 @@ public static class DotMapMaker
     static string TreeSprite(double x, double y)
     {
         double n = Fbm(x * 0.016, y * 0.016, 51, 3), m = Fbm(x * 0.05, y * 0.05, 52, 2), r = Hash((int)x, (int)y, 53);
-        if (r < 0.015) return "vegetation/dead_tree";
-        if (n > 0.64) return "vegetation/tree_gold";
+        if (n > 0.64) return "vegetation/tree_gold";   // no leafless trees (dead_tree is never used)
         if (n > 0.59) return r < 0.5 ? "vegetation/tree_small_ochre" : "vegetation/tree_gold";
         if (r < 0.06) return "vegetation/tree_small_ochre";
         return m > 0.55 ? "vegetation/tree_teal" : "vegetation/tree_dark_green";
@@ -1652,22 +2017,23 @@ public static class DotMapMaker
     // rule: a clump of objects (trees, buildings) gets one dark outline around the clump, none inside it
     static void OutlineClusters(int minArea)
     {
-        var comp = new int[W * H]; int id = 0; var area = new List<int> { 0 };
+        var comp = new int[W * H]; int id = 0; var area = new List<int> { 0 }; var hasBld = new List<bool> { false };
         var stack = new Stack<int>();
         for (int i = 0; i < W * H; i++)
         {
             if (!stamped[i] || comp[i] != 0) continue;
-            id++; int a = 0; stack.Push(i); comp[i] = id;
+            id++; int a = 0; bool bld = false; stack.Push(i); comp[i] = id;
             while (stack.Count > 0)
             {
                 int j = stack.Pop(); a++; int jx = j % W, jy = j / W;
+                if (!bld && objId[j] > 0 && objInfos[objId[j] - 1].name.StartsWith("buildings")) bld = true;
                 for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
                 {
                     int nx = jx + dx, ny = jy + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
                     int n = ny * W + nx; if (stamped[n] && comp[n] == 0) { comp[n] = id; stack.Push(n); }
                 }
             }
-            area.Add(a);
+            area.Add(a); hasBld.Add(bld);
         }
         var src = (int[])px.Clone();
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
@@ -1677,8 +2043,14 @@ public static class DotMapMaker
             foreach (int n in nb)
             {
                 if (n < 0 || !stamped[n] || owner[n] > 0) continue;
-                if (area[comp[n]] < minArea && !treeMask[n]) continue; // trees get an outline even when standing alone
-                px[i] = Nearest(Mul(src[n], 0.42)); objId[i] = objId[n]; if (objId[n] == 0 && roadEdge[n]) roadEdge[i] = true; break;   // the ring belongs to the object (or bridge) it outlines
+                // small clumps of ground props (fern, dry grass, shrub) stay unlined; trees and any clump with a building
+                // are outlined however small (a lone cottage used to fall under minArea and had no outline)
+                if (area[comp[n]] < minArea && !treeMask[n] && !hasBld[comp[n]]) continue;
+                // the ring is the object's colour at 42%, but never lighter than the ground under it at 55%: a light wall
+                // at 42% is about as bright as a path and vanished into it (houses looked unlined)
+                int ring = Mul(src[n], 0.42), under = Mul(src[i], 0.55);
+                if (R(ring) * 30 + G(ring) * 59 + B(ring) * 11 > R(under) * 30 + G(under) * 59 + B(under) * 11) ring = under;
+                px[i] = Nearest(ring); objId[i] = objId[n]; if (objId[n] == 0 && roadEdge[n]) roadEdge[i] = true; break;   // the ring belongs to the object (or bridge) it outlines
             }
         }
     }

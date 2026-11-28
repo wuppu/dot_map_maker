@@ -15,7 +15,7 @@ public static class DotMapUnity
     {
         public int seed = 7;
         public bool randomLayout = true;      // false: the hand-made layout
-        public string villageSize = "medium"; // small / medium / large / xlarge / xxlarge / mixed, or a list "xxlarge,small,small"
+        public string villageSize = "medium"; // small / medium / large / xlarge / xxlarge / huge / mixed, or a list "xxlarge,small,small"
         public bool plaza = true;
         public bool paletteRule = true;
         public bool staticClouds;

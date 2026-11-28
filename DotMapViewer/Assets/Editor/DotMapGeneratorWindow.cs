@@ -8,9 +8,9 @@ using UnityEngine;
 // PowerShell build uses), writes the PNGs to <dot_map_maker>/out/unity and shows them in the viewer.
 public class DotMapGeneratorWindow : EditorWindow
 {
-    static readonly string[] SizeLabels = { "small (3~5채)", "medium (6~11채)", "large (12~19채)", "xlarge (20~29채)", "xxlarge (30~44채)", "mixed (마을마다 무작위)", "목록 (마을마다 지정)" };
-    static readonly string[] SizeValues = { "small", "medium", "large", "xlarge", "xxlarge", "mixed" };
-    const string ListPattern = "^(small|medium|large|xlarge|xxlarge|mixed)(,(small|medium|large|xlarge|xxlarge|mixed))*$";
+    static readonly string[] SizeLabels = { "small (3~5채)", "medium (6~11채)", "large (12~19채)", "xlarge (20~29채)", "xxlarge (30~44채)", "huge 거대 (65~100채)", "mixed (마을마다 무작위)", "목록 (마을마다 지정)" };
+    static readonly string[] SizeValues = { "small", "medium", "large", "xlarge", "xxlarge", "huge", "mixed" };
+    const string ListPattern = "^(small|medium|large|xlarge|xxlarge|huge|mixed)(,(small|medium|large|xlarge|xxlarge|huge|mixed))*$";
 
     [Serializable] class Options
     {
@@ -19,6 +19,7 @@ public class DotMapGeneratorWindow : EditorWindow
         public bool randomLayout = true;
         public bool noPlaza;
         public int sizeMode = 1;
+        public int sizeVer = 1;                       // 0: saved before "huge" was added (mixed/list were one lower)
         public string sizeList = "xxlarge,small,small";
         public bool paletteRule = true;
         public bool tone;
@@ -43,7 +44,8 @@ public class DotMapGeneratorWindow : EditorWindow
     void OnEnable()
     {
         string json = EditorPrefs.GetString(PrefKey, "");
-        if (!string.IsNullOrEmpty(json)) { try { JsonUtility.FromJsonOverwrite(json, o); } catch { } }
+        if (!string.IsNullOrEmpty(json)) { try { o.sizeVer = 0; JsonUtility.FromJsonOverwrite(json, o); } catch { } }
+        if (o.sizeVer == 0) { if (o.sizeMode >= 5) o.sizeMode++; o.sizeVer = 1; }   // keep a saved "mixed" / "list" choice
         if (!string.IsNullOrEmpty(o.makerDir) && !Directory.Exists(o.makerDir)) o.makerDir = "";   // a saved folder that moved: back to this repo
     }
 
@@ -96,7 +98,7 @@ public class DotMapGeneratorWindow : EditorWindow
             if (o.sizeMode == SizeLabels.Length - 1)
             {
                 o.sizeList = EditorGUILayout.TextField(new GUIContent("목록", "마을 하나씩 차례로, 쉼표로 구분 (목록 길이 = 마을 수)"), o.sizeList);
-                if (!ListOk()) EditorGUILayout.HelpBox("small, medium, large, xlarge, xxlarge, mixed 를 쉼표로 이어 써 주세요. 예: xxlarge,small,small", MessageType.Warning);
+                if (!ListOk()) EditorGUILayout.HelpBox("small, medium, large, xlarge, xxlarge, huge, mixed 를 쉼표로 이어 써 주세요. 예: xxlarge,small,small", MessageType.Warning);
             }
         }
         o.noPlaza = EditorGUILayout.Toggle(new GUIContent("광장 없음", "가운데 돌 광장(게임 보드 자리)을 빼요"), o.noPlaza);

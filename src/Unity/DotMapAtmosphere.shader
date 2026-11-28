@@ -21,6 +21,7 @@ Shader "DotMap/Atmosphere"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
+            #pragma target 3.0
             #include "UnityCG.cginc"
 
             sampler2D _MainTex, _SunlessTex; float _Ground;
@@ -40,6 +41,53 @@ Shader "DotMap/Atmosphere"
             }
             float hash(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
             float level(float r) { return r > 0.75 ? 2 : (r > 0.25 ? 1 : 0); }   // cloud tile: 0 clear, 128 thin, 255 thick
+
+            // Rain that lands, drawn on a HALF-pixel grid (2x2 rain dots per map pixel: the one place that breaks the
+            // one-pixel-size rule, on purpose, so the rain reads finer than the map). Coordinates below are half pixels.
+            // 5x12 cells, one drop per cell (density 0.35 x rain); each second a drop falls 72 half px (36 map px) onto its
+            // landing dot as a 1x3 streak (0.4 s), then splashes for 0.25 s in two steps: on water a flat ring (+-1, then
+            // +-2 and the four diagonals), on a tree no splash but the leaf dot it hits glints (first step only), elsewhere two
+            // droplets (+-1 a row up, then +-2 beside). Water (red) and tree tops (green) are looked up in the water mask at
+            // the map pixel under the landing dot. The generator's still rain shots (RainAt in DotMapMaker.cs) use the same
+            // timing on whole map pixels with smaller shapes (they can't hold half pixels). 0 nothing, 1 falling, 2 splash.
+            #define RCW 5.0
+            #define RCH 12.0
+            #define RFALL 72.0
+            bool Drop(float2 cell, float t, float density, out float lx, out float ly, out float ph)
+            {
+                lx = cell.x * RCW + floor(hash(cell + 11.13) * RCW); ly = cell.y * RCH + floor(hash(cell + 23.71) * RCH);
+                ph = frac(t + hash(cell + 37.37));
+                return hash(cell + 0.5) < density;
+            }
+            float RainAt(float mx, float my, float t, float density)
+            {
+                float lx, ly, ph; float cx = floor(mx / RCW), cy0 = floor(my / RCH);
+                [unroll] for (int k = 0; k < 8; k++)
+                {
+                    float cy = cy0 + k;
+                    if (cy * RCH > my + RFALL) continue;
+                    if (!Drop(float2(cx, cy), t, density, lx, ly, ph) || lx != mx || ph >= 0.4) continue;
+                    float head = ly - floor((1 - ph / 0.4) * RFALL);
+                    if (my <= head && my > head - 3) return 1;
+                }
+                float ax = floor((mx - 2) / RCW), bx = floor((mx + 2) / RCW), ay = floor((my - 1) / RCH), by = floor((my + 1) / RCH);
+                [unroll] for (int a = 0; a < 2; a++)
+                    [unroll] for (int b = 0; b < 2; b++)
+                    {
+                        float2 cell = float2(ax + a, ay + b);
+                        if (cell.x > bx || cell.y > by) continue;
+                        if (!Drop(cell, t, density, lx, ly, ph) || ph < 0.4 || ph >= 0.65) continue;
+                        bool late = ph >= 0.525; float dx = abs(mx - lx), dy = my - ly;
+                        float2 luv = float2((floor(lx / 2) + 0.5) / _DM_Map.z, 1 - (floor(ly / 2) + 0.5) / _DM_Map.w);
+                        float4 surf = tex2Dlod(_DM_Water, float4(luv, 0, 0));
+                        bool wet = surf.r > 0.5;
+                        if (!wet && surf.g > 0.5) { if (!late && dx == 0 && dy == 0) return 3; continue; }   // leaves: a glint, no splash
+                        bool hit = wet ? (!late ? (dx == 1 && dy == 0) : ((dx == 2 && dy == 0) || (dx == 1 && abs(dy) == 1)))
+                                       : (!late ? (dx == 1 && dy == -1) : (dx == 2 && dy == 0));
+                        if (hit) return 2;
+                    }
+                return 0;
+            }
 
             fixed4 frag(v2f i) : SV_Target
             {
@@ -87,8 +135,14 @@ Shader "DotMap/Atmosphere"
                         c = lerp(c, lit, min(1, v * 1.25));
                     }
                 }
-                if (_DM_Light.z > 0 && hash(float2(mx, floor((my - floor(_DM_Light.w * 90)) / 3))) < 0.01 * _DM_Light.z)
-                    c = lerp(c, float3(0.663, 0.718, 0.8), 0.45);   // 1px rain streaks, three rows long, falling
+                if (_DM_Light.z > 0)
+                {
+                    float hx = floor((i.wpos.x - _DM_Map.x + _DM_Map.z * 0.5) * 2), hy = floor((_DM_Map.y - i.wpos.y + _DM_Map.w * 0.5) * 2);   // half pixels
+                    float rd = RainAt(hx, hy, _DM_Light.w, 0.35 * _DM_Light.z);
+                    if (rd == 1) c = lerp(c, float3(0.663, 0.718, 0.8), 0.45);        // falling drop
+                    else if (rd == 2) c = lerp(c, float3(0.765, 0.812, 0.875), 0.55); // splash where it landed
+                    else if (rd == 3) c = saturate(c * 1.3);                           // a wet leaf glints
+                }
                 return fixed4(c, 1);
             }
             ENDCG
