@@ -144,7 +144,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\serve.ps1
    DotMapLayers.Build(transform, r.textures["layer_terrain_native.png"],
        r.textures["layer_objects_atlas.png"], r.texts["layer_objects.csv"]);
    ```
-4. 플레이어 빌드에서는 스프라이트 팩이 실제 폴더여야 해요. 데스크톱이라면 `StreamingAssets`에 두고 `Application.streamingAssetsPath`로 가리키면 돼요. Android와 WebGL의 StreamingAssets는 일반 폴더가 아니라서 아직 지원하지 않아요.
+4. **길:** 같은 호출로 길 그림 층(Roads 스프라이트)과 길 데이터(Road Network 아래 선분마다 `DotMapRoad`: 시작점, 끝점, 폭, 다리 여부)도 만들어져요.
+5. **실시간 시간·날씨:** 재질을 넘기면 `DotMapAtmosphere`가 붙어요. `timeOfDay`, `timeFlows`, `weather`(맑음·흐림·비·안개)를 바꾸면 화면이 바로 따라 바뀌어요. 생성기의 시간대×날씨 그림과 같은 공식을 셰이더(Built-in 파이프라인)로 계산해요.
+   ```csharp
+   var r = DotMapUnity.Generate(options, null, DotMapUnity.LayerOutputs);
+   var map = DotMapLayers.Build(transform, DotMapUnity.LayersFrom(r), DotMapLayers.AtmosphereMaterial());
+   var atm = map.GetComponent<DotMapAtmosphere>(); atm.timeFlows = true; atm.weather = DotMapAtmosphere.Weather.Rain;
+   ```
+6. 플레이어 빌드에서는 스프라이트 팩이 실제 폴더여야 해요. `DotMap/Atmosphere` 셰이더가 빌드에 포함되도록 Always Included Shaders에 넣어 주세요. 데스크톱이라면 `StreamingAssets`에 두고 `Application.streamingAssetsPath`로 가리키면 돼요. Android와 WebGL의 StreamingAssets는 일반 폴더가 아니라서 아직 지원하지 않아요.
 
 ## 폴더
 

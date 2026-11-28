@@ -1,0 +1,131 @@
+using UnityEngine;
+
+// Live time of day and weather for a map built by DotMapLayers (renderers use the "DotMap/Atmosphere" material).
+// Put it on the map root. Time can flow; weather changes blend over a few seconds. The numbers are the generator's
+// own (SaveConditions), so the four time stops x four weathers look like the cond_* shots, with everything in between.
+[ExecuteAlways]
+public class DotMapAtmosphere : MonoBehaviour
+{
+    public enum Weather { Sunny, Cloudy, Rain, Mist }
+
+    [Range(0, 24)] public float timeOfDay = 12f;   // hours
+    public bool timeFlows = false;
+    [Tooltip("하루가 지나는 데 걸리는 실제 시간(초)")] public float dayLengthSeconds = 120f;
+    public Weather weather = Weather.Sunny;
+    [Tooltip("날씨가 바뀔 때 섞이는 시간(초)")] public float weatherChangeSeconds = 3f;
+    public float windSpeed = 1f;
+    public bool effectsOn = true;
+    [Tooltip("시간을 15분 단위로 끊어서 색이 계단처럼 바뀌게 해요 (픽셀아트 규칙: 단계적인 밝기)")] public bool steppedTime = true;
+
+    public Texture2D cloudTile, waterMask, lightMap;   // cloud_tile_512, lake_map_water_mask_1x, lake_map_lights_1x
+    public Vector2 mapSize = new Vector2(440, 450);
+
+    // weather presets (generator: desat, wDark, light boost, shadow cover, reflections, mist, rain)
+    struct W { public float desat, dark, light, shadowLevel, reflect, mist, rain; }
+    static readonly W[] Presets =
+    {
+        new W { desat = 0f,    dark = 0f,    light = 0f,    shadowLevel = 2, reflect = 1, mist = 0, rain = 0 },   // sunny: thick clouds cast shadows
+        new W { desat = 0.3f,  dark = 0.12f, light = 0.15f, shadowLevel = 1, reflect = 1, mist = 0, rain = 0 },   // cloudy: thin ones too
+        new W { desat = 0.4f,  dark = 0.3f,  light = 0.45f, shadowLevel = 3, reflect = 0, mist = 0, rain = 1 },   // rain: diffuse light
+        new W { desat = 0.35f, dark = 0.08f, light = 0.25f, shadowLevel = 3, reflect = 1, mist = 1, rain = 0 },   // mist
+    };
+    W cur; bool curSet; float windTime;
+
+    // time stops: hour, tint, tint amount, dark colour, darken, light, lights allowed (no lamps in clear daylight)
+    struct T { public float h; public Color tint; public float amt; public Color darkCol; public float dark, light, lamps; }
+    static Color Hex(string s) { ColorUtility.TryParseHtmlString(s, out var c); return c; }
+    static readonly T[] Stops =
+    {
+        new T { h = 0,  tint = Hex("#0d1222"), amt = 0,    darkCol = Hex("#0d1222"), dark = 0.62f, light = 1f,    lamps = 1 },
+        new T { h = 4.5f, tint = Hex("#0d1222"), amt = 0,  darkCol = Hex("#0d1222"), dark = 0.62f, light = 1f,    lamps = 1 },
+        new T { h = 7,  tint = Hex("#ffd2a0"), amt = 0.1f, darkCol = Hex("#1e2836"), dark = 0f,    light = 0f,    lamps = 1 },   // morning
+        new T { h = 10, tint = Hex("#ffffff"), amt = 0,    darkCol = Hex("#1e2836"), dark = 0f,    light = 0f,    lamps = 0 },   // day
+        new T { h = 16, tint = Hex("#ffffff"), amt = 0,    darkCol = Hex("#1e2836"), dark = 0f,    light = 0f,    lamps = 0 },
+        new T { h = 18.5f, tint = Hex("#ff8048"), amt = 0.2f, darkCol = Hex("#1e2836"), dark = 0.18f, light = 0.55f, lamps = 1 },   // dusk
+        new T { h = 21, tint = Hex("#0d1222"), amt = 0,    darkCol = Hex("#0d1222"), dark = 0.62f, light = 1f,    lamps = 1 },   // night
+        new T { h = 24, tint = Hex("#0d1222"), amt = 0,    darkCol = Hex("#0d1222"), dark = 0.62f, light = 1f,    lamps = 1 },
+    };
+
+    static T Sample(float h)
+    {
+        for (int k = 0; k + 1 < Stops.Length; k++)
+        {
+            var a = Stops[k]; var b = Stops[k + 1];
+            if (h < a.h || h > b.h) continue;
+            float t = b.h > a.h ? (h - a.h) / (b.h - a.h) : 0;
+            return new T
+            {
+                h = h, tint = Color.Lerp(a.tint, b.tint, t), amt = Mathf.Lerp(a.amt, b.amt, t), darkCol = Color.Lerp(a.darkCol, b.darkCol, t),
+                dark = Mathf.Lerp(a.dark, b.dark, t), light = Mathf.Lerp(a.light, b.light, t), lamps = Mathf.Lerp(a.lamps, b.lamps, t),
+            };
+        }
+        return Stops[0];
+    }
+
+    public static string TimeName(float h)
+    {
+        if (h < 5 || h >= 20.5f) return "밤";
+        if (h < 9) return "아침";
+        if (h < 17) return "낮";
+        return "저녁";
+    }
+    public static string WeatherName(Weather w) { return w == Weather.Sunny ? "맑음" : w == Weather.Cloudy ? "흐림" : w == Weather.Rain ? "비" : "안개"; }
+
+    void Update() { Advance(Application.isPlaying ? Time.deltaTime : 0f, !Application.isPlaying); }
+
+    // A weather change runs from the weather as it looked at that moment to the new one, evenly, and ends exactly on
+    // the new one after weatherChangeSeconds (no lingering drizzle after switching rain off).
+    W from; float blend = 1f; Weather blendTo; bool blendSet;
+    public float WeatherBlend => blend;   // 0..1 progress of the current weather change
+    public float RainNow => cur.rain;     // 0..1 rain strength right now
+
+    public void Advance(float dt, bool snap = false)
+    {
+        if (timeFlows && dayLengthSeconds > 0) timeOfDay = Mathf.Repeat(timeOfDay + dt * 24f / dayLengthSeconds, 24f);
+        windTime += dt * windSpeed;
+
+        var target = Presets[(int)weather];
+        if (!curSet || snap || weatherChangeSeconds <= 0) { cur = target; from = target; blend = 1f; blendTo = weather; curSet = true; blendSet = true; }
+        else
+        {
+            if (!blendSet || weather != blendTo) { from = cur; blend = 0f; blendTo = weather; blendSet = true; }   // start from what is on screen now
+            blend = Mathf.MoveTowards(blend, 1f, dt / weatherChangeSeconds);
+            float k = blend;
+            cur.desat = Mathf.Lerp(from.desat, target.desat, k); cur.dark = Mathf.Lerp(from.dark, target.dark, k);
+            cur.light = Mathf.Lerp(from.light, target.light, k); cur.mist = Mathf.Lerp(from.mist, target.mist, k);
+            cur.rain = Mathf.Lerp(from.rain, target.rain, k);
+            cur.reflect = k < 0.5f ? from.reflect : target.reflect;                  // on/off settings switch halfway
+            cur.shadowLevel = k < 0.5f ? from.shadowLevel : target.shadowLevel;
+        }
+        Apply();
+    }
+
+    void OnValidate() { if (!Application.isPlaying) curSet = false; }   // in Play, an Inspector change blends like any other
+    void OnDisable() { Shader.SetGlobalFloat("_DM_On", 0); }
+
+    public void Apply()
+    {
+        float h = steppedTime ? Mathf.Floor(timeOfDay * 4f) / 4f : timeOfDay;
+        var t = Sample(h);
+        bool night = t.dark > 0.4f;
+        float dark = Mathf.Min(0.8f, t.dark + cur.dark);
+        float lamps = Mathf.Max(t.lamps, cur.rain);                          // rain turns the lamps on even at noon
+        float light = Mathf.Min(1f, t.light + cur.light) * lamps;
+        bool sun = !night && cur.rain < 0.5f;                                 // daylight shadows only under the sun
+        Color darkCol = t.darkCol;
+        Color mistCol = night ? Hex("#2a3242") : Hex("#a3abb5");
+
+        Shader.SetGlobalFloat("_DM_On", effectsOn ? 1 : 0);
+        if (cloudTile != null) Shader.SetGlobalTexture("_DM_Cloud", cloudTile);
+        if (waterMask != null) Shader.SetGlobalTexture("_DM_Water", waterMask);
+        if (lightMap != null) Shader.SetGlobalTexture("_DM_Lights", lightMap);
+        var p = transform.position;
+        Shader.SetGlobalVector("_DM_Map", new Vector4(p.x, p.y, mapSize.x, mapSize.y));
+        Shader.SetGlobalVector("_DM_Clouds", new Vector4(Mathf.Floor(windTime * 7f), Mathf.Floor(windTime * 2.5f), cur.shadowLevel, cur.reflect));
+        Shader.SetGlobalVector("_DM_Grade", new Vector4(cur.desat, t.amt, dark, cur.mist));
+        Shader.SetGlobalColor("_DM_TintCol", t.tint);
+        Shader.SetGlobalColor("_DM_DarkCol", darkCol);
+        Shader.SetGlobalColor("_DM_MistCol", mistCol);
+        Shader.SetGlobalVector("_DM_Light", new Vector4(light, sun ? 1 : 0, cur.rain, Application.isPlaying ? Time.time : 0));
+    }
+}

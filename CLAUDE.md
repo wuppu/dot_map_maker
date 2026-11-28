@@ -15,7 +15,10 @@ Procedural generator for top-down oblique pixel-art background maps. One generat
   - After a change, check: PowerShell output unchanged where intended, and the Unity output equals the PowerShell output (`DotMapUnity.Generate` into a folder, then compare PNG pixels).
 - **Object layers** (`SaveLayers`, right after the sharp map, before `FocusBlur`): `layer_terrain_native.png` (objects filled from nearby ground), `layer_objects_atlas.png` and `layer_objects.csv` (one row per building/tree: draw order, sprite, angle, box, foot, atlas box).
   - `Stamp` registers each object (`objInfos`) and tags its pixels in `objId`; a clump's outline ring takes the id of the object it outlines. Roads, bridges and the manor court stay terrain (walkable ground).
-  - Terrain + objects drawn by order must recompose `lake_map_native.png` exactly (holds without `-Focus`). Unity side: `DotMapLayers.Build` makes one GameObject per object (`DotMapObject`, `sortingOrder` = draw order).
+  - Roads: `layer_roads_native.png` (path pixels, their worn edge `roadEdge`, bridge decks drawn while `roadPut`; not where an object covers them) and `layer_roads.csv` (every road/bridge segment, centre line and width in native px). Terrain fills road pixels from nearby land too.
+  - `layer_terrain_sunless_native.png` / `layer_roads_sunless_native.png`: the same without daylight drop shadows (for live night/rain/lamps).
+  - Terrain + roads + objects drawn by order must recompose `lake_map_native.png` exactly (holds without `-Focus`). Unity side: `DotMapLayers.Build(parent, Layers, material)` makes Terrain, Roads, one GameObject per object (`DotMapObject`, `sortingOrder` = draw order), a Road Network of `DotMapRoad` data objects, and a `DotMapAtmosphere`.
+- **Live time and weather (Unity):** `DotMapAtmosphere` (time of day, flow, weather with blending) drives the `DotMap/Atmosphere` shader (Built-in pipeline). The shader repeats `SaveConditions` per map pixel. Its numbers are copies of `SaveConditions`: change both together.
 
 ## Build and check
 

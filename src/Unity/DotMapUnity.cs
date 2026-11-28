@@ -36,7 +36,21 @@ public static class DotMapUnity
     // the object layers: terrain without objects, the objects' atlas and their table (see DotMapLayers)
     public static bool LayerOutputs(string file)
     {
-        return file == "layer_terrain_native.png" || file == "layer_objects_atlas.png" || file == "layer_objects.csv";
+        return file.StartsWith("layer_") || file == "lake_map_lights_1x.png" || file == "cloud_tile_512.png" || file == "lake_map_water_mask_1x.png";
+    }
+
+    // the generated pieces DotMapLayers.Build needs (from a Generate result kept with LayerOutputs or ViewerOutputs)
+    public static DotMapLayers.Layers LayersFrom(Result r)
+    {
+        Texture2D T(string n) { r.textures.TryGetValue(n, out var t); return t; }
+        string S(string n) { r.texts.TryGetValue(n, out var s); return s; }
+        return new DotMapLayers.Layers
+        {
+            terrain = T("layer_terrain_native.png"), terrainSunless = T("layer_terrain_sunless_native.png"),
+            roads = T("layer_roads_native.png"), roadsSunless = T("layer_roads_sunless_native.png"),
+            atlas = T("layer_objects_atlas.png"), objectsCsv = S("layer_objects.csv"), roadsCsv = S("layer_roads.csv"),
+            cloudTile = T("cloud_tile_512.png"), waterMask = T("lake_map_water_mask_1x.png"), lightMap = T("lake_map_lights_1x.png"),
+        };
     }
 
     // what the map viewer uses: base map, night/rain previews, condition shots, lights layer, cloud data and the object layers

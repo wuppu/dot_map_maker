@@ -368,7 +368,7 @@ public static class DotMapMaker
         W = 880; H = 900;
         px = new int[W * H]; kind = new byte[W * H]; wdist = new float[W * H];
         stamped = new bool[W * H]; sunShadow = new bool[W * H]; treeMask = new bool[W * H]; owner = new int[W * H];
-        sunless = null; lightI = null; master = null; curOwner = 0; curObj = 0; objId = new int[W * H]; objInfos.Clear(); clumpBack = new double[1]; Variant = 0;
+        sunless = null; lightI = null; master = null; curOwner = 0; curObj = 0; objId = new int[W * H]; roadEdge = new bool[W * H]; roadPut = false; objInfos.Clear(); clumpBack = new double[1]; Variant = 0;
         lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
         manorX = 85; manorY = 84;
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
@@ -746,25 +746,49 @@ public static class DotMapMaker
             int id = objId[i]; if (id <= 0) continue; int x = i % W, y = i / W;
             if (x < bx0[id]) bx0[id] = x; if (x > bx1[id]) bx1[id] = x; if (y < by0[id]) by0[id] = y; if (y > by1[id]) by1[id] = y;
         }
-        // terrain: object pixels take the nearest terrain pixel of the same kind (any kind if none is near). Hidden under
-        // the objects in the game, it only shows if an object is moved or removed.
+        // roads: path pixels, their worn 1px edge, bridge decks (and a bridge's outline ring), where no object covers them.
+        // Court and boat pixels drawn over a path are not road.
+        var road = new bool[W * H];
+        for (int i = 0; i < W * H; i++) road[i] = objId[i] == 0 && (roadEdge[i] || (kind[i] == 3 && !stamped[i]));
+        // terrain: object and road pixels take the nearest plain-ground pixel of the same kind (a road takes nearby land,
+        // any kind if none is near). Hidden under the objects and roads in the game; it shows only if one is turned off.
         var ter = (int[])px.Clone();
+        // the same ground with the daylight drop shadows lifted (night, rain, under a lamp: see SunlessGround)
+        var bare = SunlessGround(); var terSun = (int[])bare.Clone();
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
         {
-            int j = y * W + x; if (objId[j] <= 0) continue;
+            int j = y * W + x; if (objId[j] <= 0 && !road[j]) continue;
             int any = -1, same = -1;
             for (int r = 1; r <= 24 && same < 0; r++)
                 for (int dy = -r; dy <= r && same < 0; dy++) for (int dx = -r; dx <= r; dx++)
                 {
                     if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != r) continue;
                     int nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-                    int q = ny * W + nx; if (objId[q] > 0) continue;
+                    int q = ny * W + nx; if (objId[q] > 0 || road[q] || roadEdge[q] || kind[q] == 3) continue;
                     if (any < 0) any = q;
-                    if (kind[q] == kind[j]) { same = q; break; }
+                    bool match = kind[j] == 3 ? (kind[q] == 0 || kind[q] == 4) : kind[q] == kind[j];
+                    if (match) { same = q; break; }
                 }
-            int src = same >= 0 ? same : any; if (src >= 0) ter[j] = px[src];
+            int src = same >= 0 ? same : any; if (src >= 0) { ter[j] = px[src]; terSun[j] = bare[src]; }
         }
         Img.Save(System.IO.Path.Combine(dir, "layer_terrain_native.png"), W, H, ter);
+        Img.Save(System.IO.Path.Combine(dir, "layer_terrain_sunless_native.png"), W, H, terSun);
+        var roadPx = new int[W * H]; var roadSun = new int[W * H];
+        for (int i = 0; i < W * H; i++) if (road[i]) { roadPx[i] = px[i]; roadSun[i] = bare[i]; }
+        Img.Save(System.IO.Path.Combine(dir, "layer_roads_native.png"), W, H, roadPx);
+        Img.Save(System.IO.Path.Combine(dir, "layer_roads_sunless_native.png"), W, H, roadSun);
+        // the road network as data: every road and bridge segment in native map px (centre line and width)
+        var ci = System.Globalization.CultureInfo.InvariantCulture;
+        var rs = new System.Text.StringBuilder();
+        rs.Append("# Dot Map Maker road network: native px, origin = top-left of the map. Segments that share an end point are joined.\n");
+        rs.Append("type,x0,y0,x1,y1,width\n");
+        foreach (var p in paths)
+            rs.Append("road,").Append(((p[0] + OX) / 2).ToString("0.##", ci)).Append(',').Append(((p[1] + OY) / 2).ToString("0.##", ci)).Append(',')
+              .Append(((p[2] + OX) / 2).ToString("0.##", ci)).Append(',').Append(((p[3] + OY) / 2).ToString("0.##", ci)).Append(',').Append((p[4] / 2).ToString("0.##", ci)).Append('\n');
+        foreach (var b in bridges)
+            rs.Append("bridge,").Append(((b[0] + OX) / 2).ToString("0.##", ci)).Append(',').Append(((b[1] + OY) / 2).ToString("0.##", ci)).Append(',')
+              .Append(((b[2] + OX) / 2).ToString("0.##", ci)).Append(',').Append(((b[3] + OY) / 2).ToString("0.##", ci)).Append(',').Append((b[4] / 2).ToString("0.##", ci)).Append('\n');
+        Img.SaveText(System.IO.Path.Combine(dir, "layer_roads.csv"), rs.ToString());
         // atlas: shelf packing, tallest first, 1 px gaps
         var ids = new List<int>();
         for (int k = 1; k <= n; k++) if (bx1[k] >= 0) ids.Add(k);
@@ -830,6 +854,8 @@ public static class DotMapMaker
     static bool[] stamped = new bool[W * H];
     // ground darkened by an object's daylight drop shadow (sun from the upper left, shadow to the lower right)
     static bool[] sunShadow = new bool[W * H];
+    // road pixels that are not path ground themselves: the worn 1px edge (PathEdges) and bridge decks (Put while roadPut)
+    static bool[] roadEdge = new bool[W * H]; static bool roadPut;
     // The day map with every daylight drop shadow lifted: each shadowed ground pixel takes the colour of the nearest
     // unshadowed ground of the same kind. Used wherever the sun isn't the light: night, rain, and any pixel lit by a
     // window (a lamp can't leave the sun's shadow on the spot it lights).
@@ -1332,7 +1358,7 @@ public static class DotMapMaker
         return Trees[s];
     }
 
-    static void Put(int x, int y, int c) { x = (x + OX) / 2; y = (y + OY) / 2; if (x >= 0 && y >= 0 && x < W && y < H) { px[y * W + x] = c; if (W < 640) stamped[y * W + x] = true; } }
+    static void Put(int x, int y, int c) { x = (x + OX) / 2; y = (y + OY) / 2; if (x >= 0 && y >= 0 && x < W && y < H) { px[y * W + x] = c; if (W < 640) stamped[y * W + x] = true; roadEdge[y * W + x] = roadPut; } }   // court and boat pixels cover any road under them
 
     static bool Land(int i) { return kind[i] != 1; }
     // rule: where two different ground colours meet, interlock 2x2 pixel clumps instead of a straight cut
@@ -1358,7 +1384,7 @@ public static class DotMapMaker
         {
             int i = y * W + x; if (kind[i] != 3) continue;
             int[] nb = { i + W, i + 1, i - W, i - 1 };
-            for (int k = 0; k < 4; k++) { int n = nb[k]; if (kind[n] == 3 || kind[n] == 1 || kind[n] == 2) continue; px[n] = k < 2 ? Ground[0] : Ground[1]; }
+            for (int k = 0; k < 4; k++) { int n = nb[k]; if (kind[n] == 3 || kind[n] == 1 || kind[n] == 2) continue; px[n] = k < 2 ? Ground[0] : Ground[1]; roadEdge[n] = true; }
         }
     }
     // rule: a clump of objects (trees, buildings) gets one dark outline around the clump, none inside it
@@ -1390,7 +1416,7 @@ public static class DotMapMaker
             {
                 if (n < 0 || !stamped[n] || owner[n] > 0) continue;
                 if (area[comp[n]] < minArea && !treeMask[n]) continue; // trees get an outline even when standing alone
-                px[i] = Nearest(Mul(src[n], 0.42)); objId[i] = objId[n]; break;   // the ring belongs to the object it outlines
+                px[i] = Nearest(Mul(src[n], 0.42)); objId[i] = objId[n]; if (objId[n] == 0 && roadEdge[n]) roadEdge[i] = true; break;   // the ring belongs to the object (or bridge) it outlines
             }
         }
     }
@@ -1423,7 +1449,7 @@ public static class DotMapMaker
             int pick = a; if (b == c || b == d) pick = b; else if (c == d) pick = c; // majority of the 2x2 block
             np[y * nw + x] = pick; nk[y * nw + x] = kind[(2 * y) * W + 2 * x]; nd[y * nw + x] = wdist[(2 * y) * W + 2 * x] / 2f;
         }
-        W = nw; H = nh; px = np; kind = nk; wdist = nd; stamped = new bool[W * H]; owner = new int[W * H]; treeMask = new bool[W * H]; sunShadow = new bool[W * H]; objId = new int[W * H];
+        W = nw; H = nh; px = np; kind = nk; wdist = nd; stamped = new bool[W * H]; owner = new int[W * H]; treeMask = new bool[W * H]; sunShadow = new bool[W * H]; objId = new int[W * H]; roadEdge = new bool[W * H];
     }
 
     static void DrawTree(double cx, double cy)
@@ -1498,7 +1524,7 @@ public static class DotMapMaker
             {
                 int xx = (int)Math.Round(x + w * 0.55), yy = (int)Math.Round(y - w * 0.85 - arch);
                 int c = Stone[2]; if (Math.Abs(w) == (int)b[4] / 2) c = Stone[3]; if (w == (int)b[4] / 2) c = Stone[1];
-                Put(xx, yy, c);
+                roadPut = true; Put(xx, yy, c); roadPut = false;   // the deck is road (layer export); its shadow on the water is not
                 // underside shadow onto water
                 int sy = yy + 6; if (WaterAt(xx, sy)) Put(xx, sy, Water[0]);
             }

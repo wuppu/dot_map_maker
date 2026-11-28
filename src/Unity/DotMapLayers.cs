@@ -1,16 +1,26 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 
-// Puts a generated map into the scene as objects: one terrain sprite plus one GameObject per building and tree, built
-// from layer_terrain_native.png, layer_objects_atlas.png and layer_objects.csv. Drawn in order, they look exactly like
-// the flat map. 1 unit = 1 native map pixel; the map is centred on the parent (440x450 units).
+// Puts a generated map into the scene as objects:
+//   Terrain (sprite) -> Roads (sprite, the visible road pixels) -> one GameObject per building and tree (DotMapObject)
+//   + Road Network: one invisible GameObject per road/bridge segment (DotMapRoad, drawn in the Scene view).
+// Drawn in order they look exactly like the flat map. 1 unit = 1 native map pixel; the map is centred on the root.
+// With a material using "DotMap/Atmosphere" and a DotMapAtmosphere on the root, time of day and weather run live.
 public static class DotMapLayers
 {
     public class Entry
     {
         public int order, angle, variant, x, y, w, h, footX, footY, atlasX, atlasY;
         public string kind, name;
+    }
+
+    public class Layers
+    {
+        public Texture2D terrain, terrainSunless, roads, roadsSunless, atlas;   // layer_*.png
+        public string objectsCsv, roadsCsv;                                     // layer_objects.csv, layer_roads.csv
+        public Texture2D cloudTile, waterMask, lightMap;                        // for DotMapAtmosphere (optional)
     }
 
     public static List<Entry> ParseCsv(string csv)
@@ -44,40 +54,94 @@ public static class DotMapLayers
         return e.kind + "_" + e.order.ToString("00000") + "_" + shortName;
     }
 
-    // Runtime build (creates sprites with Sprite.Create). getSprite lets the Editor pass sprites stored as assets instead.
-    public static GameObject Build(Transform parent, Texture2D terrain, Texture2D atlas, string csv, string rootName = "DotMap Objects",
-                                   Func<Entry, Sprite> getSprite = null, Sprite terrainSprite = null)
+    // The default material for live time and weather (null if the shader is missing, e.g. stripped from a build).
+    public static Material AtmosphereMaterial()
+    {
+        var s = Shader.Find("DotMap/Atmosphere");
+        return s != null ? new Material(s) { name = "DotMap Atmosphere" } : null;
+    }
+
+    // Older call: terrain + objects only.
+    public static GameObject Build(Transform parent, Texture2D terrain, Texture2D atlas, string csv, string rootName = "DotMap Objects")
+    {
+        return Build(parent, new Layers { terrain = terrain, atlas = atlas, objectsCsv = csv }, null, rootName);
+    }
+
+    public static GameObject Build(Transform parent, Layers L, Material material, string rootName = "DotMap Map")
     {
         var root = new GameObject(rootName);
         root.transform.SetParent(parent, false);
-        int mapW = terrain.width, mapH = terrain.height;
+        int mapW = L.terrain.width, mapH = L.terrain.height;
+        var center = new Vector2(0.5f, 0.5f);
 
-        var tGo = new GameObject("Terrain");
-        tGo.transform.SetParent(root.transform, false);
-        var tsr = tGo.AddComponent<SpriteRenderer>();
-        tsr.sprite = terrainSprite != null ? terrainSprite
-            : Sprite.Create(terrain, new Rect(0, 0, mapW, mapH), new Vector2(0.5f, 0.5f), 1f, 0, SpriteMeshType.FullRect);
-        tsr.sortingOrder = -1;
+        var tsr = NewSprite(root.transform, "Terrain", Sprite.Create(L.terrain, new Rect(0, 0, mapW, mapH), center, 1f, 0, SpriteMeshType.FullRect), -2, material);
+        Ground(tsr, L.terrainSunless ?? L.terrain, 1);
+        if (L.roads != null)
+        {
+            var rsr = NewSprite(root.transform, "Roads", Sprite.Create(L.roads, new Rect(0, 0, mapW, mapH), center, 1f, 0, SpriteMeshType.FullRect), -1, material);
+            Ground(rsr, L.roadsSunless ?? L.roads, 2);
+        }
 
         var groups = new Dictionary<string, Transform>();
-        foreach (var e in ParseCsv(csv))
-        {
-            if (!groups.TryGetValue(e.kind, out var group))
+        if (L.atlas != null && L.objectsCsv != null)
+            foreach (var e in ParseCsv(L.objectsCsv))
             {
-                var g = new GameObject(e.kind == "building" ? "Buildings" : e.kind == "tree" ? "Trees" : "Objects");
-                g.transform.SetParent(root.transform, false); group = g.transform; groups[e.kind] = group;
+                if (!groups.TryGetValue(e.kind, out var group))
+                {
+                    var g = new GameObject(e.kind == "building" ? "Buildings" : e.kind == "tree" ? "Trees" : "Objects");
+                    g.transform.SetParent(root.transform, false); group = g.transform; groups[e.kind] = group;
+                }
+                var sp = Sprite.Create(L.atlas, AtlasRect(e, L.atlas.height), Vector2.zero, 1f, 0, SpriteMeshType.FullRect);
+                var sr = NewSprite(group, ObjectName(e), sp, e.order, material);   // sortingOrder = the generator's draw order
+                sr.transform.localPosition = BoxPosition(e, mapW, mapH);
+                var info = sr.gameObject.AddComponent<DotMapObject>();
+                info.kind = e.kind; info.spriteName = e.name; info.angle = e.angle; info.order = e.order;
+                info.foot = new Vector2(e.footX - mapW / 2f, mapH / 2f - e.footY);
             }
-            var go = new GameObject(ObjectName(e));
-            go.transform.SetParent(group, false);
-            go.transform.localPosition = BoxPosition(e, mapW, mapH);
-            var sr = go.AddComponent<SpriteRenderer>();
-            sr.sprite = getSprite != null ? getSprite(e)
-                : Sprite.Create(atlas, AtlasRect(e, atlas.height), Vector2.zero, 1f, 0, SpriteMeshType.FullRect);
-            sr.sortingOrder = e.order;   // the generator's draw order: the composite looks exactly like the flat map
-            var info = go.AddComponent<DotMapObject>();
-            info.kind = e.kind; info.spriteName = e.name; info.angle = e.angle; info.order = e.order;
-            info.foot = new Vector2(e.footX - mapW / 2f, mapH / 2f - e.footY);
+
+        if (L.roadsCsv != null)
+        {
+            var net = new GameObject("Road Network").transform; net.SetParent(root.transform, false);
+            int k = 0;
+            foreach (var raw in L.roadsCsv.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith("#") || line.StartsWith("type,")) continue;
+                var f = line.Split(',');
+                float P(int i) => float.Parse(f[i], CultureInfo.InvariantCulture);
+                var go = new GameObject((f[0] == "bridge" ? "bridge_" : "road_") + (k++).ToString("000"));
+                go.transform.SetParent(net, false);
+                var r = go.AddComponent<DotMapRoad>();
+                r.bridge = f[0] == "bridge"; r.width = P(5);
+                r.start = new Vector2(P(1) - mapW / 2f, mapH / 2f - P(2));
+                r.end = new Vector2(P(3) - mapW / 2f, mapH / 2f - P(4));
+            }
+        }
+
+        if (material != null)
+        {
+            var atm = root.AddComponent<DotMapAtmosphere>();
+            atm.cloudTile = L.cloudTile; atm.waterMask = L.waterMask; atm.lightMap = L.lightMap;
+            atm.mapSize = new Vector2(mapW, mapH);
         }
         return root;
+    }
+
+    static SpriteRenderer NewSprite(Transform parent, string name, Sprite sprite, int order, Material material)
+    {
+        var go = new GameObject(name); go.transform.SetParent(parent, false);
+        var sr = go.AddComponent<SpriteRenderer>(); sr.sprite = sprite; sr.sortingOrder = order;
+        if (material != null) sr.sharedMaterial = material;
+        return sr;
+    }
+
+    // terrain and roads carry their sun-shadow-free twin for night, rain and lamplight
+    static void Ground(SpriteRenderer sr, Texture2D sunless, int ground)
+    {
+        if (sr.sharedMaterial == null || sr.sharedMaterial.shader.name != "DotMap/Atmosphere") return;
+        var b = new MaterialPropertyBlock(); sr.GetPropertyBlock(b);
+        b.SetFloat("_Ground", ground);
+        if (sunless != null) b.SetTexture("_SunlessTex", sunless);
+        sr.SetPropertyBlock(b);
     }
 }
