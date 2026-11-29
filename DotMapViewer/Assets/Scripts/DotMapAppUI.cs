@@ -54,6 +54,7 @@ public class DotMapAppUI : MonoBehaviour
 
         ApplyWalkers();
         RandomWeather(now);
+        if (Atm != null) Atm.snowSettles = snowSettles;   // kept across new maps
         // the background build finished: say how it went
         bool making = viewer != null && viewer.IsGenerating;
         if (wasMaking && !making && viewer != null)
@@ -69,10 +70,11 @@ public class DotMapAppUI : MonoBehaviour
         return "MAKING " + Mathf.Max(0, i + 1) + "/" + Stages.Length;
     }
 
-    // ---- game weather that changes by itself: every `randomWeatherSeconds` (+-30 %) another weather, sunny 40 % /
-    // cloudy 30 % / rain 20 % / mist 10 %, never the same twice in a row; the atmosphere blends the change. Rests
+    // ---- game weather that changes by itself: every `randomWeatherSeconds` (+-30 %) another weather, sunny 36 % /
+    // cloudy 27 % / rain 18 % / mist 9 % / snow 10 %, never the same twice in a row; the atmosphere blends the change. Rests
     // while the clock shows the real weather (that one wins). ----
     [Tooltip("게임 날씨가 저절로 바뀌어요")] public bool randomWeather = false;
+    [Tooltip("눈이 땅과 지붕에 쌓여요 (기본: 꺼짐)")] public bool snowSettles = false;
     [Tooltip("날씨가 바뀌는 대략의 간격 (초)")] [Range(10, 300)] public float randomWeatherSeconds = 60f;
     float nextWeather = -1;
     void RandomWeather(float now)
@@ -86,7 +88,7 @@ public class DotMapAppUI : MonoBehaviour
         do
         {
             float u = UnityEngine.Random.value;
-            w = u < 0.4f ? DotMapAtmosphere.Weather.Sunny : u < 0.7f ? DotMapAtmosphere.Weather.Cloudy : u < 0.9f ? DotMapAtmosphere.Weather.Rain : DotMapAtmosphere.Weather.Mist;
+            w = u < 0.36f ? DotMapAtmosphere.Weather.Sunny : u < 0.63f ? DotMapAtmosphere.Weather.Cloudy : u < 0.81f ? DotMapAtmosphere.Weather.Rain : u < 0.9f ? DotMapAtmosphere.Weather.Mist : DotMapAtmosphere.Weather.Snow;
         } while (w == atm.weather);
         atm.weather = w;
         nextWeather = now + randomWeatherSeconds * UnityEngine.Random.Range(0.7f, 1.3f);
@@ -178,7 +180,7 @@ public class DotMapAppUI : MonoBehaviour
     static readonly string[] VillageValues = { "small", "medium", "large", "xlarge", "xxlarge", "huge", "mixed" };
     static readonly int[,] MapSizes = { { 880, 900 }, { 1320, 1350 }, { 1760, 1800 }, { 2640, 2700 }, { 3520, 3600 } };
     static readonly string[] MapSizeNames = { "1X", "3/2X", "2X", "3X", "4X" };
-    static readonly string[] WeatherNames = { "SUNNY", "CLOUDY", "RAIN", "MIST" };
+    static readonly string[] WeatherNames = { "SUNNY", "CLOUDY", "RAIN", "MIST", "SNOW" };
     static readonly float[] DaySteps = { 30, 60, 120, 300, 600, 1200 }, EverySteps = { 10, 20, 30, 60, 120, 180, 300 }, IdleSteps = { 5, 10, 15, 30, 60, 120 };
 
     void OpenSettings()
@@ -259,8 +261,10 @@ public class DotMapAppUI : MonoBehaviour
         {
             R("WEATHER", () => clock != null && clock.weatherSource == DotMapClock.Source.Game ? "GAME" : "REAL", () => { if (clock != null) clock.weatherSource = clock.weatherSource == DotMapClock.Source.Real ? DotMapClock.Source.Game : DotMapClock.Source.Real; })
                 .H("REAL: WEATHER WHERE YOU ARE (ONLINE)   GAME: SKY AND AUTO"),
-            R("SKY", () => Atm != null ? WeatherNames[(int)Atm.weather] : "-", () => { if (Atm != null) Atm.weather = (DotMapAtmosphere.Weather)(((int)Atm.weather + 1) % 4); }, on: GameWeather)
-                .H("GAME WEATHER: SUNNY CLOUDY RAIN MIST"),
+            R("SKY", () => Atm != null ? WeatherNames[(int)Atm.weather] : "-", () => { if (Atm != null) Atm.weather = (DotMapAtmosphere.Weather)(((int)Atm.weather + 1) % 5); }, on: GameWeather)
+                .H("GAME WEATHER: SUNNY CLOUDY RAIN MIST SNOW"),
+            R("SETTLE", () => OnOff(snowSettles), () => snowSettles = !snowSettles)
+                .H("SNOW SETTLES ON ROOFS AND GROUND  MELTS WHEN IT STOPS"),
             R("AUTO", () => OnOff(randomWeather), () => randomWeather = !randomWeather, on: GameWeather)
                 .H("WEATHER CHANGES BY ITSELF"),
             R("EVERY", () => Mathf.RoundToInt(randomWeatherSeconds) + "S", null, () => randomWeatherSeconds = Step(EverySteps, randomWeatherSeconds, -1), () => randomWeatherSeconds = Step(EverySteps, randomWeatherSeconds, 1), () => GameWeather() && randomWeather)
@@ -300,7 +304,7 @@ public class DotMapAppUI : MonoBehaviour
         if (sections == null) BuildRows();
         if (e.type != EventType.Repaint && e.type != EventType.MouseDown) return;
         var safe = Screen.safeArea; float safeTop = Screen.height - (safe.y + safe.height);
-        int statusH = lastGen.Length > 0 ? RowH + RowGap : 0;
+        int statusH = RowH + RowGap;   // the MAKE MAP result line always has its room, so the window keeps its size
         int headH = RowH + RowGap + 4;
         // one column, or two (MAP + TIME | WEATHER + MORE): whichever lets the letters be bigger; the explanation box below
         int oneH = headH + statusH + HelpH; foreach (var sec in sections) oneH += SectionH(sec.Value);
@@ -372,9 +376,9 @@ public class DotMapAppUI : MonoBehaviour
                 }
                 y += (RowH + RowGap) * sc;
             }
-            if (si == 0 && lastGen.Length > 0)
+            if (si == 0)   // the result line's row, empty until a map is made
             {
-                if (!click) { GUI.color = new Color(1f, 1f, 1f, 0.45f); clock.PixelText(lastGen, colX + (ColW * sc - DotMapClock.PixelTextWidth(lastGen, sc)) / 2f, y, sc); }
+                if (!click && lastGen.Length > 0) { GUI.color = new Color(1f, 1f, 1f, 0.45f); clock.PixelText(lastGen, colX + (ColW * sc - DotMapClock.PixelTextWidth(lastGen, sc)) / 2f, y, sc); }
                 y += (RowH + RowGap) * sc;
             }
             y += 4 * sc;

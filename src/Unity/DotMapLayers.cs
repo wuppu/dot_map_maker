@@ -101,7 +101,7 @@ public static class DotMapLayers
         {
             if (!groups.TryGetValue(kind, out var group))
             {
-                var g = new GameObject(kind == "building" ? "Buildings" : kind == "tree" ? "Trees" : "Objects");
+                var g = new GameObject(kind == "building" ? "Buildings" : kind == "tree" ? "Trees" : kind == "lamp" ? "Lamps" : "Objects");
                 g.transform.SetParent(root.transform, false); group = g.transform; groups[kind] = group;
             }
             return group;

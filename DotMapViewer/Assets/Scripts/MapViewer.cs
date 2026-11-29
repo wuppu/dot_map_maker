@@ -11,7 +11,7 @@ public class MapViewer : MonoBehaviour
 {
     static readonly string[] First = { "lake_map_1x", "lake_map_night_preview_1x", "lake_map_rain_preview_1x" };
     static readonly string[] Times = { "morning", "day", "dusk", "night" };
-    static readonly string[] Weathers = { "sunny", "cloudy", "rain", "mist" };
+    static readonly string[] Weathers = { "sunny", "cloudy", "rain", "mist", "snow" };
     static readonly int[] Zooms = { 1, 2, 3, 4, 5, 6, 8, 10, 12 };   // screen pixels per native map pixel (12: a small map still fills a 4K screen or a tall phone)
 
     public int index;
@@ -435,7 +435,7 @@ public class MapViewer : MonoBehaviour
                 case KeyCode.T: if (Atm() != null) Atm().timeFlows = !Atm().timeFlows; e.Use(); break;
                 case KeyCode.LeftBracket: if (Atm() != null) Atm().timeOfDay = Mathf.Repeat(Atm().timeOfDay - 1f, 24f); e.Use(); break;
                 case KeyCode.RightBracket: if (Atm() != null) Atm().timeOfDay = Mathf.Repeat(Atm().timeOfDay + 1f, 24f); e.Use(); break;
-                case KeyCode.W: if (Atm() != null) Atm().weather = (DotMapAtmosphere.Weather)(((int)Atm().weather + 1) % 4); e.Use(); break;
+                case KeyCode.W: if (Atm() != null) Atm().weather = (DotMapAtmosphere.Weather)(((int)Atm().weather + 1) % 5); e.Use(); break;
                 case KeyCode.Y: if (Atm() != null) Atm().effectsOn = !Atm().effectsOn; e.Use(); break;
                 case KeyCode.M: MoveRandomBuilding(); e.Use(); break;
                 case KeyCode.J:   // people on (one per house) / off

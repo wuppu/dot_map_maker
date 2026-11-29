@@ -6,7 +6,7 @@ using UnityEngine;
 [ExecuteAlways]
 public class DotMapAtmosphere : MonoBehaviour
 {
-    public enum Weather { Sunny, Cloudy, Rain, Mist }
+    public enum Weather { Sunny, Cloudy, Rain, Mist, Snow }   // new ones go at the end (scenes save the number)
 
     [Range(0, 24)] public float timeOfDay = 12f;   // hours
     public bool timeFlows = false;
@@ -21,13 +21,14 @@ public class DotMapAtmosphere : MonoBehaviour
     public Vector2 mapSize = new Vector2(440, 450);
 
     // weather presets (generator: desat, wDark, light boost, shadow cover, reflections, mist, rain)
-    struct W { public float desat, dark, light, shadowLevel, reflect, mist, rain; }
+    struct W { public float desat, dark, light, shadowLevel, reflect, mist, rain, snow; }
     static readonly W[] Presets =
     {
         new W { desat = 0f,    dark = 0f,    light = 0f,    shadowLevel = 2, reflect = 1, mist = 0, rain = 0 },   // sunny: thick clouds cast shadows
         new W { desat = 0.3f,  dark = 0.12f, light = 0.15f, shadowLevel = 1, reflect = 1, mist = 0, rain = 0 },   // cloudy: thin ones too
         new W { desat = 0.4f,  dark = 0.3f,  light = 0.45f, shadowLevel = 3, reflect = 0, mist = 0, rain = 1 },   // rain: diffuse light
         new W { desat = 0.35f, dark = 0.08f, light = 0.25f, shadowLevel = 3, reflect = 1, mist = 1, rain = 0 },   // mist
+        new W { desat = 0.3f,  dark = 0.06f, light = 0.3f,  shadowLevel = 3, reflect = 0, mist = 0, rain = 0, snow = 1 },   // snow: overcast, a cold pale cast, flakes
     };
     W cur; bool curSet; float windTime;
 
@@ -69,7 +70,7 @@ public class DotMapAtmosphere : MonoBehaviour
         if (h < 17) return "낮";
         return "저녁";
     }
-    public static string WeatherName(Weather w) { return w == Weather.Sunny ? "맑음" : w == Weather.Cloudy ? "흐림" : w == Weather.Rain ? "비" : "안개"; }
+    public static string WeatherName(Weather w) { return w == Weather.Sunny ? "맑음" : w == Weather.Cloudy ? "흐림" : w == Weather.Rain ? "비" : w == Weather.Snow ? "눈" : "안개"; }
 
     void Update() { Advance(Application.isPlaying ? Time.deltaTime : 0f, !Application.isPlaying); }
 
@@ -78,11 +79,22 @@ public class DotMapAtmosphere : MonoBehaviour
     W from; float blend = 1f; Weather blendTo; bool blendSet;
     public float WeatherBlend => blend;   // 0..1 progress of the current weather change
     public float RainNow => cur.rain;     // 0..1 rain strength right now
+    public float SnowNow => cur.snow;     // 0..1 snow strength right now
+
+    // Snow that settles: while it snows the cover grows to full in snowAccumSeconds, after it melts away in
+    // snowMeltSeconds (real seconds). The shader turns pixels white in steps: tops of roofs and trees first, then the
+    // ground in patches, the roads last, never the water.
+    [Tooltip("눈이 땅과 지붕에 쌓여요 (기본: 꺼짐)")] public bool snowSettles = false;
+    [Tooltip("눈이 다 쌓이는 데 걸리는 시간 (초)")] public float snowAccumSeconds = 45f;
+    [Tooltip("눈이 다 녹는 데 걸리는 시간 (초)")] public float snowMeltSeconds = 90f;
+    [Range(0, 1)] public float snowCover = 0f;
 
     public void Advance(float dt, bool snap = false)
     {
         if (timeFlows && dayLengthSeconds > 0) timeOfDay = Mathf.Repeat(timeOfDay + dt * 24f / dayLengthSeconds, 24f);
         windTime += dt * windSpeed;
+        if (curSet) snowCover = snowSettles && cur.snow > 0.5f ? Mathf.MoveTowards(snowCover, 1f, dt / Mathf.Max(1f, snowAccumSeconds))
+                                                                : Mathf.MoveTowards(snowCover, 0f, dt / Mathf.Max(1f, snowMeltSeconds));   // off: what lies melts away
 
         var target = Presets[(int)weather];
         if (!curSet || snap || weatherChangeSeconds <= 0) { cur = target; from = target; blend = 1f; blendTo = weather; curSet = true; blendSet = true; }
@@ -93,7 +105,7 @@ public class DotMapAtmosphere : MonoBehaviour
             float k = blend;
             cur.desat = Mathf.Lerp(from.desat, target.desat, k); cur.dark = Mathf.Lerp(from.dark, target.dark, k);
             cur.light = Mathf.Lerp(from.light, target.light, k); cur.mist = Mathf.Lerp(from.mist, target.mist, k);
-            cur.rain = Mathf.Lerp(from.rain, target.rain, k);
+            cur.rain = Mathf.Lerp(from.rain, target.rain, k); cur.snow = Mathf.Lerp(from.snow, target.snow, k);
             cur.reflect = k < 0.5f ? from.reflect : target.reflect;                  // on/off settings switch halfway
             cur.shadowLevel = k < 0.5f ? from.shadowLevel : target.shadowLevel;
         }
@@ -109,9 +121,9 @@ public class DotMapAtmosphere : MonoBehaviour
         var t = Sample(h);
         bool night = t.dark > 0.4f;
         float dark = Mathf.Min(0.8f, t.dark + cur.dark);
-        float lamps = Mathf.Max(t.lamps, cur.rain);                          // rain turns the lamps on even at noon
+        float lamps = Mathf.Max(t.lamps, Mathf.Max(cur.rain, cur.snow));    // rain and snow turn the lamps on even at noon
         float light = Mathf.Min(1f, t.light + cur.light) * lamps;
-        bool sun = !night && cur.rain < 0.5f;                                 // daylight shadows only under the sun
+        bool sun = !night && cur.rain < 0.5f && cur.snow < 0.5f;              // daylight shadows only under the sun
         Color darkCol = t.darkCol;
         Color mistCol = night ? Hex("#2a3242") : Hex("#a3abb5");
 
@@ -127,5 +139,6 @@ public class DotMapAtmosphere : MonoBehaviour
         Shader.SetGlobalColor("_DM_DarkCol", darkCol);
         Shader.SetGlobalColor("_DM_MistCol", mistCol);
         Shader.SetGlobalVector("_DM_Light", new Vector4(light, sun ? 1 : 0, cur.rain, Application.isPlaying ? Time.time : 0));
+        Shader.SetGlobalVector("_DM_Snow", new Vector4(cur.snow, night ? 1 : 0, Mathf.Floor(snowCover * 12f) / 12f, 0));   // strength, night, cover (12 steps)
     }
 }

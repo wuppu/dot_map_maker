@@ -66,6 +66,7 @@ public class DotMapWalkers : MonoBehaviour
         {
             if (o.kind != "building") continue;
             if (o.group == "manor") { manorSum += o.foot; manorN++; manorLow = Mathf.Min(manorLow, o.foot.y); continue; }
+            if (o.group == "special") { works.Add(o.foot + new Vector2(0, -1)); continue; }   // the inn, smithy, chapel, boathouse: places to go, not homes
             doors.Add(o.foot + new Vector2(0, -1));
         }
         if (manorN > 0) works.Add(new Vector2(manorSum.x / manorN, manorLow - 3));

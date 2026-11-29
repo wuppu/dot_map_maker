@@ -593,7 +593,24 @@ public static class DotMapMaker
         else if (name.Contains("sawmill")) { hw = 15; up = 18; down = 10; }
         else if (name.EndsWith("island_tower", StringComparison.Ordinal)) { hw = 10; up = 22; down = 4; }
         else if (name.EndsWith("central_keep", StringComparison.Ordinal)) { hw = 18; up = 26; down = 12; }
+        else if (SpecialFamily(name) >= 0 || name.StartsWith("lamps/", StringComparison.Ordinal)) AutoBox(name, out hw, out up, out down);
         else { hw = 14; up = 18; down = 8; }
+    }
+    // the box of a newer sprite, measured from its front view (core px, like the table above: half width without the
+    // outline, height above and below the foot at sprite row 23, column 16)
+    static Dictionary<string, int[]> autoBox = new Dictionary<string, int[]>();
+    static void AutoBox(string name, out int hw, out int up, out int down)
+    {
+        int[] b;
+        if (!autoBox.TryGetValue(name, out b))
+        {
+            var s = GetSpr(name, 0); int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
+            for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) if (s.p[y * s.w + x] != 0) { x0 = Math.Min(x0, x); x1 = Math.Max(x1, x); y0 = Math.Min(y0, y); y1 = Math.Max(y1, y); }
+            if (x1 < 0) b = new[]{ 2, 2, 2 };
+            else b = new[]{ Math.Max(1, Math.Max(16 - x0, x1 + 1 - 16) * 2 - 1), Math.Max(2, (23 - y0) * 2), Math.Max(2, (y1 - 23 + 1) * 2) };
+            autoBox[name] = b;
+        }
+        hw = b[0]; up = b[1]; down = b[2];
     }
     // Two houses clash only when their ground footprints overlap: the floor each stands on, its sprite width without the
     // outline, from the front wall (the foot) back 40% of its height. Roofs and walls may overlap in the picture (a house
@@ -772,6 +789,63 @@ public static class DotMapMaker
                 genB.Add(new object[]{ nm, ang, x, y }); genBsz.Add(sz); genBv.Add(v); placed++;
             }
         }
+        // special buildings, with their own Random (the houses above and everything after keep their random numbers):
+        // a village gets an inn, a smithy and a chapel by its size (small: maybe one; medium 1, large 2, xlarge+ 3, huge 4),
+        // each one of its family's four designs, near the village centre; a village by the water also gets a boathouse
+        // on the shore (its jetty reaches over the water, so it skips the shore gap). They follow every house rule.
+        // first, new designs among the ordinary houses (own Random: the houses stay where they are): about a quarter of
+        // them takes an inn or smithy design, a house by the water may take a boathouse; only where the new picture
+        // still keeps every house rule. They stay homes (group house); the chapels stay landmarks only.
+        var rh = new Random(NoiseSalt * 13 + 7);
+        for (int i = 0; i < genB.Count; i++)
+        {
+            if (rh.NextDouble() >= 0.25) continue;
+            int x = (int)genB[i][2], y = (int)genB[i][3];
+            bool byWater = false;
+            for (int k = 0; k < 16 && !byWater; k++) { double a = k * Math.PI / 8; if (WaterAt0(x + DCos(a) * 16, y + DSin(a) * 10)) byWater = true; }
+            int famPick = byWater && rh.NextDouble() < 0.5 ? 3 : rh.Next(2);   // 0 inn, 1 smithy, 3 boathouse
+            string nm = SpecialFamilies[famPick][rh.Next(4)];
+            bool clash = false;
+            for (int j = 0; j < genB.Count && !clash; j++) if (j != i && HousesOverlap(nm, x, y, (string)genB[j][0], (int)genB[j][2], (int)genB[j][3])) clash = true;
+            if (clash || (famPick != 3 && HouseNearWater(nm, x, y, HouseShoreGap))) continue;
+            genB[i][0] = nm;
+        }
+        var rs = new Random(NoiseSalt * 7 + 31);
+        foreach (var v in vc)
+        {
+            int sz = v[2], ns = sz == 0 ? (rs.NextDouble() < 0.4 ? 1 : 0) : sz == 1 ? 1 : sz == 2 ? 2 : sz == 5 ? 4 : 3;
+            int first = rs.Next(3);
+            for (int f = 0; f < ns; f++)
+            {
+                string nm = SpecialFamilies[(first + f) % 3][rs.Next(4)];
+                for (int tries = 0; tries < 300; tries++)
+                {
+                    int x = v[0] + (int)((rs.NextDouble() - 0.5) * spX[sz] * 0.8), y = v[1] + (int)((rs.NextDouble() - 0.5) * spY[sz] * 0.8);
+                    if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
+                    if (x < cx0 + 16 || x > cx1 - 16 || y < cy0 + 24 || y > cy1 - 8 || (Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70)) continue;
+                    bool clash = false; foreach (var b in genB) if (HousesOverlap(nm, x, y, (string)b[0], (int)b[2], (int)b[3])) { clash = true; break; }
+                    if (clash || HouseNearWater(nm, x, y, HouseShoreGap)) continue;
+                    genB.Add(new object[]{ nm, 0, x, y, true }); genBsz.Add(sz); genBv.Add(v); break;   // true: a landmark (layer group special)
+                }
+            }
+            // a boathouse where the village meets the water: dry foot, water a few px in front of it
+            bool wetNear = false;
+            for (int rr = 20; rr <= 80 && !wetNear; rr += 15) for (int k = 0; k < 16 && !wetNear; k++) { double a = k * Math.PI / 8; if (WaterAt0(v[0] + DCos(a) * rr, v[1] + DSin(a) * rr)) wetNear = true; }
+            if (!wetNear) continue;
+            string bn = SpecialFamilies[3][rs.Next(4)];
+            for (int tries = 0; tries < 400; tries++)
+            {
+                int x = v[0] + (int)((rs.NextDouble() - 0.5) * (spX[sz] + 60)), y = v[1] + (int)((rs.NextDouble() - 0.5) * (spY[sz] + 40));
+                if (WaterAt0(x, y) || WaterAt0(x - 5, y) || WaterAt0(x + 5, y) || WaterAt0(x, y - 10) || PlazaD(x, y) < 1.3) continue;
+                if (x < cx0 + 16 || x > cx1 - 16 || y < cy0 + 24 || y > cy1 - 8 || (Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70)) continue;
+                bool shore = false;
+                for (int k = 0; k < 16 && !shore; k++) { double a = k * Math.PI / 8; if (WaterAt0(x + DCos(a) * 12, y + DSin(a) * 8)) shore = true; }
+                if (!shore) continue;
+                bool clash = false; foreach (var b in genB) if (HousesOverlap(bn, x, y, (string)b[0], (int)b[2], (int)b[3])) { clash = true; break; }
+                if (clash) continue;
+                genB.Add(new object[]{ bn, 0, x, y, true }); genBsz.Add(sz); genBv.Add(v); break;
+            }
+        }
         // paths: every place (the manor gate when there is a plaza, each village) joins the road network by its cheapest
         // road (RgSearch), the place nearest the network first. The network starts as the plaza ring (or the manor gate)
         // and grows with every road, so roads meet with a T instead of running side by side.
@@ -885,12 +959,47 @@ public static class DotMapMaker
                     if (sz != 1 && Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70) continue;
                     bool clash = false;
                     for (int j = 0; j < genB.Count && !clash; j++) if (j != i && HousesOverlap(nm, x, y, (string)genB[j][0], (int)genB[j][2], (int)genB[j][3])) clash = true;
-                    if (clash || HouseNearWater(nm, x, y, HouseShoreGap)) continue;
+                    if (clash || (SpecialFamily(nm) != 3 && HouseNearWater(nm, x, y, HouseShoreGap))) continue;   // a boathouse stays by the water
                     int ang = HouseFacing(x, y, genBv[i]);
                     if (SpriteNearRoad(nm, ang, x, y)) continue;
                     genB[i][1] = ang; genB[i][2] = x; genB[i][3] = y; moved = true;
                 }
             if (!moved) { genB.RemoveAt(i); genBsz.RemoveAt(i); genBv.RemoveAt(i); }
+        }
+        // street lamps on the village roads only (not the long roads between places): along every road segment inside a
+        // village's area (an ellipse of 60% of its spread), about every 30 px, beside the road (half its width + 6 px),
+        // alternating sides, turned toward the road. Each village has one lamp design. On land, off the plaza, the manor
+        // court and the roads, clear of every house's floor. Own Random: nothing else changes.
+        foreach (var v in vc)
+        {
+            int sz = v[2]; string ln = LampNames[0];   // the timber post (user choice); the other designs stay in the pack
+            double ex = spX[sz] * 0.75, ey = spY[sz] * 0.75; int maxN = 4 + 3 * sz, got = 0, side = 0;
+            foreach (var p in paths)
+            {
+                if (got >= maxN) break;
+                double dx = p[2] - p[0], dy = p[3] - p[1], len = Math.Sqrt(dx * dx + dy * dy); if (len < 1) continue;
+                double nx = -dy / len, ny = dx / len;
+                for (double s = 0; s <= len && got < maxN; s += 4)
+                {
+                    double qx = p[0] + dx * s / len, qy = p[1] + dy * s / len;
+                    double ux = (qx - v[0]) / ex, uy = (qy - v[1]) / ey; if (ux * ux + uy * uy > 1) continue;
+                    bool near = false;
+                    foreach (var l in lamps) { double ddx = (double)(int)l[2] - qx, ddy = (double)(int)l[3] - qy; if (ddx * ddx + ddy * ddy < 30 * 30) { near = true; break; } }
+                    if (near) continue;
+                    for (int t2 = 0; t2 < 8; t2++)   // this side, else the other one; a little farther out each time
+                    {
+                        double sg = ((side + t2) & 1) == 0 ? 1 : -1, off = p[4] * 0.5 + 5 + (t2 / 2) * 3;
+                        int x = (int)NetRound(qx + nx * off * sg), y = (int)NetRound(qy + ny * off * sg);
+                        if (WaterAt0(x, y) || WaterAt0(x - 3, y) || WaterAt0(x + 3, y) || PlazaD(x, y) < 1.15) continue;
+                        if (x < cx0 + 4 || x > cx1 - 4 || y < cy0 + 30 || y > cy1 - 4 || (Math.Abs(x - manorX) <= 40 && y > manorY - 30 && y < manorY + 30)) continue;
+                        if (LampNearHouse(ln, x, y, genB) || SpriteNearRoad(ln, 0, x, y)) continue;
+                        // turned toward the road, but never edge-on (side views are a single pixel wide): 90 -> 45, 270 -> 315
+                        int ang = FacingAngle(qx - x, qy - y); if (ang == 90) ang = 45; else if (ang == 270) ang = 315;
+                        if (SpriteNearRoad(ln, ang, x, y)) continue;
+                        lamps.Add(new object[]{ ln, ang, x, y }); got++; side++; break;
+                    }
+                }
+            }
         }
     }
     // which way a house at (x, y) faces: the nearest water within WaterFaceDist, else the nearest road point within 45 px,
@@ -916,6 +1025,19 @@ public static class DotMapMaker
         }
         double fx = tx - hx, fy = ty - hy;
         return (fx * fx + fy * fy < 4) ? 0 : FacingAngle(fx, fy);
+    }
+    // a lamp's picture (its box) within 2 px of any building's picture box: in front of a wall or under a roof it melts
+    // into the house, so it keeps clear of them
+    static bool LampNearHouse(string lamp, int x, int y, List<object[]> blds)
+    {
+        int lw, lu, ld; HouseBox(lamp, out lw, out lu, out ld);
+        foreach (var b in blds)
+        {
+            int hw, up, down; HouseBox((string)b[0], out hw, out up, out down); int bx = (int)b[2], by = (int)b[3];
+            int gx = Math.Max(0, Math.Max((bx - hw) - (x + lw), (x - lw) - (bx + hw))), gy = Math.Max(0, Math.Max((by - up) - (y + ld), (y - lu) - (by + down)));
+            if (gx < 2 && gy < 2) return true;
+        }
+        return false;
     }
     public static int WaterFaceDist = 30; // houses this close to water (core px) face the water
     // screen direction (x right, y down) -> nearest pack angle; matches the window-light convention (sin = x, cos = y)
@@ -954,10 +1076,10 @@ public static class DotMapMaker
         manorX = 85; manorY = 84;
         rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null; rgCost = null; rgPrev = null; rgPrevBr = null; rgDone = null;   // road grid (random layout)
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
-        windows.Clear(); windowAng.Clear(); windowObj.Clear();
+        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); specialFamilies = 0; specialFeet.Clear();
         for (int i = 0; i < Trees.Length; i++) Array.Copy(TreesStart[i], Trees[i], Trees[i].Length);
         Array.Copy(RoofStart, Roof, Roof.Length);
-        if (sprCacheDir != PackDir) { sprCache.Clear(); sprCacheDir = PackDir; }   // sprites only change with the pack
+        if (sprCacheDir != PackDir) { sprCache.Clear(); autoBox.Clear(); sprCacheDir = PackDir; }   // sprites only change with the pack
     }
 
     // Let go of a build's big per-pixel arrays and lists once its files are written, so a host that builds many maps
@@ -970,7 +1092,7 @@ public static class DotMapMaker
         objInfos.Clear(); lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
         rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null; rgCost = null; rgPrev = null; rgPrevBr = null; rgDone = null; waterMemo = null;
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
-        windows.Clear(); windowAng.Clear(); windowObj.Clear();
+        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); specialFamilies = 0; specialFeet.Clear();
     }
 
     // optional: told the name of each pipeline step as it ends (a host can measure time or memory per step)
@@ -1043,6 +1165,13 @@ public static class DotMapMaker
             // the houses outside the manor gate give way to a road like the village houses
             Action<string, int, int, int> Gate = (n, a, x, y) => { if (!SpriteNearRoad(n, a, x, y)) AddB(n, a, x, y); };
             Gate("buildings/cottage_front", 0, mX - 20, mY + 44); Gate("buildings/cottage_angled", 45, mX + 6, mY + 50); Gate("buildings/warehouse", 0, mX + 30, mY + 44);
+            // the street lamps (GenLayout): drawn like the buildings, and the trees keep a little room around them
+            for (int li = lamps.Count - 1; li >= 0; li--)   // (the gate houses came after the lamps were placed)
+            {
+                var l = lamps[li];
+                if (LampNearHouse((string)l[0], (int)l[2], (int)l[3], blds)) lamps.RemoveAt(li);
+            }
+            foreach (var l in lamps) blds.Add(l);
         }
         else
         {
@@ -1203,7 +1332,11 @@ public static class DotMapMaker
         foreach (var b in bridges) { var bb = b; objs.Add(new KeyValuePair<double, Action>(Math.Max(b[1], b[3]), () => DrawBridge(bb))); }
         // manor = the focal point: a compact walled castle cluster on the upper left, open ground around it
         objs.Add(new KeyValuePair<double, Action>(mY - 18, () => DrawCourt(mX - 29, mY - 18, mX + 29, mY + 18)));
-        foreach (var bd in blds) { var o = bd; objs.Add(new KeyValuePair<double, Action>((int)o[3], () => Stamp((string)o[0], (int)o[1], (int)o[2], (int)o[3], true))); }
+        foreach (var bd in blds)
+        {
+            var o = bd; objs.Add(new KeyValuePair<double, Action>((int)o[3], () => Stamp((string)o[0], (int)o[1], (int)o[2], (int)o[3], true)));
+            if (o.Length > 4 && (bool)o[4]) specialFeet.Add((((int)o[3] + OY) / 2) * 100000 + ((int)o[2] + OX) / 2);   // the landmarks, by their foot (native px)
+        }
         Func<double, double, bool> nearHouse = (x, y) => { foreach (var o in blds) { int bx2 = (int)o[2], by2 = (int)o[3]; if (Math.Abs(x - bx2) < 13 && y > by2 - 16 && y < by2 + 5) return true; } return false; };
         Func<double, double, bool> nearPath = (x, y) =>
         {
@@ -1301,11 +1434,102 @@ public static class DotMapMaker
     {
         string key = name + "/" + angle.ToString("000"); Spr s;
         if (sprCache.TryGetValue(key, out s)) return s;
+        s = (LampScaleX > 1 || LampScaleY > 1) && name.StartsWith("lamps/", StringComparison.Ordinal) && (name.EndsWith("_off", StringComparison.Ordinal) || name.EndsWith("_on", StringComparison.Ordinal))
+            ? HalfLamp(name, angle) : LoadSpr(name, angle);
+        sprCache[key] = s; return s;
+    }
+    // Lamps can be drawn smaller than the pack's: every LampScaleX x LampScaleY block of the sprite around the foot
+    // (16, 23) becomes one pixel. The block keeps its glass pixel when it has one (opaque in both, changed by ON), else
+    // its first opaque pixel, the same position for OFF and ON, so the glass still lights up at night. Now 2 x 1: the
+    // V2 small timber post (4x6 px) is kept as tall, at half the width (user choice: thinner). The V1 post used 2 x 2.
+    public static int LampScaleX = 2, LampScaleY = 1;
+    static Spr HalfLamp(string name, int angle)
+    {
+        string bas = name.Substring(0, name.LastIndexOf('_'));
+        Spr off = LoadSpr(bas + "_off", angle), on = LoadSpr(bas + "_on", angle), src = name.EndsWith("_on", StringComparison.Ordinal) ? on : off;
+        var h = new Spr { w = off.w, h = off.h }; h.p = new int[h.w * h.h];
+        int fx = Math.Max(1, LampScaleX), fy = Math.Max(1, LampScaleY), nk = fx * fy;
+        for (int sy = 0; sy < h.h; sy++) for (int sx = 0; sx < h.w; sx++)
+        {
+            int bx = 16 + (sx - 16) * fx, by = 23 + (sy - 23) * fy, pick = -1;
+            for (int k = 0; k < nk && pick < 0; k++)
+            {
+                int qx = bx + k % fx, qy = by + k / fx; if (qx < 0 || qy < 0 || qx >= off.w || qy >= off.h || on.w != off.w || on.h != off.h) continue;
+                int q = qy * off.w + qx; if (off.p[q] != 0 && on.p[q] != 0 && on.p[q] != off.p[q]) pick = q;
+            }
+            for (int k = 0; k < nk && pick < 0; k++)
+            {
+                int qx = bx + k % fx, qy = by + k / fx; if (qx < 0 || qy < 0 || qx >= off.w || qy >= off.h) continue;
+                int q = qy * off.w + qx; if (src.p[q] != 0) pick = q;
+            }
+            h.p[sy * h.w + sx] = pick >= 0 ? src.p[pick] : 0;
+        }
+        return h;
+    }
+    // The newer special buildings (inn, smithy, chapel, boathouse) are drawn with rough, speckled colour; the older pack
+    // houses are smooth with few flat tones. SimplifyNew flattens the new ones at load time to match: the sprite's
+    // colours become SimplifyColors tones (k-means, fixed start), and a pixel whose tone at most one neighbour shares
+    // takes the tone most of them have (3 or more). Window pixels (#302E29) and dark lines (outlines, doors) stay as they are.
+    public static bool SimplifyNew = true; public static int SimplifyColors = 5;
+    static void Simplify(Spr s)
+    {
+        int n = s.w * s.h; var px0 = s.p; var keep = new bool[n];
+        var count = new Dictionary<int, int>(); var cols = new List<int>();
+        for (int i = 0; i < n; i++)
+        {
+            int c = px0[i]; if (c == 0) continue;
+            if (c == WindowCol || R(c) * 0.3 + G(c) * 0.59 + B(c) * 0.11 < 60) { keep[i] = true; continue; }
+            int v; if (!count.TryGetValue(c, out v)) cols.Add(c); count[c] = v + 1;
+        }
+        int k = Math.Min(SimplifyColors, cols.Count); if (k < 2) return;
+        SortNetFx(cols, (a, b) => count[b] != count[a] ? count[b].CompareTo(count[a]) : a.CompareTo(b));   // a total order: no ties
+        var cent = new List<int> { cols[0] };
+        while (cent.Count < k)   // farthest-point start weighted by frequency (like ReduceSet)
+        {
+            int best = cols[0]; double bd = -1;
+            foreach (var c in cols) { double d = 1e18; foreach (var m in cent) d = Math.Min(d, Dist2(c, m)); d *= Math.Sqrt(count[c]); if (d > bd) { bd = d; best = c; } }
+            cent.Add(best);
+        }
+        var assign = new Dictionary<int, int>();
+        for (int it = 0; it < 6; it++)
+        {
+            var sr = new double[k]; var sg = new double[k]; var sb = new double[k]; var sw = new double[k];
+            foreach (var c in cols) { int bi = 0; double bd = 1e18; for (int q = 0; q < k; q++) { double d = Dist2(c, cent[q]); if (d < bd) { bd = d; bi = q; } } assign[c] = bi; double w = count[c]; sr[bi] += R(c) * w; sg[bi] += G(c) * w; sb[bi] += B(c) * w; sw[bi] += w; }
+            for (int q = 0; q < k; q++)
+            {
+                if (sw[q] == 0) continue;
+                int mean = unchecked((int)0xFF000000) | ((int)(sr[q] / sw[q]) << 16) | ((int)(sg[q] / sw[q]) << 8) | (int)(sb[q] / sw[q]);
+                int snap = cent[q]; double bd = 1e18; foreach (var c in cols) if (assign[c] == q) { double d = Dist2(c, mean); if (d < bd) { bd = d; snap = c; } }
+                cent[q] = snap;
+            }
+        }
+        var lab = new int[n]; for (int i = 0; i < n; i++) lab[i] = px0[i] == 0 || keep[i] ? -1 : assign[px0[i]];
+        var outp = new int[n];
+        for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++)
+        {
+            int i = y * s.w + x; if (lab[i] < 0) { outp[i] = px0[i]; continue; }
+            var votes = new int[k]; int same = 0;
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+            {
+                if (dx == 0 && dy == 0) continue; int xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= s.w || yy >= s.h) continue;
+                int l = lab[yy * s.w + xx]; if (l < 0) continue; votes[l]++; if (l == lab[i]) same++;
+            }
+            int t = lab[i];
+            if (same <= 1) { int bv = 0; for (int q = 0; q < k; q++) if (votes[q] > bv) { bv = votes[q]; t = q; } if (bv < 3) t = lab[i]; }   // a speck: the tone most neighbours have
+            outp[i] = cent[t];
+        }
+        s.p = outp;
+    }
+    static Spr LoadSpr(string name, int angle)
+    {
+        Spr s;
         string path = System.IO.Path.Combine(PackDir, name.Replace('/', System.IO.Path.DirectorySeparatorChar), angle.ToString("000") + ".png");
         int bw, bh; var b = Img.Load(path, out bw, out bh);
         s = new Spr { w = bw / 2, h = bh / 2 }; s.p = new int[s.w * s.h];
         for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) { int c = b[(y * 2) * bw + x * 2]; s.p[y * s.w + x] = ((c >> 24) & 255) < 128 ? 0 : c | unchecked((int)0xFF000000); }
-        sprCache[key] = s; return s;
+        // the V2 variants (lvx_*) come simplified from the artist; only the four base designs still need it
+        if (SimplifyNew && SpecialFamily(name) >= 0 && name.IndexOf("/lvx_", StringComparison.Ordinal) < 0) Simplify(s);
+        return s;
     }
     static List<int> packColors = new List<int>();
     // stamp at map point (x,y) = sprite foot pivot; optional drop shadow on the terrain (lower-right, palette darkening)
@@ -1363,6 +1587,10 @@ public static class DotMapMaker
             }
         bool isBld = name.StartsWith("buildings", StringComparison.Ordinal), isVeg = name.StartsWith("vegetation", StringComparison.Ordinal);
         bool isTree = name.StartsWith("vegetation/tree", StringComparison.Ordinal);   // asked once, not per pixel
+        bool isLamp = name.StartsWith("lamps/", StringComparison.Ordinal);
+        int fam = isBld ? SpecialFamily(name) : -1; if (fam >= 0) specialFamilies |= 1 << fam;
+        // a lamp's glass: the pixels its ON sprite changes (they light up at night)
+        Spr lampOn = isLamp && name.EndsWith("_off", StringComparison.Ordinal) ? GetSpr(name.Substring(0, name.Length - 4) + "_on", angle) : null;
         for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
         {
             int c = s.p[sy * s.w + sx]; if (c == 0) continue;
@@ -1380,6 +1608,11 @@ public static class DotMapMaker
             px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; objId[ty * W + tx] = curObj; AddSpriteCol(c);
             if (isBld) { bldCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == WindowCol) { windows.Add(ty * W + tx); windowAng.Add(angle); windowObj.Add(curObj); } }
             else if (isTree) treeMask[ty * W + tx] = true;
+            else if (isLamp)
+            {
+                lampCols.Add(c);
+                if (lampOn != null && lampOn.w == s.w && lampOn.h == s.h && lampOn.p[sy * s.w + sx] != 0 && lampOn.p[sy * s.w + sx] != s.p[sy * s.w + sx]) { lampLight.Add(ty * W + tx); lampLightObj.Add(curObj); }
+            }
         }
         if (isBld)
         {
@@ -1390,6 +1623,30 @@ public static class DotMapMaker
         }
     }
     static List<int[]> bRects = new List<int[]>(); // x0,y0,x1,y1,seed,owner object id
+    // street lamps (random layout): placed along the village roads by GenLayout (name, angle, x, y in core px); their
+    // glass pixels (where the ON sprite differs from the OFF one) become round light sources at night
+    static List<object[]> lamps = new List<object[]>();
+    static List<int> lampLight = new List<int>(), lampLightObj = new List<int>();
+    static HashSet<int> lampCols = new HashSet<int>();   // lamp colours: reduced with the buildings' set, not the trees'
+    static int specialFamilies;                          // bit per special building family stamped (inn, smithy, chapel, boathouse)
+    static HashSet<int> specialFeet = new HashSet<int>();  // feet (native y * 100000 + x) of the landmark buildings: layer group special
+    public static double LampLen = 11, LampStrength = 0.9;
+    static readonly string[][] SpecialFamilies =
+    {
+        new[]{ "buildings/thatched_inn", "buildings/lvx_thatched_inn_low_eaves", "buildings/lvx_thatched_inn_crosswing", "buildings/lvx_thatched_inn_loft" },
+        new[]{ "buildings/village_smithy", "buildings/lvx_village_smithy_forge_wing", "buildings/lvx_village_smithy_courtyard", "buildings/lvx_village_smithy_high_flue" },
+        new[]{ "buildings/stone_bell_chapel", "buildings/lvx_stone_bell_chapel_spire", "buildings/lvx_stone_bell_chapel_bell_wall", "buildings/lvx_stone_bell_chapel_apse_parapet" },
+        new[]{ "buildings/lakeside_boathouse", "buildings/lvx_lakeside_boathouse_jetty", "buildings/lvx_lakeside_boathouse_slipway", "buildings/lvx_lakeside_boathouse_loft_annex" },
+    };
+    static readonly string[] LampNames = { "lamps/lvx_lamp_timber_off", "lamps/lvx_lamp_stone_column_off", "lamps/lvx_lamp_ornate_iron_off", "lamps/lvx_lamp_twin_lantern_off" };
+    static int SpecialFamily(string name)   // 0 inn, 1 smithy, 2 chapel, 3 boathouse, -1 not special
+    {
+        if (name.IndexOf("thatched_inn", StringComparison.Ordinal) >= 0) return 0;
+        if (name.IndexOf("village_smithy", StringComparison.Ordinal) >= 0) return 1;
+        if (name.IndexOf("stone_bell_chapel", StringComparison.Ordinal) >= 0) return 2;
+        if (name.IndexOf("lakeside_boathouse", StringComparison.Ordinal) >= 0) return 3;
+        return -1;
+    }
     public static bool StaticClouds = false;
     // false: skip the pictures only people look at (3x previews, night/rain previews, the 16 condition shots and their
     // grid). Nothing else depends on them; the live Unity viewer draws time and weather in the shader instead.
@@ -1492,7 +1749,8 @@ public static class DotMapMaker
         var ls = new System.Text.StringBuilder();
         ls.Append("# Dot Map Maker light sources. kind 0: a visible window (x,y = the window pixel, angle = facing). kind 1: a hidden wall's\n");
         ls.Append("# window (light leaves x,y along dirx,diry at strength; rx0..ry1 = its building's box, unlit). x,y,rx0..ry1 are relative to\n");
-        ls.Append("# the owner's foot (order = owner object); absX,absY = the source on the map as generated.\n");
+        ls.Append("# the owner's foot (order = owner object); absX,absY = the source on the map as generated. kind 2: a street lamp's glass\n");
+        ls.Append("# pixel (a round pool of light, strength = its brightness).\n");
         ls.Append("order,kind,x,y,angle,dirx,diry,strength,rx0,ry0,rx1,ry1,absX,absY\n");
         var lci = System.Globalization.CultureInfo.InvariantCulture;
         foreach (var e in LightEmitters(true))
@@ -1500,8 +1758,8 @@ public static class DotMapMaker
             int o = (int)e[11]; if (o <= 0 || o > objInfos.Count) continue; var fo = objInfos[o - 1];
             ls.Append(o).Append(',').Append((int)e[0]).Append(',').Append(e[1] - fo.footX).Append(',').Append(e[2] - fo.footY).Append(',').Append((int)e[3]).Append(',')
               .Append(e[4].ToString(lci)).Append(',').Append(e[5].ToString(lci)).Append(',').Append(e[6].ToString(lci)).Append(',')
-              .Append(e[0] > 0.5 ? (e[7] - fo.footX).ToString(lci) : "0").Append(',').Append(e[0] > 0.5 ? (e[8] - fo.footY).ToString(lci) : "0").Append(',')
-              .Append(e[0] > 0.5 ? (e[9] - fo.footX).ToString(lci) : "0").Append(',').Append(e[0] > 0.5 ? (e[10] - fo.footY).ToString(lci) : "0").Append(',')
+              .Append(e[0] > 0.5 && e[0] < 1.5 ? (e[7] - fo.footX).ToString(lci) : "0").Append(',').Append(e[0] > 0.5 && e[0] < 1.5 ? (e[8] - fo.footY).ToString(lci) : "0").Append(',')
+              .Append(e[0] > 0.5 && e[0] < 1.5 ? (e[9] - fo.footX).ToString(lci) : "0").Append(',').Append(e[0] > 0.5 && e[0] < 1.5 ? (e[10] - fo.footY).ToString(lci) : "0").Append(',')
               .Append(e[1]).Append(',').Append(e[2]).Append('\n');
         }
         Img.SaveText(System.IO.Path.Combine(dir, "layer_lights.csv"), ls.ToString());
@@ -1509,14 +1767,14 @@ public static class DotMapMaker
         var sb = new System.Text.StringBuilder();
         sb.Append("# Dot Map Maker object layer: native px, origin = top-left of the map. Draw the terrain, then the objects by order.\n");
         sb.Append("# x,y,w,h = the object's box on the map; atlasX,atlasY = the same box in layer_objects_atlas.png; footX,footY = where it stands.\n");
-        sb.Append("# group: manor = a building of the manor (its court, towers, keep and hall), house = any other building, tree.\n");
+        sb.Append("# group: manor = a building of the manor (its court, towers, keep and hall), special = an inn, smithy, chapel or boathouse, house = any other building, tree, lamp.\n");
         sb.Append("order,kind,name,angle,variant,x,y,w,h,footX,footY,atlasX,atlasY,group\n");
         for (int k = 1; k <= n; k++)
         {
             if (bx1[k] < 0) continue; var o = objInfos[k - 1];
-            string kindName = o.name.StartsWith("buildings", StringComparison.Ordinal) ? "building" : o.name.StartsWith("vegetation", StringComparison.Ordinal) ? "tree" : "object";
+            string kindName = o.name.StartsWith("buildings", StringComparison.Ordinal) ? "building" : o.name.StartsWith("vegetation", StringComparison.Ordinal) ? "tree" : o.name.StartsWith("lamps/", StringComparison.Ordinal) ? "lamp" : "object";
             int cxm = o.footX * 2 - OX, cym = o.footY * 2 - OY;   // foot in core px
-            string group = kindName != "building" ? kindName : (Math.Abs(cxm - manorX) <= 31 && cym >= manorY - 20 && cym <= manorY + 24) ? "manor" : "house";
+            string group = kindName != "building" ? kindName : (Math.Abs(cxm - manorX) <= 31 && cym >= manorY - 20 && cym <= manorY + 24) ? "manor" : specialFeet.Contains(o.footY * 100000 + o.footX) ? "special" : "house";
             sb.Append(k).Append(',').Append(kindName).Append(',').Append(o.name).Append(',').Append(o.angle).Append(',').Append(o.variant).Append(',')
               .Append(bx0[k]).Append(',').Append(by0[k]).Append(',').Append(bx1[k] - bx0[k] + 1).Append(',').Append(by1[k] - by0[k] + 1).Append(',')
               .Append(o.footX).Append(',').Append(o.footY).Append(',').Append(ax[k]).Append(',').Append(ay[k]).Append(',').Append(group).Append('\n');
@@ -1693,14 +1951,20 @@ public static class DotMapMaker
     }
     // whole image to one palette of n real colours (k-means on the colours used, centres snapped to existing colours)
     // terrain 24 colours, trees 36 colours; building colours are kept as drawn (walls/roofs must not drift into tree colours)
-    static void ReducePalette(int n) { ReduceSet(14, 0); ReduceSet(28, 1); ReduceSet(8, 2); } // buildings get their own small set, so walls never become tree colours
+    // buildings get their own small set, so walls never become tree colours. Each special family on the map (inn,
+    // smithy, chapel, boathouse: their own stone, brick and thatch) adds 3 colours, the lamps 2; without them it stays 8
+    static void ReducePalette(int n)
+    {
+        int fams = 0; for (int f = 0; f < 4; f++) if ((specialFamilies & (1 << f)) != 0) fams++;
+        ReduceSet(14, 0); ReduceSet(28, 1); ReduceSet(8 + 3 * fams + (lampCols.Count > 0 ? 2 : 0), 2);
+    }
     static void ReduceSet(int n, int set)
     {
         var count = new Dictionary<int, int>(); foreach (var c in px) { int v; count.TryGetValue(c, out v); count[c] = v + 1; }
         var cols = new List<int>();
         foreach (var k in count.Keys)
         {
-            int s = bldCols.Contains(k) ? 2 : (spriteCols.Contains(k) ? 1 : 0);
+            int s = bldCols.Contains(k) || lampCols.Contains(k) ? 2 : (spriteCols.Contains(k) ? 1 : 0);
             if (s == set) cols.Add(k);
         }
         if (cols.Count <= n) return;
@@ -1847,6 +2111,12 @@ public static class DotMapMaker
             if (Hash(seed, 2, 302) < 0.75) list.Add(new double[]{ 1, bx1 + 1, midY, 0, 1, 0.15, 0.75, bx0, by0, bx1, by1, owner });
             if (Hash(seed, 3, 303) < 0.6) list.Add(new double[]{ 1, midX, by0 - 1, 0, 0, -1, 0.55, bx0, by0, bx1, by1, owner });
         }
+        // kind 2 = a street lamp's glass pixel: a round pool of light (covered glass gives none, like a window)
+        for (int n = 0; n < lampLight.Count; n++)
+        {
+            if (!includeCovered && objId[lampLight[n]] != lampLightObj[n]) continue;
+            list.Add(new double[]{ 2, lampLight[n] % W, lampLight[n] / W, 0, 0, 0, LampStrength, 0, 0, 0, 0, lampLightObj[n] });
+        }
         return list;
     }
     // occluder grid: 1 = tree pixel, 2 = building pixel (blocks light; right in front of a window it is that window's own wall)
@@ -1862,6 +2132,22 @@ public static class DotMapMaker
         var I = new double[w * h];
         foreach (var e in emitters)
         {
+            if (e[0] > 1.5)
+            {
+                // a lamp: the glass itself shines (1), the ground around it gets a round pool, squashed for the oblique view
+                int x0 = (int)e[1], y0 = (int)e[2]; if (x0 < 0 || y0 < 0 || x0 >= w || y0 >= h) continue;
+                I[y0 * w + x0] = Math.Max(I[y0 * w + x0], 1.0);
+                int R0 = (int)LampLen + 2;
+                for (int dy = -R0; dy <= R0; dy++) for (int dx = -R0; dx <= R0; dx++)
+                {
+                    int x = x0 + dx, y = y0 + dy; if ((dx == 0 && dy == 0) || x < 0 || y < 0 || x >= w || y >= h) continue;
+                    double d = Math.Sqrt(dx * dx + dy * dy * 1.96); if (d >= LampLen) continue;
+                    double v = (1 - d / LampLen) * e[6];
+                    v *= LightPass(occ, w, h, x0, y0, x, y, 1); if (v <= 0) continue;
+                    int j = y * w + x; I[j] = Math.Max(I[j], v);
+                }
+                continue;
+            }
             if (e[0] < 0.5)
             {
                 int x0 = (int)e[1], y0 = (int)e[2], ang = (int)e[3]; if (x0 < 0 || y0 < 0 || x0 >= w || y0 >= h) continue; int i0 = y0 * w + x0;
@@ -1978,18 +2264,18 @@ public static class DotMapMaker
             v /= n; cl[y * T + x] = v > 0.62 ? 2 : v > 0.54 ? 1 : 0;
         }
         if (sunless == null) sunless = SunlessGround();
-        string[] times = { "morning", "day", "dusk", "night" }; string[] weathers = { "sunny", "cloudy", "rain", "mist" };
+        string[] times = { "morning", "day", "dusk", "night" }; string[] weathers = { "sunny", "cloudy", "rain", "mist", "snow" };
         // time: tint colour, tint amount, darkness, light strength
         int[] tTint = { C("#ffd2a0"), C("#ffffff"), C("#ff8048"), C("#0d1222") };
         double[] tAmt = { 0.1, 0.0, 0.2, 0.0 }, tDark = { 0.0, 0.0, 0.18, 0.62 }, tLight = { 0.0, 0.0, 0.55, 1.0 };
-        int shotW = W, shotH = H; var grid = new int[shotW * 4 * shotH * 4];
-        for (int ti = 0; ti < 4; ti++) for (int wi = 0; wi < 4; wi++)
+        int nw = weathers.Length, shotW = W, shotH = H; var grid = new int[shotW * nw * shotH * 4];
+        for (int ti = 0; ti < 4; ti++) for (int wi = 0; wi < nw; wi++)
         {
             string wth = weathers[wi]; var o = new int[W * H];
-            double desat = wth == "cloudy" ? 0.3 : wth == "rain" ? 0.4 : wth == "mist" ? 0.35 : 0;
-            double wDark = wth == "cloudy" ? 0.12 : wth == "rain" ? 0.3 : wth == "mist" ? 0.08 : 0;
-            double light = Math.Min(1, tLight[ti] + (wth == "rain" ? 0.45 : wth == "mist" ? 0.25 : wth == "cloudy" ? 0.15 : 0));
-            if (ti == 1 && wth != "rain") light = 0; // no lights in clear-ish daytime
+            double desat = wth == "cloudy" ? 0.3 : wth == "rain" ? 0.4 : wth == "mist" ? 0.35 : wth == "snow" ? 0.3 : 0;
+            double wDark = wth == "cloudy" ? 0.12 : wth == "rain" ? 0.3 : wth == "mist" ? 0.08 : wth == "snow" ? 0.06 : 0;
+            double light = Math.Min(1, tLight[ti] + (wth == "rain" ? 0.45 : wth == "mist" ? 0.25 : wth == "cloudy" ? 0.15 : wth == "snow" ? 0.3 : 0));
+            if (ti == 1 && wth != "rain" && wth != "snow") light = 0; // no lights in clear-ish daytime
             double shadowCover = wth == "sunny" ? 1 : wth == "cloudy" ? 2 : 0; // which cloud levels cast shadows (rain/mist: diffuse, none)
             int ox = 37 * (ti * 4 + wi), oy = 19 * (ti * 4 + wi); // different cloud position per shot
             for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
@@ -1997,27 +2283,50 @@ public static class DotMapMaker
                 int j = y * W + x;
                 double v = lightI != null ? lightI[j] * light : 0;
                 // daylight drop shadows only where the sun is the light: not at night, not under rain, not under a lamp
-                int c = (ti == 3 || wth == "rain" || v > 0) ? sunless[j] : px[j];
+                int c = (ti == 3 || wth == "rain" || wth == "snow" || v > 0) ? sunless[j] : px[j];
+                int sc = wth == "snow" && SnowSettles ? SnowCover(x, y, 0.7) : 0; if (sc != 0) c = sc;   // settled snow (70 % in the shots, when on)
                 bool water = kind[j] == 1 && !stamped[j]; int lv = cl[((y + oy) % T) * T + ((x + ox) % T)];
                 if (shadowCover > 0 && !water && lv >= (shadowCover == 1 ? 2 : 1)) c = Lift(c, lv == 2 ? 0.8 : 0.88);
-                if (water && lv > 0 && wth != "rain") c = Mix(c, C("#8a96a8"), lv == 2 ? 0.22 : 0.12);
+                if (water && lv > 0 && wth != "rain" && wth != "snow") c = Mix(c, C("#8a96a8"), lv == 2 ? 0.22 : 0.12);
                 if (desat > 0) { int l = (R(c) * 30 + G(c) * 59 + B(c) * 11) / 100; c = Mix(c, unchecked((int)0xFF000000) | (l << 16) | (l << 8) | l, desat); }
                 if (tAmt[ti] > 0) c = Mix(c, tTint[ti], tAmt[ti]);
                 double dark = Math.Min(0.8, tDark[ti] + wDark); if (dark > 0) c = Mix(c, ti == 3 ? tTint[3] : C("#1e2836"), dark);
                 if (wth == "mist") c = Mix(c, ti == 3 ? C("#2a3242") : C("#a3abb5"), MistAmount(x, y));
                 if (v > 0)
                 {
-                    int c0 = sunless[j];
+                    int c0 = sc != 0 ? sc : sunless[j];   // lamplight on snow lights the snow
                     if (lightI[j] >= 0.99 && light > 0.3) c = C("#ffe39a");
                     else { int lit = unchecked((int)0xFF000000) | (Math.Min(255, (int)(R(c0) * 1.15 + 24)) << 16) | (Math.Min(255, (int)(G(c0) * 0.98 + 10)) << 8) | Math.Min(255, (int)(B(c0) * 0.62)); c = Mix(c, lit, Math.Min(1, v * 1.25)); }
                 }
-                if (wth == "rain") { int rd = RainAt(x, y, 0); if (rd == 1) c = Mix(c, C("#a9b7cc"), 0.45); else if (rd == 2) c = Mix(c, C("#c3cfdf"), 0.55); else if (rd == 3) c = Lift(c, 1.3); }
+                if (wth == "rain")
+                {
+                    int tone, seg; int rd = RainAt(x, y, 0, out tone, out seg);
+                    if (rd == 1 || rd == 2 || rd == 4 || rd == 5)
+                    {
+                        // each drop its own tone; a splash a lighter one (water cooler); near a lamp or window the drop
+                        // catches the warm light; a small drop is fainter
+                        int dc = rd == 4 ? C("#c9e0e8") : rd == 2 ? Lift(RainTones[tone], 1.15) : RainTones[tone];
+                        if (v > 0) dc = Mix(dc, C("#ffcf80"), Math.Min(1, v * 1.2));
+                        c = Mix(c, dc, rd == 5 ? 0.42 : rd == 1 ? (seg == 0 ? 0.55 : 0.35) : rd == 4 ? 0.6 : 0.5);
+                    }
+                    else if (rd == 3) c = Lift(c, 1.3);
+                }
+                if (wth == "snow")
+                {
+                    int tone; int sn = SnowAt(x, y, 0, out tone);
+                    if (sn > 0)
+                    {
+                        // a flake in its own tone (falling, or resting a moment where it landed, a little dimmer); warm by a lamp
+                        int fc = SnowTones[tone]; if (v > 0) fc = Mix(fc, C("#ffd9a0"), Math.Min(1, v * 1.2));
+                        c = Mix(c, fc, sn == 1 ? 0.85 : 0.6);
+                    }
+                }
                 o[j] = c;
             }
             var keep = px; px = o; Save(System.IO.Path.Combine(dir, "cond_" + times[ti] + "_" + wth + ".png"), 1); px = keep;
-            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) grid[(ti * shotH + y) * (shotW * 4) + wi * shotW + x] = o[y * W + x];
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) grid[(ti * shotH + y) * (shotW * nw) + wi * shotW + x] = o[y * W + x];
         }
-        Img.Save(System.IO.Path.Combine(dir, "cond_grid.png"), shotW * 4, shotH * 4, grid);
+        Img.Save(System.IO.Path.Combine(dir, "cond_grid.png"), shotW * nw, shotH * 4, grid);
     }
     // ---------- rain: drops that land ----------
     // The map is cut into 5x12 px cells; a cell holds one drop (rain density 0.35) with its own landing pixel and phase.
@@ -2028,6 +2337,8 @@ public static class DotMapMaker
     // DotMapAtmosphere.shader draws live rain with the same cells and timing but on a half-pixel grid with the bigger
     // shapes (1x3 streak, ring, two droplets), so it reads finer than the map; its own hash, so not the same drops.
     public const int RainCW = 5, RainCH = 12, RainFall = 36;
+    // the drops' four tones: pale blue-grey, steel blue, silver, teal-grey (DotMap/Atmosphere has the same)
+    static readonly int[] RainTones = { C("#a9b7cc"), C("#8fa6c4"), C("#d4dde8"), C("#9fbcbc") };
     const double RainDensity = 0.35, RainFallT = 0.4, RainSplashT = 0.25;
     static int FloorDiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
     static bool RainDrop(int cx, int cy, double t, out int lx, out int ly, out double ph)
@@ -2036,27 +2347,80 @@ public static class DotMapMaker
         double p = t + Hash(cx, cy, 904); ph = p - Math.Floor(p);
         return Hash(cx, cy, 901) < RainDensity;
     }
-    // 0 nothing, 1 a falling drop, 2 a splash, 3 a glint on leaves, at map pixel (x, y) and time t (s)
-    static int RainAt(int x, int y, double t)
+    // a drop's size from its cell: 1 (a single pixel, half of them, fainter, no splash) or 2 (a two-pixel streak)
+    static int RainSize(int cx, int cy) { return Hash(cx, cy, 906) < 0.5 ? 1 : 2; }
+    // 0 nothing, 1 a falling drop, 5 a small falling drop (one pixel), 2 a splash on the ground, 3 a glint on leaves,
+    // 4 a splash on water, at map pixel (x, y) and time t (s). tone: the drop's own colour (0..3, from its cell); seg: 0
+    // the streak's head, 1 its tail.
+    static int RainAt(int x, int y, double t, out int tone, out int seg)
     {
-        int lx, ly; double ph; int cx = FloorDiv(x, RainCW);
+        int lx, ly; double ph; int cx = FloorDiv(x, RainCW); tone = 0; seg = 0;
         for (int cy = FloorDiv(y, RainCH); cy <= FloorDiv(y + RainFall, RainCH); cy++)
         {
             if (!RainDrop(cx, cy, t, out lx, out ly, out ph) || lx != x || ph >= RainFallT) continue;
-            int head = ly - (int)Math.Floor((1 - ph / RainFallT) * RainFall);
-            if (y <= head && y > head - 2) return 1;
+            int head = ly - (int)Math.Floor((1 - ph / RainFallT) * RainFall), len = RainSize(cx, cy);
+            if (y <= head && y > head - len) { tone = (int)(Hash(cx, cy, 905) * 4) & 3; seg = head - y; return len == 1 ? 5 : 1; }
         }
         for (int cy = FloorDiv(y - 1, RainCH); cy <= FloorDiv(y + 1, RainCH); cy++)
             for (int cx2 = FloorDiv(x - 2, RainCW); cx2 <= FloorDiv(x + 2, RainCW); cx2++)
             {
                 if (!RainDrop(cx2, cy, t, out lx, out ly, out ph) || ph < RainFallT || ph >= RainFallT + RainSplashT) continue;
+                if (RainSize(cx2, cy) == 1) continue;   // a small drop doesn't splash
                 bool late = ph - RainFallT >= RainSplashT / 2; int dx = Math.Abs(x - lx), dy = y - ly;
                 bool inMap = lx >= 0 && ly >= 0 && lx < W && ly < H;
                 bool wet = inMap && kind[ly * W + lx] == 1 && !stamped[ly * W + lx];
                 if (inMap && !wet && TreeTop(ly * W + lx)) { if (!late && dx == 0 && dy == 0) return 3; continue; }   // leaves: a glint, no splash
                 bool hit = wet ? (!late ? dx == 0 && dy == 0 : dx == 1 && dy == 0)
                                : (!late && dx == 0 && dy == -1);
-                if (hit) return 2;
+                if (hit) { tone = (int)(Hash(cx2, cy, 905) * 4) & 3; return wet ? 4 : 2; }
+            }
+        return 0;
+    }
+    // ---------- snow: flakes that drift down and settle ----------
+    // Like the rain, but slow: 4x8 px cells, one flake per cell (density 0.3), a 3 s cycle with its own phase. For 80 %
+    // of it the flake drifts down 24 px to its landing pixel, swaying a pixel left and right; then it rests there as a
+    // dimmer dot for the rest of the cycle, except on open water, where it melts at once. DotMap/Atmosphere draws the
+    // same idea live on the half-pixel grid (bigger flakes, its own hash). tone: the flake's colour (0..2, from its cell).
+    public const int SnowCW = 4, SnowCH = 8, SnowFall = 24;
+    static readonly int[] SnowTones = { C("#f4f7fb"), C("#dde8f4"), C("#c9d4e0") };   // white, pale blue, silver
+    // Settled snow at map pixel (x, y) for a cover of 0..1: its colour, or 0 where none lies. A pixel turns white once the
+    // cover passes its own threshold: tops of objects (the pixel above is not the same object) first, then the ground in
+    // patches (low noise + grain), roads later (trodden), the rest of an object only in deep snow; never open water or
+    // a window pixel. Two tones, lit and shade. DotMap/Atmosphere repeats this live with its own noise.
+    public static bool SnowSettles = false;   // settled snow in the snow shots (off by default, like DotMapAtmosphere.snowSettles)
+    static int SnowCover(int x, int y, double cover)
+    {
+        int j = y * W + x; if (kind[j] == 1 && !stamped[j]) return 0;
+        if (px[j] == WindowCol) return 0;
+        double n = VNoise(x * 0.12, y * 0.12, 941) * 0.85 + Hash(x, y, 942) * 0.15, need;
+        if (stamped[j]) need = (y == 0 || objId[j - W] != objId[j]) ? (TreeTop(j) ? 0.3 : -0.2) : 0.75;   // roofs first, tree crowns later
+        else need = kind[j] == 3 || roadEdge[j] ? 0.4 : 0.1;
+        if (n * 0.85 + need >= cover) return 0;
+        return n > 0.5 || need < 0 ? C("#eef3f8") : C("#d3dce6");
+    }
+    // 0 nothing, 1 a falling flake, 2 a flake resting where it landed
+    static int SnowAt(int x, int y, double t, out int tone)
+    {
+        tone = 0;
+        for (int cx = FloorDiv(x - 1, SnowCW); cx <= FloorDiv(x + 1, SnowCW); cx++)
+            for (int cy = FloorDiv(y, SnowCH); cy <= FloorDiv(y + SnowFall, SnowCH); cy++)
+            {
+                if (Hash(cx, cy, 911) >= 0.3) continue;
+                int lx = cx * SnowCW + (int)(Hash(cx, cy, 912) * SnowCW), ly = cy * SnowCH + (int)(Hash(cx, cy, 913) * SnowCH);
+                double p = t / 3 + Hash(cx, cy, 914), ph = p - Math.Floor(p);
+                int fx, fy, kind2;
+                if (ph < 0.8)
+                {
+                    int sw = ((int)Math.Floor(ph * 6 + Hash(cx, cy, 915) * 4)) & 3;   // sway: 0, +1, 0, -1
+                    fx = lx + (sw == 1 ? 1 : sw == 3 ? -1 : 0); fy = ly - (int)Math.Floor((1 - ph / 0.8) * SnowFall); kind2 = 1;
+                }
+                else
+                {
+                    bool inMap = lx >= 0 && ly >= 0 && lx < W && ly < H;
+                    if (inMap && kind[ly * W + lx] == 1 && !stamped[ly * W + lx]) continue;   // melts on the water
+                    fx = lx; fy = ly; kind2 = 2;
+                }
+                if (fx == x && fy == y) { tone = (int)(Hash(cx, cy, 916) * 3) % 3; return kind2; }
             }
         return 0;
     }
@@ -2189,7 +2553,7 @@ public static class DotMapMaker
             while (stack.Count > 0)
             {
                 int j = stack.Pop(); a++; int jx = j % W, jy = j / W;
-                if (!bld && objId[j] > 0 && objInfos[objId[j] - 1].name.StartsWith("buildings", StringComparison.Ordinal)) bld = true;
+                if (!bld && objId[j] > 0 && (objInfos[objId[j] - 1].name.StartsWith("buildings", StringComparison.Ordinal) || objInfos[objId[j] - 1].name.StartsWith("lamps/", StringComparison.Ordinal))) bld = true;   // lamps are outlined like buildings, so a thin post reads on the ground
                 for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
                 {
                     int nx = jx + dx, ny = jy + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;

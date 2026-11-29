@@ -24,13 +24,14 @@ Shader "DotMap/Atmosphere"
             #pragma target 3.0
             #include "UnityCG.cginc"
 
-            sampler2D _MainTex, _SunlessTex; float _Ground;
+            sampler2D _MainTex, _SunlessTex; float _Ground; float4 _MainTex_TexelSize;
             sampler2D _DM_Cloud, _DM_Water, _DM_Lights;
             float4 _DM_Map;      // map centre x, y (world), width, height (native px = units)
             float4 _DM_Clouds;   // shift x, shift y (px), shadow level (1: thin and thick, 2: thick only, 3: none), reflections (0/1)
             float4 _DM_Grade;    // desaturate, time tint amount, darken amount, mist strength
             float4 _DM_TintCol, _DM_DarkCol, _DM_MistCol;
             float4 _DM_Light;    // light strength, sun (1: keep daylight shadows), rain strength, time (s)
+            float4 _DM_Snow;     // snow strength, night (1: the cold cast is darker)
             float _DM_On;
 
             struct v2f { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float2 wpos : TEXCOORD1; };
@@ -74,16 +75,20 @@ Shader "DotMap/Atmosphere"
                 ph = frac(t + hash(cell + 37.37));
                 return hash(cell + 0.5) < density;
             }
-            float RainAt(float mx, float my, float t, float density)
+            // tone: the drop's own colour (0..3, from its cell, like RainTones in DotMapMaker.cs); seg: 0 head .. 2 tail;
+            // size: the drop's streak length in half px (1 tiny 40 %, 2 small 35 %, 3 normal 25 %, from its cell). A tiny
+            // drop makes no splash, a small one only the first step.
+            float DropSize(float2 cell) { float u = hash(cell + 83.3); return u < 0.4 ? 1 : (u < 0.75 ? 2 : 3); }
+            float RainAt(float mx, float my, float t, float density, out float tone, out float seg, out float size)
             {
-                float lx, ly, ph; float cx = floor(mx / RCW), cy0 = floor(my / RCH);
+                float lx, ly, ph; float cx = floor(mx / RCW), cy0 = floor(my / RCH); tone = 0; seg = 0; size = 3;
                 [unroll] for (int k = 0; k < 8; k++)
                 {
                     float cy = cy0 + k;
                     if (cy * RCH > my + RFALL) continue;
                     if (!Drop(float2(cx, cy), t, density, lx, ly, ph) || lx != mx || ph >= 0.4) continue;
-                    float head = ly - floor((1 - ph / 0.4) * RFALL);
-                    if (my <= head && my > head - 3) return 1;
+                    float head = ly - floor((1 - ph / 0.4) * RFALL), len = DropSize(float2(cx, cy));
+                    if (my <= head && my > head - len) { tone = floor(hash(float2(cx, cy) + 51.9) * 4); seg = head - my; size = len; return 1; }
                 }
                 float ax = floor((mx - 2) / RCW), bx = floor((mx + 2) / RCW), ay = floor((my - 1) / RCH), by = floor((my + 1) / RCH);
                 [unroll] for (int a = 0; a < 2; a++)
@@ -92,14 +97,53 @@ Shader "DotMap/Atmosphere"
                         float2 cell = float2(ax + a, ay + b);
                         if (cell.x > bx || cell.y > by) continue;
                         if (!Drop(cell, t, density, lx, ly, ph) || ph < 0.4 || ph >= 0.65) continue;
-                        bool late = ph >= 0.525; float dx = abs(mx - lx), dy = my - ly;
+                        bool late = ph >= 0.525; float dx = abs(mx - lx), dy = my - ly; float dsz = DropSize(cell);
+                        if (dsz < 1.5 || (dsz < 2.5 && late)) continue;   // tiny drops don't splash, small ones only briefly
                         float2 luv = float2((floor(lx / 2) + 0.5) / _DM_Map.z, 1 - (floor(ly / 2) + 0.5) / _DM_Map.w);
                         float4 surf = tex2Dlod(_DM_Water, float4(luv, 0, 0));
                         bool wet = surf.r > 0.5;
                         if (!wet && surf.g > 0.5) { if (!late && dx == 0 && dy == 0) return 3; continue; }   // leaves: a glint, no splash
                         bool hit = wet ? (!late ? (dx == 1 && dy == 0) : ((dx == 2 && dy == 0) || (dx == 1 && abs(dy) == 1)))
                                        : (!late ? (dx == 1 && dy == -1) : (dx == 2 && dy == 0));
-                        if (hit) return 2;
+                        if (hit) { tone = floor(hash(cell + 51.9) * 4); size = dsz; return wet ? 4 : 2; }
+                    }
+                return 0;
+            }
+
+            // Snow, like the rain on the half-pixel grid but slow (SnowAt in DotMapMaker.cs is the whole-pixel still version):
+            // 8x16 half-px cells, one flake per cell (density 0.3 x snow), a 3 s cycle; for 80 % of it the flake drifts down
+            // 48 half px swaying one half px left and right, then rests on its landing dot (dimmer) - not on open water,
+            // where it melts. A third of the flakes are 2x2 half px. 0 nothing, 1 falling, 2 resting. tone 0..2.
+            #define SCW 8.0
+            #define SCH 16.0
+            #define SFALL 48.0
+            float SnowAt(float mx, float my, float t, float density, out float tone)
+            {
+                tone = 0;
+                float cx0 = floor((mx - 2) / SCW), cy0 = floor(my / SCH);
+                [unroll] for (int a = 0; a < 2; a++)
+                    [unroll] for (int k = 0; k < 5; k++)
+                    {
+                        float2 cell = float2(cx0 + a, cy0 + k);
+                        if (cell.y * SCH > my + SFALL + SCH) continue;
+                        if (hash(cell + 3.3) >= density) continue;
+                        float lx = cell.x * SCW + floor(hash(cell + 13.7) * SCW), ly = cell.y * SCH + floor(hash(cell + 29.1) * SCH);
+                        float ph = frac(t / 3 + hash(cell + 41.9));
+                        bool big = hash(cell + 57.3) < 0.33;
+                        float fx, fy, kind2;
+                        if (ph < 0.8)
+                        {
+                            float sw = fmod(floor(ph * 6 + hash(cell + 61.7) * 4), 4);   // sway: 0, +1, 0, -1
+                            fx = lx + (sw == 1 ? 1 : (sw == 3 ? -1 : 0)); fy = ly - floor((1 - ph / 0.8) * SFALL); kind2 = 1;
+                        }
+                        else
+                        {
+                            float2 luv = float2((floor(lx / 2) + 0.5) / _DM_Map.z, 1 - (floor(ly / 2) + 0.5) / _DM_Map.w);
+                            if (tex2Dlod(_DM_Water, float4(luv, 0, 0)).r > 0.5) continue;   // melts on the water
+                            fx = lx; fy = ly; kind2 = 2;
+                        }
+                        bool hit = big ? (mx >= fx && mx <= fx + 1 && my >= fy - 1 && my <= fy) : (mx == fx && my == fy);
+                        if (hit) { tone = floor(hash(cell + 71.1) * 3); return kind2; }
                     }
                 return 0;
             }
@@ -118,6 +162,33 @@ Shader "DotMap/Atmosphere"
                 float li = tex2D(_DM_Lights, muv).a;
                 float v = li * _DM_Light.x;
                 float3 c = (_DM_Light.y < 0.5 || v > 0) ? bare : day.rgb;   // daylight shadows only where the sun is the light
+
+                // settled snow (SnowCover in DotMapMaker.cs is the same rule): a pixel turns white once the cover passes
+                // its own threshold. Tops of objects (nothing of the sprite right above) go first, then the ground in
+                // patches (low noise + grain), the roads later (trodden), the rest of an object only in deep snow; never
+                // open water or a window. Two tones: lit and shade. The grade below darkens it at night like the rest.
+                if (_DM_Snow.z > 0.001)
+                {
+                    bool openWater = _Ground > 0.5 && _Ground < 1.5 && tex2D(_DM_Water, muv).r > 0.5;
+                    bool window = abs(day.r - 0.188) < 0.02 && abs(day.g - 0.180) < 0.02 && abs(day.b - 0.161) < 0.02;
+                    if (!openWater && !window)
+                    {
+                        float n = vnoise(float2(mx, my) * 0.12) * 0.85 + hash(float2(mx, my) + 7.7) * 0.15;
+                        float need;
+                        if (_Ground > 0.5) need = _Ground > 1.5 ? 0.4 : 0.1;
+                        else
+                        {
+                            bool top = tex2D(_MainTex, i.uv + float2(0, _MainTex_TexelSize.y)).a < 0.5;
+                            bool tree = tex2D(_DM_Water, muv).g > 0.5;   // a tree top (green in the water mask)
+                            need = top ? (tree ? 0.3 : -0.2) : 0.75;     // roofs first, tree crowns later, the rest only in deep snow
+                        }
+                        if (n * 0.85 + need < _DM_Snow.z)
+                        {
+                            float3 snow = n > 0.5 || need < 0 ? float3(0.933, 0.953, 0.973) : float3(0.827, 0.863, 0.902);
+                            c = snow; bare = snow;
+                        }
+                    }
+                }
 
                 bool water = _Ground > 0.5 && _Ground < 1.5 && tex2D(_DM_Water, muv).r > 0.5;
                 if (water)
@@ -140,6 +211,7 @@ Shader "DotMap/Atmosphere"
                 {
                     c = lerp(c, _DM_MistCol.rgb, MistAmount(mx, my) * _DM_Grade.w);
                 }
+                if (_DM_Snow.x > 0) c = lerp(c, _DM_Snow.y > 0.5 ? float3(0.227, 0.271, 0.345) : float3(0.875, 0.902, 0.933), 0.12 * _DM_Snow.x);   // a cold, pale cast
                 if (v > 0)
                 {
                     if (li >= 0.99 && _DM_Light.x > 0.3) c = float3(1.0, 0.890, 0.604);   // the lit window itself
@@ -152,10 +224,32 @@ Shader "DotMap/Atmosphere"
                 if (_DM_Light.z > 0)
                 {
                     float hx = floor((i.wpos.x - _DM_Map.x + _DM_Map.z * 0.5) * 2), hy = floor((_DM_Map.y - i.wpos.y + _DM_Map.w * 0.5) * 2);   // half pixels
-                    float rd = RainAt(hx, hy, _DM_Light.w, 0.35 * _DM_Light.z);
-                    if (rd == 1) c = lerp(c, float3(0.663, 0.718, 0.8), 0.45);        // falling drop
-                    else if (rd == 2) c = lerp(c, float3(0.765, 0.812, 0.875), 0.55); // splash where it landed
+                    float tone, seg, dsize;
+                    float rd = RainAt(hx, hy, _DM_Light.w, 0.35 * _DM_Light.z, tone, seg, dsize);
+                    if (rd == 1 || rd == 2 || rd == 4)
+                    {
+                        // each drop its own tone (pale blue-grey, steel blue, silver, teal-grey); a splash a lighter one, on
+                        // water cooler; near a lamp or window it catches the warm light. Streak: bright head, fading tail.
+                        float3 dc = tone < 0.5 ? float3(0.663, 0.718, 0.8) : tone < 1.5 ? float3(0.561, 0.651, 0.769) : tone < 2.5 ? float3(0.831, 0.867, 0.910) : float3(0.624, 0.737, 0.737);
+                        if (rd == 2) dc = saturate(dc * 1.15);
+                        if (rd == 4) dc = float3(0.788, 0.878, 0.910);
+                        if (v > 0) dc = lerp(dc, float3(1.0, 0.812, 0.502), min(1, v * 1.2));
+                        c = lerp(c, dc, (rd == 1 ? (seg < 0.5 ? 0.55 : seg < 1.5 ? 0.42 : 0.3) : rd == 4 ? 0.6 : 0.5) * (dsize < 1.5 ? 0.75 : dsize < 2.5 ? 0.88 : 1));   // smaller drops a little fainter
+                    }
                     else if (rd == 3) c = saturate(c * 1.3);                           // a wet leaf glints
+                }
+                if (_DM_Snow.x > 0)
+                {
+                    float hx = floor((i.wpos.x - _DM_Map.x + _DM_Map.z * 0.5) * 2), hy = floor((_DM_Map.y - i.wpos.y + _DM_Map.w * 0.5) * 2);   // half pixels
+                    float stone;
+                    float sn = SnowAt(hx, hy, _DM_Light.w, 0.3 * _DM_Snow.x, stone);
+                    if (sn > 0)
+                    {
+                        // white, pale blue or silver; warm by a lamp or window; a resting flake a little dimmer
+                        float3 fc = stone < 0.5 ? float3(0.957, 0.969, 0.984) : stone < 1.5 ? float3(0.867, 0.910, 0.957) : float3(0.788, 0.831, 0.878);
+                        if (v > 0) fc = lerp(fc, float3(1.0, 0.851, 0.627), min(1, v * 1.2));
+                        c = lerp(c, fc, sn == 1 ? 0.85 : 0.6);
+                    }
                 }
                 return fixed4(c, 1);
             }

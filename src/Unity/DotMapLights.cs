@@ -94,7 +94,7 @@ public class DotMapLights : MonoBehaviour
                 {
                     double ox = P(12) - P(2), oy = P(13) - P(3);   // the hidden building's foot, as generated
                     // its building is fully hidden: its visible windows are covered too, only its hidden-wall light stays
-                    if (e[0] > 0.5) staticEmit.Add(new[] { e[0], e[1] + ox, e[2] + oy, e[3], e[4], e[5], e[6], e[7] + ox, e[8] + oy, e[9] + ox, e[10] + oy, order });
+                    if (e[0] > 0.5 && e[0] < 1.5) staticEmit.Add(new[] { e[0], e[1] + ox, e[2] + oy, e[3], e[4], e[5], e[6], e[7] + ox, e[8] + oy, e[9] + ox, e[10] + oy, order });
                 }
                 SourceCount++;
             }
@@ -189,7 +189,7 @@ public class DotMapLights : MonoBehaviour
             foreach (var r in s.emit)
             {
                 var e = new[] { r[0], r[1] + fx, r[2] + fy, r[3], r[4], r[5], r[6], r[7] + fx, r[8] + fy, r[9] + fx, r[10] + fy, r[11] };
-                if (e[0] < 0.5) placed.Add(e); else em.Add(e);
+                if (e[0] < 0.5 || e[0] > 1.5) placed.Add(e); else em.Add(e);   // windows and lamp glass: only where nothing covers them
             }
         }
         foreach (var e in placed)   // (the light map takes the brightest source per pixel: the order makes no difference)

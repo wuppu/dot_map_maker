@@ -116,20 +116,20 @@ public class DotMapClock : MonoBehaviour
         float diff = Mathf.Repeat(target - tweenFrom + 12f, 24f) - 12f;
         return Mathf.Repeat(tweenFrom + diff * e, 24f);
     }
-    // the real weather word -> the map's weathers (there is no snow on the map: snow shows as cloudy)
+    // the real weather word -> the map's weathers
     static DotMapAtmosphere.Weather SceneWeather(string word)
     {
         switch (word)
         {
             case "RAIN": case "STORM": return DotMapAtmosphere.Weather.Rain;
             case "FOG": return DotMapAtmosphere.Weather.Mist;
-            case "CLOUDY": case "SNOW": return DotMapAtmosphere.Weather.Cloudy;
+            case "SNOW": return DotMapAtmosphere.Weather.Snow;
             default: return DotMapAtmosphere.Weather.Sunny;
         }
     }
     static string GameWeatherWord(DotMapAtmosphere.Weather w)
     {
-        switch (w) { case DotMapAtmosphere.Weather.Cloudy: return "CLOUDY"; case DotMapAtmosphere.Weather.Rain: return "RAIN"; case DotMapAtmosphere.Weather.Mist: return "MIST"; default: return "SUNNY"; }
+        switch (w) { case DotMapAtmosphere.Weather.Cloudy: return "CLOUDY"; case DotMapAtmosphere.Weather.Rain: return "RAIN"; case DotMapAtmosphere.Weather.Mist: return "MIST"; case DotMapAtmosphere.Weather.Snow: return "SNOW"; default: return "SUNNY"; }
     }
 
     // what the face shows right now
