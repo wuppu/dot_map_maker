@@ -1,4 +1,4 @@
-﻿# build output
+# build output
 out/
 
 # local art assets (not covered by the MIT license; kept out of the public repo)
@@ -36,3 +36,6 @@ DotMapViewer/Assets/StreamingAssets/lakeside_village_8dir.meta
 DotMapViewer/Assets/Resources/Clock/
 DotMapViewer/Assets/Resources/Clock.meta
 DotMapViewer/Assets/StreamingAssets.meta
+# background music (the user's own OST, about 84 MB): kept out of git like the sprite pack
+DotMapViewer/Assets/Resources/Music/
+DotMapViewer/Assets/Resources/Music.meta

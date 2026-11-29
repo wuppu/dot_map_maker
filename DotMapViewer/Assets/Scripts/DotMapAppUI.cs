@@ -214,6 +214,8 @@ public class DotMapAppUI : MonoBehaviour
         public Row H(string text) { help = text; return this; }
     }
     Row helpRow;   // the row whose explanation shows
+    int tab;   // the settings tab that shows (MAP / TIME / SKY / MORE)
+    static readonly string[] TabNames = { "MAP", "TIME", "SKY", "MORE" };
     List<KeyValuePair<string, List<Row>>> sections;
     static Row R(string label, Func<string> value, Action tap = null, Action minus = null, Action plus = null, Func<bool> on = null)
     { return new Row { label = label, value = value, tap = tap, minus = minus, plus = plus, on = on }; }
@@ -282,6 +284,12 @@ public class DotMapAppUI : MonoBehaviour
                 .H("CLOCK COMES BACK AFTER THIS LONG WITHOUT A TOUCH"),
             R("PIXELS", () => PixelCam() != null && PixelCam().texelsPerMapPixel >= 2 ? "SHARP" : "LIGHT", () => { var pc = PixelCam(); if (pc != null) pc.texelsPerMapPixel = pc.texelsPerMapPixel >= 2 ? 1 : 2; })
                 .H("SHARP: FINE RAIN   LIGHT: FASTER"),
+            R("MUSIC", () => Music() != null ? OnOff(Music().musicOn) : "-", () => { if (Music() != null) Music().musicOn = !Music().musicOn; })
+                .H("MUSIC THAT FOLLOWS THE WEATHER AND THE HOUR"),
+            R("VOLUME", () => Music() != null ? Mathf.RoundToInt(Music().volume * 100) + "" : "-", null,
+              () => { if (Music() != null) Music().volume = Mathf.Max(0f, Mathf.Round(Music().volume * 10 - 1) / 10f); },
+              () => { if (Music() != null) Music().volume = Mathf.Min(1f, Mathf.Round(Music().volume * 10 + 1) / 10f); }, () => Music() != null && Music().musicOn)
+                .H("MUSIC VOLUME"),
             R("FPS", () => fps.ToString(), () => { fps = fps == 60 ? 30 : 60; ApplyFps(); })
                 .H("FRAMES PER SECOND  30 SAVES BATTERY  60 IS SMOOTHER"),
         };
@@ -291,12 +299,13 @@ public class DotMapAppUI : MonoBehaviour
             new KeyValuePair<string, List<Row>>("WEATHER", weather), new KeyValuePair<string, List<Row>>("MORE", more),
         };
     }
+    DotMapMusic music;
+    DotMapMusic Music() { if (music == null) music = GetComponent<DotMapMusic>(); return music; }
     static DotMapPixelCamera PixelCam() { return Camera.main != null ? Camera.main.GetComponent<DotMapPixelCamera>() : null; }
 
-    // layout in sprite pixels (scaled by sc): rows 10 high with 4 between, sections with a title, one or two columns
-    const int RowH = 10, RowGap = 4, Pad = 7, ColGap = 14, LabelW = 62, ValueW = 62, BtnW = 8;
+    // layout in sprite pixels (scaled by sc): rows 10 high with 4 between, one tab of rows at a time
+    const int RowH = 10, RowGap = 4, Pad = 7, LabelW = 62, ValueW = 62, BtnW = 8;
     static int ColW => LabelW + 8 + ValueW + 6 + BtnW + 4 + BtnW;   // LABEL  VALUE  - +
-    static int SectionH(List<Row> rows) { return RowH + RowGap + rows.Count * (RowH + RowGap) + 4; }
 
     void Settings(Event e)
     {
@@ -305,16 +314,14 @@ public class DotMapAppUI : MonoBehaviour
         if (e.type != EventType.Repaint && e.type != EventType.MouseDown) return;
         var safe = Screen.safeArea; float safeTop = Screen.height - (safe.y + safe.height);
         int statusH = RowH + RowGap;   // the MAKE MAP result line always has its room, so the window keeps its size
-        int headH = RowH + RowGap + 4;
-        // one column, or two (MAP + TIME | WEATHER + MORE): whichever lets the letters be bigger; the explanation box below
-        int oneH = headH + statusH + HelpH; foreach (var sec in sections) oneH += SectionH(sec.Value);
-        int leftH = SectionH(sections[0].Value) + statusH + SectionH(sections[1].Value), rightH = SectionH(sections[2].Value) + SectionH(sections[3].Value);
-        int twoH = headH + Mathf.Max(leftH, rightH) + HelpH;
-        int oneW = ColW + Pad * 2, twoW = ColW * 2 + ColGap + Pad * 2;
-        int sc1 = Mathf.FloorToInt(Mathf.Min(safe.width * 0.94f / oneW, safe.height * 0.94f / (oneH + Pad * 2)));
-        int sc2 = Mathf.FloorToInt(Mathf.Min(safe.width * 0.94f / twoW, safe.height * 0.94f / (twoH + Pad * 2)));
-        bool two = sc2 > sc1; int sc = Mathf.Max(1, two ? sc2 : sc1);
-        int w = (two ? twoW : oneW) * sc, h = ((two ? twoH : oneH) + Pad * 2) * sc;
+        int headH = RowH + RowGap + 4, tabH = RowH + RowGap + 8;
+        // one tab (MAP / TIME / SKY / MORE) at a time in one column: few rows, so the letters and buttons can be big.
+        // The window is as tall as the longest tab, so it keeps its size when the tab changes.
+        int bodyH = 0;
+        for (int si = 0; si < sections.Count; si++) bodyH = Mathf.Max(bodyH, sections[si].Value.Count * (RowH + RowGap) + (si == 0 ? statusH : 0));
+        int fullW = ColW + Pad * 2, fullH = headH + tabH + bodyH + 4 + HelpH + Pad * 2;
+        int sc = Mathf.Max(1, Mathf.FloorToInt(Mathf.Min(safe.width * 0.97f / fullW, safe.height * 0.94f / fullH)));
+        int w = fullW * sc, h = fullH * sc;
         var panel = new Rect(Mathf.Round(safe.x + (safe.width - w) / 2f), Mathf.Round(safeTop + (safe.height - h) / 2f), w, h);
         bool click = e.type == EventType.MouseDown; Vector2 mp = e.mousePosition;
         var keep = GUI.color;
@@ -327,13 +334,30 @@ public class DotMapAppUI : MonoBehaviour
         if (!click) { GUI.color = Color.white; clock.PixelText("SETTINGS", x0, y, sc); clock.PixelText("X", close.x + 3 * sc, y, sc); }
         y += headH * sc;
 
-        float colX = x0, colTop = y;
-        for (int si = 0; si < sections.Count; si++)
+        // the tabs: the chosen one on a light plate, the others dim
+        tab = Mathf.Clamp(tab, 0, sections.Count - 1);
+        float tabW = ColW * sc / (float)sections.Count;
+        for (int ti = 0; ti < sections.Count; ti++)
         {
-            if (two && si == 2) { colX = x0 + (ColW + ColGap) * sc; y = colTop; }
+            var tr = new Rect(x0 + ti * tabW, y - 3 * sc, tabW, (RowH + 6) * sc);
+            if (click && tr.Contains(mp)) { if (tab != ti) { tab = ti; helpRow = null; } e.Use(); return; }
+            if (!click)
+            {
+                string name = TabNames[ti];
+                if (ti == tab) { GUI.color = new Color(1f, 1f, 1f, 0.16f); GUI.DrawTexture(new Rect(tr.x + sc, tr.y, tr.width - 2 * sc, tr.height), Texture2D.whiteTexture); }
+                GUI.color = new Color(1f, 1f, 1f, ti == tab ? 1f : 0.4f);
+                clock.PixelText(name, Mathf.Round(tr.x + (tabW - DotMapClock.PixelTextWidth(name, sc)) / 2f), y, sc);
+            }
+        }
+        if (!click) { GUI.color = new Color(1f, 1f, 1f, 0.18f); GUI.DrawTexture(new Rect(x0, y + (RowH + 3) * sc, ColW * sc, sc), Texture2D.whiteTexture); }
+        y += tabH * sc;
+
+        float colX = x0;
+        {
+            int si = tab;
             var sec = sections[si];
-            if (!click) { GUI.color = new Color(1f, 1f, 1f, 0.45f); clock.PixelText(sec.Key, colX, y, sc); }
-            y += (RowH + RowGap) * sc;
+            // every hit box spans its whole row, gap included: a tap between two lines still lands on one
+            float half = RowGap * sc / 2f, rowHit = (RowH + RowGap) * sc;
             foreach (var row in sec.Value)
             {
                 bool on = row.on == null || row.on();
@@ -341,7 +365,8 @@ public class DotMapAppUI : MonoBehaviour
                 {
                     // a button line: a lighter bar with the word in the middle
                     var bar = new Rect(colX - 2 * sc, y - 2 * sc, (ColW + 4) * sc, (RowH + 4) * sc);
-                    if (click && bar.Contains(mp)) { if (on) row.tap(); e.Use(); return; }
+                    var barHit = new Rect(colX - 2 * sc, y - half, (ColW + 4) * sc, rowHit);
+                    if (click && barHit.Contains(mp)) { if (on) row.tap(); e.Use(); return; }
                     if (!click)
                     {
                         GUI.color = new Color(1f, 1f, 1f, 0.12f); GUI.DrawTexture(bar, Texture2D.whiteTexture);
@@ -351,11 +376,11 @@ public class DotMapAppUI : MonoBehaviour
                 }
                 else
                 {
-                    float valueRight = colX + (LabelW + 8 + ValueW) * sc;
-                    var valueRect = new Rect(colX + (LabelW + 8) * sc - 2 * sc, y - 2 * sc, (ValueW + 4) * sc, (RowH + 4) * sc);
-                    var minusRect = new Rect(valueRight + 6 * sc - 2 * sc, y - 2 * sc, (BtnW + 4) * sc, (RowH + 4) * sc);
-                    var plusRect = new Rect(valueRight + (6 + BtnW + 4) * sc - 2 * sc, y - 2 * sc, (BtnW + 4) * sc, (RowH + 4) * sc);
-                    var labelRect = new Rect(colX - 2 * sc, y - 2 * sc, (LabelW + 6) * sc, (RowH + 4) * sc);
+                    float valueRight = colX + (LabelW + 8) * sc + ValueW * sc;
+                    var valueRect = new Rect(colX + (LabelW + 4) * sc, y - half, (ValueW + 6) * sc, rowHit);
+                    var minusRect = new Rect(valueRight + 2 * sc, y - half, (BtnW + 6) * sc, rowHit);
+                    var plusRect = new Rect(valueRight + (BtnW + 8) * sc, y - half, (BtnW + 6) * sc, rowHit);
+                    var labelRect = new Rect(colX - 2 * sc, y - half, (LabelW + 6) * sc, rowHit);
                     // the name: its explanation (tap again to close); also for a row that is off right now
                     if (click && labelRect.Contains(mp)) { helpRow = helpRow == row ? null : row; e.Use(); return; }
                     if (click && on)
@@ -367,11 +392,16 @@ public class DotMapAppUI : MonoBehaviour
                     if (!click)
                     {
                         string v = row.value();
-                        if (helpRow == row) { GUI.color = new Color(1f, 1f, 1f, 0.1f); GUI.DrawTexture(labelRect, Texture2D.whiteTexture); }
+                        if (helpRow == row) { GUI.color = new Color(1f, 1f, 1f, 0.1f); GUI.DrawTexture(new Rect(colX - 2 * sc, y - 2 * sc, (LabelW + 6) * sc, (RowH + 4) * sc), Texture2D.whiteTexture); }
                         GUI.color = new Color(1f, 1f, 1f, helpRow == row ? 1f : on ? 0.62f : 0.25f); clock.PixelText(row.label, colX, y, sc);
                         GUI.color = new Color(1f, 1f, 1f, on ? 1f : 0.3f); clock.PixelText(v, valueRight - DotMapClock.PixelTextWidth(v, sc), y, sc);
-                        if (row.minus != null) clock.PixelText("-", minusRect.x + 2 * sc, y, sc);
-                        if (row.plus != null) clock.PixelText("+", plusRect.x + 2 * sc, y, sc);
+                        // - and + on small plates, so they read as buttons
+                        GUI.color = new Color(1f, 1f, 1f, on ? 0.1f : 0.04f);
+                        if (row.minus != null) GUI.DrawTexture(new Rect(minusRect.x + sc, y - 2 * sc, (BtnW + 4) * sc, (RowH + 4) * sc), Texture2D.whiteTexture);
+                        if (row.plus != null) GUI.DrawTexture(new Rect(plusRect.x + sc, y - 2 * sc, (BtnW + 4) * sc, (RowH + 4) * sc), Texture2D.whiteTexture);
+                        GUI.color = new Color(1f, 1f, 1f, on ? 1f : 0.3f);
+                        if (row.minus != null) clock.PixelText("-", minusRect.x + 3 * sc, y, sc);
+                        if (row.plus != null) clock.PixelText("+", plusRect.x + 3 * sc, y, sc);
                     }
                 }
                 y += (RowH + RowGap) * sc;
@@ -379,9 +409,7 @@ public class DotMapAppUI : MonoBehaviour
             if (si == 0)   // the result line's row, empty until a map is made
             {
                 if (!click && lastGen.Length > 0) { GUI.color = new Color(1f, 1f, 1f, 0.45f); clock.PixelText(lastGen, colX + (ColW * sc - DotMapClock.PixelTextWidth(lastGen, sc)) / 2f, y, sc); }
-                y += (RowH + RowGap) * sc;
             }
-            y += 4 * sc;
         }
         // the explanation box: what the tapped option does, in short English in the same pixel letters at half size
         var help = new Rect(x0, panel.yMax - (Pad + HelpH - 4) * sc, panel.width - Pad * 2 * sc, (HelpH - 4) * sc);
@@ -401,6 +429,7 @@ public class DotMapAppUI : MonoBehaviour
         }
         GUI.color = keep;
         if (click && panel.Contains(mp)) e.Use();   // a tap on the plate itself does nothing (and moves no map)
+        else if (click) { CloseSettings(); e.Use(); }   // a tap anywhere outside the window closes it
     }
     const int HelpH = 26;   // the explanation box, in sprite pixels
 

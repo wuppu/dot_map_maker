@@ -5,7 +5,21 @@ using UnityEngine;
 // "_1x" files are drawn in 2x2 blocks, so they get 2 pixels per unit; native files 1. Both end up 440x450 units.
 class DotMapImport : AssetPostprocessor
 {
-    public override uint GetVersion() { return 7; }   // bump when the import rules change, so Unity reimports the maps
+    public override uint GetVersion() { return 8; }   // bump when the import rules change, so Unity reimports the maps
+
+    // background music (Assets/Resources/Music, DotMapMusic): streamed from the build (a 3-4 minute track never sits whole
+    // in memory), Vorbis at a modest quality (the OST is soft synth music; 60 tracks stay near 100 MB), stereo, 48 kHz kept
+    void OnPreprocessAudio()
+    {
+        if (!assetPath.StartsWith("Assets/Resources/Music/")) return;
+        var ai = (AudioImporter)assetImporter;
+        ai.forceToMono = false; ai.loadInBackground = true;
+        var s = ai.defaultSampleSettings;
+        s.loadType = AudioClipLoadType.Streaming; s.compressionFormat = AudioCompressionFormat.Vorbis; s.quality = MusicQuality;
+        s.sampleRateSetting = AudioSampleRateSetting.PreserveSampleRate; s.preloadAudioData = false;
+        ai.defaultSampleSettings = s;
+    }
+    public const float MusicQuality = 0.3f;
 
     void OnPreprocessTexture()
     {

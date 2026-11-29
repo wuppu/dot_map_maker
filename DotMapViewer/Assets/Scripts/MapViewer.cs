@@ -397,6 +397,7 @@ public class MapViewer : MonoBehaviour
         if (cam.GetComponent<DotMapPixelCamera>() == null) cam.gameObject.AddComponent<DotMapPixelCamera>();
         if (GetComponent<DotMapClock>() == null) gameObject.AddComponent<DotMapClock>();   // the pixel clock (C: time, V: weather)
         if (GetComponent<DotMapAppUI>() == null) gameObject.AddComponent<DotMapAppUI>();   // clock face / explore / settings
+        if (Application.isPlaying && GetComponent<DotMapMusic>() == null) gameObject.AddComponent<DotMapMusic>();   // background music by weather and hour
         if (Application.isPlaying && userCanMove) Pinch();
         int z = Zoom;
         ClampPan(z);
