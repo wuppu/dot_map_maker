@@ -13,6 +13,25 @@ using UnityEngine;
 //   - build from a short path: Windows' 260-character limit breaks Gradle's native step deep inside a temp folder
 public static class DotMapBuild
 {
+    // The map's materials are made at run time with Shader.Find ("DotMap/Atmosphere", Glow, Lantern, Shadow) and no
+    // scene asset refers to them, so a player build stripped them: on the phone the map had no live time, weather or
+    // lights. They go into Graphics Settings > Always Included Shaders (kept in ProjectSettings).
+    public static readonly string[] Shaders = { "DotMap/Atmosphere", "DotMap/Glow", "DotMap/Lantern", "DotMap/Shadow" };
+    public static void IncludeShaders()
+    {
+        var gs = AssetDatabase.LoadAssetAtPath<UnityEngine.Rendering.GraphicsSettings>("ProjectSettings/GraphicsSettings.asset");
+        if (gs == null) return;
+        var so = new SerializedObject(gs); var list = so.FindProperty("m_AlwaysIncludedShaders"); bool changed = false;
+        foreach (var name in Shaders)
+        {
+            var sh = Shader.Find(name); if (sh == null) { Debug.LogWarning("[DotMapBuild] shader not found: " + name); continue; }
+            bool has = false; for (int i = 0; i < list.arraySize; i++) if (list.GetArrayElementAtIndex(i).objectReferenceValue == sh) has = true;
+            if (has) continue;
+            list.InsertArrayElementAtIndex(list.arraySize); list.GetArrayElementAtIndex(list.arraySize - 1).objectReferenceValue = sh; changed = true;
+        }
+        if (changed) { so.ApplyModifiedProperties(); AssetDatabase.SaveAssets(); Debug.Log("[DotMapBuild] DotMap shaders added to Always Included Shaders"); }
+    }
+
     [MenuItem("DotMap/Android APK 빌드", priority = 40)]
     public static void Android()
     {
@@ -32,6 +51,8 @@ public static class DotMapBuild
         }
         File.WriteAllText(Path.Combine(sa, "files.txt"), list.ToString());
         AssetDatabase.Refresh();
+
+        IncludeShaders();
 
         // phone settings
         PlayerSettings.productName = "Dot Map Clock";

@@ -130,7 +130,8 @@ public class MapViewer : MonoBehaviour
     {
         if (job != null) return;   // one at a time
         runtimeOptions = o;
-        if (string.IsNullOrEmpty(runtimeOptions.packDir)) runtimeOptions.packDir = DotMapPaths.PackDir;
+        // the scene may keep the Editor machine's pack folder (D:\...): on a phone or another PC use this device's own
+        if (string.IsNullOrEmpty(runtimeOptions.packDir) || !System.IO.Directory.Exists(runtimeOptions.packDir)) runtimeOptions.packDir = DotMapPaths.PackDir;
         DotMapPaths.PreparePack();   // Android: unpack the sprite pack from the APK the first time
         // in the app (objects view) only the day map and the layers; the flat viewer alone browses the previews
         var keep = objectsMode && ObjectsView() != null ? (System.Func<string, bool>)DotMapUnity.AppOutputs : DotMapUnity.ViewerOutputs;

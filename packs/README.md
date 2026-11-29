@@ -24,6 +24,6 @@ Names used by the generator:
 The "New Assets" pack ships its building and lamp frames as `<name>/<name>_<angle>.png` and
 `lamp_posts/<name>/<name>_<state>_<angle>.png`; copy them into the folders above as `<angle>.png`.
 
-The variants and the timber lamp come from the V2 pack (`Lakeside_Village_New_Variations_and_Lamp_Posts_V2.zip`, simplified texture, small 4x6 px timber post); the four base designs from the first "New Assets" pack.
+The variants and the timber lamp come from the V2 pack (`Lakeside_Village_New_Variations_and_Lamp_Posts_V2.zip`, simplified texture, small 4x6 px timber post); the four base designs from a simplified 8-direction atlas the user sent (512x256, rows inn / boathouse / smithy / chapel, columns 000..315), sliced into `<angle>.png`.
 
 Pass another folder with `-Pack <path>`.

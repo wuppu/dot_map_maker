@@ -1470,7 +1470,7 @@ public static class DotMapMaker
     // houses are smooth with few flat tones. SimplifyNew flattens the new ones at load time to match: the sprite's
     // colours become SimplifyColors tones (k-means, fixed start), and a pixel whose tone at most one neighbour shares
     // takes the tone most of them have (3 or more). Window pixels (#302E29) and dark lines (outlines, doors) stay as they are.
-    public static bool SimplifyNew = true; public static int SimplifyColors = 5;
+    public static bool SimplifyNew = false; public static int SimplifyColors = 5;   // off: every new design now comes simplified from the artist
     static void Simplify(Spr s)
     {
         int n = s.w * s.h; var px0 = s.p; var keep = new bool[n];
