@@ -23,7 +23,11 @@ public class DotMapAppUI : MonoBehaviour
 
     DotMapAtmosphere Atm => view != null ? view.Atmosphere : null;
 
-    void Start() { lastInput = Time.realtimeSinceStartup; lastMouse = Input.mousePosition; ApplyFps(); }
+    void Start() { lastInput = Time.realtimeSinceStartup; lastMouse = Input.mousePosition; ApplyFps(); ApplyAwake(); }
+
+    // the screen stays on while the app runs (a clock on the desk, like a game); off: the phone's own screen timeout
+    [Tooltip("앱이 켜져 있는 동안 화면이 꺼지지 않게")] public bool keepAwake = true;
+    void ApplyAwake() { Screen.sleepTimeout = keepAwake ? SleepTimeout.NeverSleep : SleepTimeout.SystemSetting; }
 
     // frames per second: 30 (phones by default, saves battery) or 60 (PC by default); vsync off so the number holds
     [Tooltip("초당 프레임 (30: 배터리 절약, 60: 부드러움)")] public int fps = 0;   // 0: 30 on phones, 60 elsewhere
@@ -292,6 +296,8 @@ public class DotMapAppUI : MonoBehaviour
                 .H("MUSIC VOLUME"),
             R("FPS", () => fps.ToString(), () => { fps = fps == 60 ? 30 : 60; ApplyFps(); })
                 .H("FRAMES PER SECOND  30 SAVES BATTERY  60 IS SMOOTHER"),
+            R("AWAKE", () => OnOff(keepAwake), () => { keepAwake = !keepAwake; ApplyAwake(); })
+                .H("ON: THE SCREEN NEVER TURNS OFF  OFF: THE PHONE TIMEOUT"),
         };
         sections = new List<KeyValuePair<string, List<Row>>>
         {
