@@ -216,7 +216,7 @@ public class DotMapLights : MonoBehaviour
     // recompute around the boxes in `changed` (x0, y0, x1, y1 half-open, already the union of old and new); false: too big
     bool Local(int cx0, int cy0, int cx1, int cy1)
     {
-        int W = mapW, H = mapH, R = (int)DotMapMaker.LightLen + 2;
+        int W = mapW, H = mapH, R = (int)DotMapMaker.LightLen + 2 + 16;   // a window's light can first cross up to 16 px of its own facade
         cx0 = Mathf.Max(0, cx0 - 1); cy0 = Mathf.Max(0, cy0 - 1); cx1 = Mathf.Min(W, cx1 + 1); cy1 = Mathf.Min(H, cy1 + 1);
         if (cx1 <= cx0 || cy1 <= cy0) return true;
         // 1. the scene inside the changed boxes again: ground, then every object touching them in draw order, then extras

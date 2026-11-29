@@ -969,8 +969,8 @@ public static class DotMapMaker
         // street lamps on the village roads only (not the long roads between places): along every road segment inside a
         // village's area (an ellipse of 60% of its spread), about every 30 px, beside the road (half its width + 6 px),
         // alternating sides, turned toward the road. Each village has one lamp design. On land, off the plaza, the manor
-        // court and the roads, clear of every house's floor. Own Random: nothing else changes.
-        foreach (var v in vc)
+        // court and the roads, clear of every house's floor. Own Random: nothing else changes. Off by default (StreetLamps).
+        if (StreetLamps) foreach (var v in vc)
         {
             int sz = v[2]; string ln = LampNames[0];   // the timber post (user choice); the other designs stay in the pack
             double ex = spX[sz] * 0.75, ey = spY[sz] * 0.75; int maxN = 4 + 3 * sz, got = 0, side = 0;
@@ -1606,7 +1606,7 @@ public static class DotMapMaker
                 else if (down2) c = Lift(c, 0.8);
             }
             px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; objId[ty * W + tx] = curObj; AddSpriteCol(c);
-            if (isBld) { bldCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == WindowCol) { windows.Add(ty * W + tx); windowAng.Add(angle); windowObj.Add(curObj); } }
+            if (isBld) { bldCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == WindowCol) { windows.Add(ty * W + tx); windowAng.Add(WindowFacing(s, sx, sy)); windowObj.Add(curObj); } }
             else if (isTree) treeMask[ty * W + tx] = true;
             else if (isLamp)
             {
@@ -1623,6 +1623,26 @@ public static class DotMapMaker
         }
     }
     static List<int[]> bRects = new List<int[]>(); // x0,y0,x1,y1,seed,owner object id
+    // Which way a window pixel shines: out of the wall it sits in, not the building's overall facing (a window on a side
+    // wall used to aim its light into its own walls and roof, which swallowed it). From the window, step through the
+    // sprite down, down-right, down-left, right and left; the way that leaves the building soonest is the wall's outside
+    // (ties in that order). Returned as a pack angle: 0 down, 45 down-right, 315 down-left, 90 right, 270 left.
+    static readonly int[] WinDx = { 0, 1, -1, 1, -1 }, WinDy = { 1, 1, 1, 0, 0 }, WinAng = { 0, 45, 315, 90, 270 };
+    static int WindowFacing(Spr s, int sx, int sy)
+    {
+        int best = 0, bestSteps = int.MaxValue;
+        for (int d = 0; d < 5; d++)
+        {
+            int k = 1;
+            for (; k <= 16; k++)
+            {
+                int x = sx + WinDx[d] * k, y = sy + WinDy[d] * k;
+                if (x < 0 || y < 0 || x >= s.w || y >= s.h || s.p[y * s.w + x] == 0) break;
+            }
+            if (k < bestSteps) { bestSteps = k; best = d; }
+        }
+        return WinAng[best];
+    }
     // street lamps (random layout): placed along the village roads by GenLayout (name, angle, x, y in core px); their
     // glass pixels (where the ON sprite differs from the OFF one) become round light sources at night
     static List<object[]> lamps = new List<object[]>();
@@ -1631,6 +1651,7 @@ public static class DotMapMaker
     static int specialFamilies;                          // bit per special building family stamped (inn, smithy, chapel, boathouse)
     static HashSet<int> specialFeet = new HashSet<int>();  // feet (native y * 100000 + x) of the landmark buildings: layer group special
     public static double LampLen = 11, LampStrength = 0.9;
+    public static bool StreetLamps = false;   // street lamps on the village roads (user choice: off; the code stays for later)
     static readonly string[][] SpecialFamilies =
     {
         new[]{ "buildings/thatched_inn", "buildings/lvx_thatched_inn_low_eaves", "buildings/lvx_thatched_inn_crosswing", "buildings/lvx_thatched_inn_loft" },
@@ -2157,7 +2178,17 @@ public static class DotMapMaker
                 if (fy < 0) fy = 0.25;                     // still cast toward the viewer side a bit
                 double len = Math.Sqrt(fx * fx + fy * fy); fx /= len; fy /= len;
                 I[i0] = Math.Max(I[i0], 1.0);
-                int R0 = (int)LightLen + 2;
+                // where the light leaves the facade: step from the window along its facing until the first pixel that is
+                // not building (a window high on a tall wall first crosses its own wall; that wall must not swallow the
+                // light meant for the ground in front, so the cone is traced from here)
+                int k0 = 0, ox = x0, oy = y0;
+                for (int k = 1; k <= 16; k++)
+                {
+                    int xx = x0 + (int)NetRound(fx * k), yy = y0 + (int)NetRound(fy * k);
+                    if (xx < 0 || yy < 0 || xx >= w || yy >= h) break;
+                    ox = xx; oy = yy; k0 = k; if (occ[yy * w + xx] != 2) break;
+                }
+                int R0 = (int)LightLen + 2 + k0;   // the pool fades from where the light leaves the facade, so it reaches k0 further
                 for (int dy = -2; dy <= R0; dy++) for (int dx = -R0; dx <= R0; dx++)
                 {
                     int x = x0 + dx, y = y0 + dy; if (x < 0 || y < 0 || x >= w || y >= h) continue; int j = y * w + x;
@@ -2167,12 +2198,16 @@ public static class DotMapMaker
                     else
                     {
                         double half = 1.0 + along * LightSpread; if (lat > half + 0.5) continue;
-                        v = (1 - along / LightLen) * (lat > half - 0.5 ? 0.6 : 1.0);
+                        // brightness falls off from the facade's foot, not the window: a window high on a wall still
+                        // lays its bright pool on the ground in front of the building
+                        // (at most 0.92: only a window pixel itself reaches the lit-window band, never the ground beside it)
+                        v = Math.Min(0.92, 1 - Math.Max(0, along - k0 + 1) / LightLen) * (lat > half - 0.5 ? 0.6 : 1.0);
                         if (v <= 0) continue;
-                        if (occ[j] == 2 && along < 3) v *= 0.3;                                    // its own wall
+                        if (occ[j] == 2 && along < Math.Max(3, k0 + 0.5)) v *= 0.3;              // its own wall (the facade below the window)
                     }
                     v *= strength;
-                    if (along > 1) v *= LightPass(occ, w, h, x0, y0, x, y, 3);   // something stands between the window and this pixel
+                    // something stands between the light and this pixel: past the facade, traced from where the light leaves it
+                    if (along > 1) v *= along > k0 ? LightPass(occ, w, h, ox, oy, x, y, 1) : (occ[j] == 2 ? 1 : LightPass(occ, w, h, x0, y0, x, y, 3));
                     I[j] = Math.Max(I[j], v); // brightest source wins (no blown-out sums)
                 }
             }
