@@ -14,6 +14,10 @@ public class DotMapImagesUnity : DotMapMaker.IImages
     public bool WriteFiles = true;                  // write the PNGs like the PowerShell build
     public Func<string, bool> KeepTexture;          // file name -> keep that output in memory as a Texture2D
     public bool Threaded;
+    // set: only the outputs it names keep a CPU copy (readable); the others live on the GPU only, which halves their
+    // memory on a phone (one shared RAM). null: every kept texture stays readable.
+    public Func<string, bool> StayReadable;
+    bool NoCpuCopy(string name) { return StayReadable != null && !StayReadable(name); }
     public readonly Dictionary<string, Texture2D> Textures = new Dictionary<string, Texture2D>();
     public readonly Dictionary<string, string> Texts = new Dictionary<string, string>();   // kept text outputs (layer_objects.csv)
 
@@ -134,7 +138,7 @@ public class DotMapImagesUnity : DotMapMaker.IImages
         {
             filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = Path.GetFileNameWithoutExtension(k.name)
         };
-        tex.SetPixelData(k.argb, 0); tex.Apply(false, false);
+        tex.SetPixelData(k.argb, 0); tex.Apply(false, NoCpuCopy(k.name));
         if (Textures.TryGetValue(k.name, out var old)) Destroy(old);
         Textures[k.name] = tex;
         return true;
@@ -160,7 +164,7 @@ public class DotMapImagesUnity : DotMapMaker.IImages
         {
             filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = Path.GetFileNameWithoutExtension(name)
         };
-        tex.SetPixels32(px); tex.Apply(false, false);
+        tex.SetPixels32(px); tex.Apply(false, NoCpuCopy(name));
         if (Textures.TryGetValue(name, out var old)) Destroy(old);
         Textures[name] = tex;
     }

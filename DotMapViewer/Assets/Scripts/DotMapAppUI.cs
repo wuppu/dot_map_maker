@@ -23,7 +23,15 @@ public class DotMapAppUI : MonoBehaviour
 
     DotMapAtmosphere Atm => view != null ? view.Atmosphere : null;
 
-    void Start() { lastInput = Time.realtimeSinceStartup; lastMouse = Input.mousePosition; }
+    void Start() { lastInput = Time.realtimeSinceStartup; lastMouse = Input.mousePosition; ApplyFps(); }
+
+    // frames per second: 30 (phones by default, saves battery) or 60 (PC by default); vsync off so the number holds
+    [Tooltip("초당 프레임 (30: 배터리 절약, 60: 부드러움)")] public int fps = 0;   // 0: 30 on phones, 60 elsewhere
+    void ApplyFps()
+    {
+        if (fps != 30 && fps != 60) fps = Application.isMobilePlatform ? 30 : 60;
+        QualitySettings.vSyncCount = 0; Application.targetFrameRate = fps;
+    }
 
     void Update()
     {
@@ -270,6 +278,8 @@ public class DotMapAppUI : MonoBehaviour
                 .H("CLOCK COMES BACK AFTER THIS LONG WITHOUT A TOUCH"),
             R("PIXELS", () => PixelCam() != null && PixelCam().texelsPerMapPixel >= 2 ? "SHARP" : "LIGHT", () => { var pc = PixelCam(); if (pc != null) pc.texelsPerMapPixel = pc.texelsPerMapPixel >= 2 ? 1 : 2; })
                 .H("SHARP: FINE RAIN   LIGHT: FASTER"),
+            R("FPS", () => fps.ToString(), () => { fps = fps == 60 ? 30 : 60; ApplyFps(); })
+                .H("FRAMES PER SECOND  30 SAVES BATTERY  60 IS SMOOTHER"),
         };
         sections = new List<KeyValuePair<string, List<Row>>>
         {

@@ -126,10 +126,25 @@ public static class DotMapUnity
     public static Job Running { get; private set; }
     static readonly object runLock = new object();
 
-    public static Job GenerateAsync(Options o, Func<string, bool> keep)
+    // the outputs the scene build reads on the CPU (DotMapLights: atlas and occluders; DotMapWalkers and the viewer: water
+    // mask and cloud tile). Every other kept texture can live on the GPU only; these can drop their copy once the scene
+    // is built (DropCpuCopies).
+    public static bool CpuNeeded(string file)
+    {
+        return file == "layer_objects_atlas.png" || file == "layer_objects_occ.png" || file == "layer_terrain_occ.png"
+            || file == "lake_map_water_mask_1x.png" || file == "cloud_tile_512.png";
+    }
+    // let go of the CPU copy of every texture given (once nothing reads them on the CPU any more): about half their
+    // memory, on a phone where CPU and GPU share one RAM
+    public static void DropCpuCopies(IEnumerable<Texture2D> textures)
+    {
+        foreach (var t in textures) if (t != null && t.isReadable) t.Apply(false, true);
+    }
+
+    public static Job GenerateAsync(Options o, Func<string, bool> keep, Func<string, bool> stayReadable = null)
     {
         if (Running != null) throw new InvalidOperationException("A map is being made in the background already");
-        var img = new DotMapImagesUnity { WriteFiles = false, KeepTexture = keep, Threaded = true };
+        var img = new DotMapImagesUnity { WriteFiles = false, KeepTexture = keep, Threaded = true, StayReadable = stayReadable };
         Setup(o, null, keep, img);
         var job = new Job { img = img, t0 = DateTime.Now };
         DotMapMaker.Prepare();   // the big arrays made here, not by the worker while a frame renders (see Prepare)

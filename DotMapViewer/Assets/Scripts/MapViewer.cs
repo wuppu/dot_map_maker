@@ -124,7 +124,7 @@ public class MapViewer : MonoBehaviour
     public bool IsGenerating => job != null;
     /// <summary>The background build's last finished step (for a progress line), "" when none runs.</summary>
     public string GenerationStage => job != null ? job.Stage : "";
-    DotMapUnity.Job job; float jobStart;
+    DotMapUnity.Job job; float jobStart; bool jobGpuOnly;
 
     public void GenerateWith(DotMapUnity.Options o)
     {
@@ -139,7 +139,9 @@ public class MapViewer : MonoBehaviour
             if (Application.isPlaying)
             {
                 // in the background: clock, camera, people and weather keep going; Update picks the result up
-                job = DotMapUnity.GenerateAsync(runtimeOptions, keep); jobStart = Time.realtimeSinceStartup;
+                // the app's map lives on the GPU: only the pictures the scene build reads stay readable, until it is built
+                jobGpuOnly = keep == DotMapUnity.AppOutputs;
+                job = DotMapUnity.GenerateAsync(runtimeOptions, keep, jobGpuOnly ? DotMapUnity.CpuNeeded : null); jobStart = Time.realtimeSinceStartup;
                 genStatus = "만드는 중…";
                 return;
             }
@@ -154,7 +156,12 @@ public class MapViewer : MonoBehaviour
         var j = job; job = null;
         if (j.error != null) { genStatus = "생성 실패: " + j.error.Message; if (!(j.error is System.OperationCanceledException)) Debug.LogException(j.error); return; }
         lastSeconds = (float)j.result.seconds;
-        try { ApplyGenerated(j.result); }
+        try
+        {
+            ApplyGenerated(j.result);
+            // lights, walkers and the cloud data have read what they need: the last CPU copies go (half the memory)
+            if (jobGpuOnly) DotMapUnity.DropCpuCopies(generatedObjects.OfType<Texture2D>());
+        }
         catch (System.Exception ex) { genStatus = "생성 실패: " + ex.Message; Debug.LogException(ex); }
     }
     void OnDisable() { if (job != null) { job.Cancel(); job = null; } }
