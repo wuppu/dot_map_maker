@@ -5,6 +5,7 @@ using UnityEngine;
 public class DotMapObject : MonoBehaviour
 {
     public string kind;        // building / tree
+    public string group;       // manor (a building of the manor) / house / tree; walkers live in the houses
     public string spriteName;  // pack sprite, e.g. buildings/cottage_front
     public int angle;          // pack angle 0..315 (0 = facing the camera)
     public int order;          // the generator's draw order (kept by z inside a row)

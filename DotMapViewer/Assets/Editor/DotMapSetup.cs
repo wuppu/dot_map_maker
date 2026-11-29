@@ -17,6 +17,13 @@ static class DotMapSetup
 
     static void Ensure()
     {
+        // iOS refuses location without a reason to show the player (the clock's real weather, DotMapRealWeather)
+        if (string.IsNullOrEmpty(PlayerSettings.iOS.locationUsageDescription)) PlayerSettings.iOS.locationUsageDescription = "Shows the weather where you are on the clock.";
+        // the clock-and-weather app works upright and on its side on phones (the map fills either), and in any window on PC
+        if (PlayerSettings.defaultInterfaceOrientation != UIOrientation.AutoRotation) PlayerSettings.defaultInterfaceOrientation = UIOrientation.AutoRotation;
+        PlayerSettings.allowedAutorotateToPortrait = true; PlayerSettings.allowedAutorotateToPortraitUpsideDown = false;
+        PlayerSettings.allowedAutorotateToLandscapeLeft = true; PlayerSettings.allowedAutorotateToLandscapeRight = true;
+        if (!PlayerSettings.resizableWindow) PlayerSettings.resizableWindow = true;
         if (Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode) return;
         if (!File.Exists(ScenePath)) { CreateScene(); return; }
         if (EditorSceneManager.GetActiveScene().path == ScenePath) EnsureObjectsView(true);
@@ -43,9 +50,11 @@ static class DotMapSetup
     // the scene object that shows the map as buildings and trees (its children are rebuilt, not saved)
     static void EnsureObjectsView(bool save)
     {
-        if (Object.FindAnyObjectByType<MapObjectsView>(FindObjectsInactive.Include) != null) return;
-        new GameObject("DotMap Objects").AddComponent<MapObjectsView>();
-        if (save) EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+        bool changed = false;
+        // scenes made before DotMapPixelCamera existed get it on the main camera once
+        var cam = Camera.main; if (cam != null && cam.GetComponent<DotMapPixelCamera>() == null) { cam.gameObject.AddComponent<DotMapPixelCamera>(); changed = true; }
+        if (Object.FindAnyObjectByType<MapObjectsView>(FindObjectsInactive.Include) == null) { new GameObject("DotMap Objects").AddComponent<MapObjectsView>(); changed = true; }
+        if (save && changed) EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
     }
 
     [MenuItem("DotMap/Rebuild viewer scene")]
@@ -58,6 +67,7 @@ static class DotMapSetup
         cam.orthographic = true; cam.orthographicSize = 225;
         cam.clearFlags = CameraClearFlags.SolidColor; cam.backgroundColor = new Color(0.08f, 0.09f, 0.11f);
         camGo.transform.position = new Vector3(0, 0, -10);
+        camGo.AddComponent<DotMapPixelCamera>();   // draw at map resolution, then scale up (lighter on PC and mobile)
         var viewer = new GameObject("MapViewer");
         viewer.AddComponent<SpriteRenderer>();
         viewer.AddComponent<MapViewer>();

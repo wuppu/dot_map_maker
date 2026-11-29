@@ -63,12 +63,102 @@ public static class DotMapUnity
             || (file.StartsWith("cond_") && file != "cond_grid.png") || LayerOutputs(file);
     }
 
+    // what the live app needs: the day map (flat fallback and the map size) and the object layers. The night/rain
+    // previews and the condition shots are left out (the Atmosphere shader draws time and weather live), and with
+    // outDir null they are not even made: at 4x they were 18 of the 29 kept textures.
+    public static bool AppOutputs(string file)
+    {
+        return file == "lake_map_1x.png" || LayerOutputs(file);
+    }
+
     // outDir: write every PNG there (same files as tools/build.ps1), or null to keep results in memory only.
+    // With outDir null the preview pictures (3x, night/rain, condition shots) are made only when `keep` takes one.
     public static Result Generate(Options o, string outDir, Func<string, bool> keep)
+    {
+        if (Running != null) throw new InvalidOperationException("A map is being made in the background already");
+        var img = new DotMapImagesUnity { WriteFiles = outDir != null, KeepTexture = keep };
+        Setup(o, outDir, keep, img);
+        var t0 = DateTime.Now;
+        string summary;
+        try { summary = DotMapMaker.Build(outDir ?? "dotmap", o.seed); }
+        finally { DotMapMaker.ReleaseState(); DotMapMaker.Images = null; DotMapMaker.Previews = true; }   // nothing of this build stays in memory but its results
+        return new Result { summary = summary, textures = img.Textures, texts = img.Texts, seconds = (DateTime.Now - t0).TotalSeconds };
+    }
+
+    // ---- in the background: the generator runs on a worker thread, the app keeps drawing ----
+    //   var job = DotMapUnity.GenerateAsync(options, DotMapUnity.AppOutputs);
+    //   each frame (main thread): if (job.Update()) { use job.result or job.error }
+    // Update hands the worker the pictures it loads (Texture2D decoding is main-thread only) and, once the worker is
+    // done, makes the kept textures. One build at a time (the generator's state is static). The pixels are the same as
+    // Generate's.
+    public class Job
+    {
+        public Result result; public Exception error;
+        public string Stage => stage;           // the last pipeline step finished (DotMapMaker.OnStage)
+        public bool Finished { get; private set; }
+        internal DotMapImagesUnity img; internal volatile bool workerDone, cancelled; internal volatile string stage = "start";
+        internal string summary; internal DateTime t0; internal System.Threading.Thread thread;
+
+        // give up: the worker stops at its next picture load (or ends normally); the generator is free once it has
+        public void Cancel()
+        {
+            if (Finished) return;
+            cancelled = true; Finished = true; img.Cancel(); img.DropKept();
+            error = new OperationCanceledException("map build cancelled");
+            lock (runLock) if (workerDone && Running == this) Running = null;
+        }
+
+        public bool Update()
+        {
+            if (Finished) return true;
+            img.ServiceLoads();
+            if (!workerDone) return false;
+            if (error == null && img.MakeNextTexture()) { stage = "textures"; return false; }   // one texture per frame
+            Finished = true; lock (runLock) Running = null;
+            if (error == null)
+            {
+                result = new Result { summary = summary, textures = img.Textures, texts = img.Texts, seconds = (DateTime.Now - t0).TotalSeconds };
+            }
+            else img.DropKept();
+            return true;
+        }
+    }
+    public static Job Running { get; private set; }
+    static readonly object runLock = new object();
+
+    public static Job GenerateAsync(Options o, Func<string, bool> keep)
+    {
+        if (Running != null) throw new InvalidOperationException("A map is being made in the background already");
+        var img = new DotMapImagesUnity { WriteFiles = false, KeepTexture = keep, Threaded = true };
+        Setup(o, null, keep, img);
+        var job = new Job { img = img, t0 = DateTime.Now };
+        DotMapMaker.Prepare();   // the big arrays made here, not by the worker while a frame renders (see Prepare)
+        DotMapMaker.OnStage = s => job.stage = s;
+        job.thread = new System.Threading.Thread(() =>
+        {
+            try { job.summary = DotMapMaker.Build("dotmap", o.seed); }
+            catch (Exception ex) { job.error = ex; }
+            finally
+            {
+                DotMapMaker.ReleaseState(); DotMapMaker.Images = null; DotMapMaker.Previews = true; DotMapMaker.OnStage = null;
+                lock (runLock) { job.workerDone = true; if (job.cancelled && Running == job) Running = null; }
+            }
+        }, 64 * 1024 * 1024) { IsBackground = true, Name = "DotMap generator" };   // a big stack: flood fills and searches on a 4x map
+        Running = job;
+        job.thread.Start();
+        if (Application.isPlaying)
+        {
+            var go = new GameObject("DotMap generator (background)") { hideFlags = HideFlags.HideAndDontSave };
+            UnityEngine.Object.DontDestroyOnLoad(go);
+            go.AddComponent<DotMapJobPump>().job = job;
+        }
+        return job;
+    }
+
+    static void Setup(Options o, string outDir, Func<string, bool> keep, DotMapImagesUnity img)
     {
         if (string.IsNullOrEmpty(o.packDir) || !System.IO.Directory.Exists(o.packDir))
             throw new System.IO.DirectoryNotFoundException("Sprite pack folder not found: " + o.packDir);
-        var img = new DotMapImagesUnity { WriteFiles = outDir != null, KeepTexture = keep };
         DotMapMaker.Images = img;
         DotMapMaker.PackDir = o.packDir;
         DotMapMaker.RandomLayout = o.randomLayout;
@@ -81,8 +171,7 @@ public static class DotMapUnity
         DotMapMaker.MapW = o.mapWidth; DotMapMaker.MapH = o.mapHeight;
         DotMapMaker.ToneRef = string.IsNullOrEmpty(o.toneRef) ? null : o.toneRef;
         DotMapMaker.NoiseSalt = o.randomLayout ? o.seed * 1013 : 0;   // same rule as build.ps1
-        var t0 = DateTime.Now;
-        string summary = DotMapMaker.Build(outDir ?? "dotmap", o.seed);
-        return new Result { summary = summary, textures = img.Textures, texts = img.Texts, seconds = (DateTime.Now - t0).TotalSeconds };
+        DotMapMaker.Previews = outDir != null || keep == null || keep("lake_map_3x.png") || keep("lake_map_night_preview_1x.png")
+            || keep("lake_map_rain_preview_1x.png") || keep("cond_day_sunny.png");
     }
 }

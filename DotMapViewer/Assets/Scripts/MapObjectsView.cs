@@ -18,6 +18,11 @@ public class MapObjectsView : MonoBehaviour
 
     void OnEnable() { Rebuild(); }
     void OnDisable() { Clear(); }
+    void OnDestroy()   // the material is made here, not an asset: free it with the view
+    {
+        Clear();
+        if (material != null) { if (Application.isPlaying) Destroy(material); else DestroyImmediate(material); material = null; }
+    }
 
     public void Rebuild()
     {
@@ -45,6 +50,7 @@ public class MapObjectsView : MonoBehaviour
         SetDontSave(root.transform);
         root.SetActive(visible);
         ObjectCount = root.GetComponentsInChildren<DotMapObject>(true).Length;
+        var trees = root.GetComponentInChildren<DotMapTrees>(true); if (trees != null) ObjectCount += trees.Count;
         RoadCount = root.GetComponentsInChildren<DotMapRoad>(true).Length;
         Atmosphere = root.GetComponent<DotMapAtmosphere>();
         if (Atmosphere != null) { Atmosphere.timeOfDay = keepTime; Atmosphere.timeFlows = keepFlow; Atmosphere.weather = keepWeather; Atmosphere.dayLengthSeconds = 120f; }
@@ -67,6 +73,7 @@ public class MapObjectsView : MonoBehaviour
         // the sprites were made with Sprite.Create (not assets): free them with their objects
         foreach (var r in GetComponentsInChildren<SpriteRenderer>(true))
             if (r.sprite != null) { if (Application.isPlaying) Destroy(r.sprite); else DestroyImmediate(r.sprite); }
+        foreach (var t in GetComponentsInChildren<DotMapTrees>(true)) t.Free();   // the merged tree meshes
         for (int i = transform.childCount - 1; i >= 0; i--)
         {
             var c = transform.GetChild(i).gameObject;

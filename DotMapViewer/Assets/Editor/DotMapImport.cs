@@ -5,10 +5,19 @@ using UnityEngine;
 // "_1x" files are drawn in 2x2 blocks, so they get 2 pixels per unit; native files 1. Both end up 440x450 units.
 class DotMapImport : AssetPostprocessor
 {
-    public override uint GetVersion() { return 6; }   // bump when the import rules change, so Unity reimports the maps
+    public override uint GetVersion() { return 7; }   // bump when the import rules change, so Unity reimports the maps
 
     void OnPreprocessTexture()
     {
+        if (assetPath.StartsWith("Assets/Resources/Clock/"))
+        {
+            // the clock's letters and digits (DotMapClock): exact pixels, drawn with GUI at whole-number scales
+            var ci = (TextureImporter)assetImporter;
+            ci.textureType = TextureImporterType.Default; ci.alphaIsTransparency = true;
+            ci.filterMode = FilterMode.Point; ci.mipmapEnabled = false; ci.npotScale = TextureImporterNPOTScale.None;
+            ci.wrapMode = TextureWrapMode.Clamp; ci.textureCompression = TextureImporterCompression.Uncompressed;
+            return;
+        }
         if (assetPath.StartsWith("Assets/Resources/Layers/"))
         {
             // terrain and object atlas: exact pixels, 1 px = 1 unit (the sprites are cut at runtime by DotMapLayers)

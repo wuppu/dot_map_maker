@@ -32,3 +32,7 @@ DotMapViewer/Assets/Resources/Layers.meta
 # a player build reads the sprite pack from here (local art, see packs/)
 DotMapViewer/Assets/StreamingAssets/lakeside_village_8dir/
 DotMapViewer/Assets/StreamingAssets/lakeside_village_8dir.meta
+# clock letters and digits: copied from the user's own sprite folder, kept out of git like the sprite pack
+DotMapViewer/Assets/Resources/Clock/
+DotMapViewer/Assets/Resources/Clock.meta
+DotMapViewer/Assets/StreamingAssets.meta

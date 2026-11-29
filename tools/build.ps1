@@ -14,7 +14,7 @@ param(
   [switch]$NoPlaza,                   # no stone court for a game board in the middle
   [switch]$RandomLayout,               # lakes, river, villages, manor, paths and bridges from the seed (default: the hand-made layout)
   # size of each village (building clump) in -RandomLayout: one value for all (small/medium/large/xlarge/xxlarge/huge),
-  # mixed (random small..xlarge per village), or a list naming each village in turn, e.g. xxlarge,small,small
+  # mixed (random per village: small..xlarge 22% each, xxlarge 8%, huge 4%), or a list naming each village in turn, e.g. xxlarge,small,small
   [ValidatePattern('^(small|medium|large|xlarge|xxlarge|huge|mixed)(,(small|medium|large|xlarge|xxlarge|huge|mixed))*$')][string[]]$VillageSize = 'medium',
   # canvas size: a scale of the default 880x900 (1, 1.5, 2 ...) or an exact WIDTHxHEIGHT in world px (even, at least 640x360)
   [ValidatePattern('^(\d+(\.\d+)?|\d+x\d+)$')][string]$MapSize = '1'

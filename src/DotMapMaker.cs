@@ -231,7 +231,20 @@ public static class DotMapMaker
     public static string VillageSize = "medium"; // per village: small / medium / large / xlarge / xxlarge / huge / mixed, or a list "xxlarge,small,small" (random layout only)
     static List<object[]> genB = new List<object[]>(); // name, angle, x, y (core coords)
     static int manorX = 85, manorY = 84;               // manor court centre (core coords)
-    static bool WaterAt0(double x, double y) { return IsWaterShape((int)x, (int)y); }
+    static bool WaterAt0(double x, double y) { return WaterShape((int)x, (int)y); }
+    // IsWaterShape remembered per core pixel over the canvas: the same spots are asked again and again (house tries, the
+    // road grid, the kinds pass) and the answer can't change once the lakes and rivers are set. Cleared whenever they
+    // change (ResetState, GenLayout, a new river). 0 unknown, 1 land, 2 water.
+    static byte[] waterMemo; static int memoX0, memoY0, memoW, memoH;
+    static bool WaterShape(int x, int y)
+    {
+        if (waterMemo == null) { memoX0 = -OX; memoY0 = -OY; memoW = MapW; memoH = MapH; waterMemo = new byte[memoW * memoH]; }
+        int mx = x - memoX0, my = y - memoY0;
+        if (mx < 0 || my < 0 || mx >= memoW || my >= memoH) return IsWaterShape(x, y);
+        int i = my * memoW + mx; byte v = waterMemo[i];
+        if (v == 0) { v = IsWaterShape(x, y) ? (byte)2 : (byte)1; waterMemo[i] = v; }
+        return v == 2;
+    }
 
     // ---------- roads and water (random layout) ----------
     public static double MaxBridge = 140;   // longest water crossing a bridge may span (core px); wider water is avoided
@@ -251,6 +264,7 @@ public static class DotMapMaker
     static bool[] rgWater, rgBlock, rgGoal;
     static int[] rgDist;
     static List<double[]>[] rgBridges;
+    static double[] rgCost; static int[] rgPrev, rgPrevBr; static bool[] rgDone;   // RgSearch's work arrays
     static double[] rgDirX, rgDirY;
     static void RoadGridInit(int cx0, int cx1, int cy0, int cy1)
     {
@@ -338,8 +352,12 @@ public static class DotMapMaker
     // cheapest road from cell src to the nearest goal cell: the cells (src first) and, per cell, the bridge that reached it (-1: walked)
     static List<int> RgSearch(int src, List<int> via)
     {
-        int n = rgW * rgH; var cost = new double[n]; var prev = new int[n]; var prevBr = new int[n]; var done = new bool[n];
-        for (int i = 0; i < n; i++) { cost[i] = double.MaxValue; prev[i] = -1; prevBr[i] = -1; }
+        // one set of work arrays for every search of this grid (a 4x map runs dozens of searches over 800k cells: fresh
+        // arrays each time piled up hundreds of MB of garbage)
+        int n = rgW * rgH;
+        if (rgCost == null || rgCost.Length != n) { rgCost = new double[n]; rgPrev = new int[n]; rgPrevBr = new int[n]; rgDone = new bool[n]; }
+        var cost = rgCost; var prev = rgPrev; var prevBr = rgPrevBr; var done = rgDone;
+        for (int i = 0; i < n; i++) { cost[i] = double.MaxValue; prev[i] = -1; prevBr[i] = -1; done[i] = false; }
         var hk = new List<double>(); var hv = new List<int>();
         cost[src] = 0; HeapPush(hk, hv, 0, src);
         int found = -1;
@@ -520,15 +538,61 @@ public static class DotMapMaker
     }
     // a building's box around its foot, in core px (sprite box with its outline, from the pack sprites): half width,
     // reach above the foot, reach below it
+    // Would this building's picture touch a road? Tested on its real sprite at this angle, one pixel wider all round (its
+    // outline ring), native pixel by native pixel, the way the terrain will come out: a native pixel is road when its
+    // core point is within the road's half width + 0.8 (the edge noise) of a segment, and its worn edge is one native
+    // pixel (2.83 core px) more. x, y: the foot in core coordinates (as Stamp takes it).
+    static bool SpriteNearRoad(string name, int angle, int x, int y)
+    {
+        var s = GetSpr(name, angle); int ox = (x + OX) / 2 - 16, oy = (y + OY) / 2 - 23;
+        double cx0 = 2 * (ox - 1) - OX, cy0 = 2 * (oy - 1) - OY, cx1 = 2 * (ox + s.w) - OX, cy1 = 2 * (oy + s.h) - OY;
+        var segs = new List<double[]>();
+        foreach (var p in paths) { double m = p[4] * 0.5 + 4; if (cx1 < Math.Min(p[0], p[2]) - m || cx0 > Math.Max(p[0], p[2]) + m || cy1 < Math.Min(p[1], p[3]) - m || cy0 > Math.Max(p[1], p[3]) + m) continue; segs.Add(new[]{ p[0], p[1], p[2], p[3], m }); }
+        foreach (var b in bridges) { double m = b[4] * 0.5 + 5; if (cx1 < Math.Min(b[0], b[2]) - m || cx0 > Math.Max(b[0], b[2]) + m || cy1 < Math.Min(b[1], b[3]) - m || cy0 > Math.Max(b[1], b[3]) + m) continue; segs.Add(new[]{ b[0], b[1], b[2], b[3], m }); }
+        if (segs.Count == 0) return false;
+        for (int sy = -1; sy <= s.h; sy++) for (int sx = -1; sx <= s.w; sx++)
+        {
+            bool near = false;   // this pixel or one beside it is part of the picture
+            for (int dy = -1; dy <= 1 && !near; dy++) for (int dx = -1; dx <= 1 && !near; dx++)
+            {
+                int qx = sx + dx, qy = sy + dy;
+                if (qx >= 0 && qy >= 0 && qx < s.w && qy < s.h && s.p[qy * s.w + qx] != 0) near = true;
+            }
+            if (!near) continue;
+            double px0 = 2 * (ox + sx) - OX, py0 = 2 * (oy + sy) - OY;
+            foreach (var g in segs) { double t; if (SegDist(px0, py0, g[0], g[1], g[2], g[3], out t) < g[4]) return true; }
+        }
+        return false;
+    }
+    // the pixels (world px, core resolution) of a building's picture and its ring: roads stop there (buildings that stay
+    // where they are: the manor, the hand-made map's houses)
+    static void MarkNoRoad(bool[] mask, string name, int angle, int x, int y)
+    {
+        var s = GetSpr(name, angle); int ox = (x + OX) / 2 - 16, oy = (y + OY) / 2 - 23;
+        for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
+        {
+            if (s.p[sy * s.w + sx] == 0) continue;
+            for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++)   // the ring, and the road's worn edge beyond it
+            {
+                int nx = ox + sx + dx, ny = oy + sy + dy;
+                for (int by = 0; by < 2; by++) for (int bx = 0; bx < 2; bx++)
+                {
+                    int wx = nx * 2 + bx, wy = ny * 2 + by;
+                    if (wx >= 0 && wy >= 0 && wx < W && wy < H) mask[wy * W + wx] = true;
+                }
+            }
+        }
+    }
+
     static void HouseBox(string name, out int hw, out int up, out int down)
     {
-        if (name.EndsWith("coastal_outbuilding")) { hw = 9; up = 14; down = 6; }
-        else if (name.EndsWith("cottage_angled")) { hw = 14; up = 14; down = 6; }
-        else if (name.EndsWith("cottage_front")) { hw = 11; up = 12; down = 6; }
-        else if (name.EndsWith("warehouse")) { hw = 16; up = 18; down = 8; }
+        if (name.EndsWith("coastal_outbuilding", StringComparison.Ordinal)) { hw = 9; up = 14; down = 6; }
+        else if (name.EndsWith("cottage_angled", StringComparison.Ordinal)) { hw = 14; up = 14; down = 6; }
+        else if (name.EndsWith("cottage_front", StringComparison.Ordinal)) { hw = 11; up = 12; down = 6; }
+        else if (name.EndsWith("warehouse", StringComparison.Ordinal)) { hw = 16; up = 18; down = 8; }
         else if (name.Contains("sawmill")) { hw = 15; up = 18; down = 10; }
-        else if (name.EndsWith("island_tower")) { hw = 10; up = 22; down = 4; }
-        else if (name.EndsWith("central_keep")) { hw = 18; up = 26; down = 12; }
+        else if (name.EndsWith("island_tower", StringComparison.Ordinal)) { hw = 10; up = 22; down = 4; }
+        else if (name.EndsWith("central_keep", StringComparison.Ordinal)) { hw = 18; up = 26; down = 12; }
         else { hw = 14; up = 18; down = 8; }
     }
     // Two houses clash only when their ground footprints overlap: the floor each stands on, its sprite width without the
@@ -564,7 +628,7 @@ public static class DotMapMaker
     }
     static void GenLayout(Random r)
     {
-        lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
+        lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear(); waterMemo = null;
         // the canvas in core coordinates, and how much bigger than the default it is: lakes and villages scale with the area
         // (at the default size every number below is exactly the original one, so old seeds don't change)
         int cx0 = -OX, cx1 = MapW - OX, cy0 = -OY, cy1 = MapH - OY;
@@ -598,7 +662,7 @@ public static class DotMapMaker
                 for (int k = 0; k + 1 < pts.Count && ok; k++) for (int s = 0; s <= 10; s++) { double t = s / 10.0; if (PlazaD((int)(pts[k][0] + (pts[k + 1][0] - pts[k][0]) * t), (int)(pts[k][1] + (pts[k + 1][1] - pts[k][1]) * t)) < 1.3) ok = false; }
                 var sm = ok ? SmoothRiver(pts) : null;
                 if (ok) foreach (var p in sm) if (PlazaD((int)p[0], (int)p[1]) < 1.3) { ok = false; break; }   // its bends stay off the plaza too
-                if (ok) { river.AddRange(sm); break; }
+                if (ok) { river.AddRange(sm); waterMemo = null; break; }
             }
         }
         // manor: on one side of the plaza, on land
@@ -635,7 +699,9 @@ public static class DotMapMaker
             string s = vsl.Length > 1 ? vsl[k] : vsl[0];
             int si = Array.IndexOf(sizeNames, s);
             if (si < 0 && s != "mixed") throw new ArgumentException("VillageSize: unknown size '" + s + "' (small, medium, large, xlarge, xxlarge, huge, mixed)");
-            vsz[k] = si >= 0 ? si : r.Next(4);   // mixed: small..xlarge. "medium" draws nothing (keeps old seeds)
+            // mixed: small..xlarge 22% each, xxlarge 8%, huge 4%. "medium" draws nothing (keeps old seeds)
+            if (si < 0) { double u = r.NextDouble(); si = u < 0.88 ? (int)(u / 0.22) : u < 0.96 ? 4 : 5; }
+            vsz[k] = si;
         }
         // Rule for every check below: a medium village keeps the original behaviour and RNG calls, so old seeds don't change.
         // Big villages go first; a village that finds no room within its share of tries steps down one size when a smaller
@@ -699,9 +765,9 @@ public static class DotMapMaker
                 // houses may overlap only the way roofs allow (HousesOverlap); none heaped on another, so every
                 // house still reads on its own (they used to only keep 17x13 px between anchors and stacked into each other)
                 string nm = names[r.Next(names.Length)];
-                if (HouseNearWater(nm, x, y, HouseShoreGap)) continue;   // a little shore between a house and the water
                 bool clash = false; foreach (var b in genB) if (HousesOverlap(nm, x, y, (string)b[0], (int)b[2], (int)b[3])) { clash = true; break; }
-                if (clash) continue;
+                if (clash) continue;   // (the cheap test first; both must pass, so the order changes nothing)
+                if (HouseNearWater(nm, x, y, HouseShoreGap)) continue;   // a little shore between a house and the water
                 int ang = nm.Contains("angled") ? (r.NextDouble() < 0.5 ? 45 : 315) : 0;
                 genB.Add(new object[]{ nm, ang, x, y }); genBsz.Add(sz); genBv.Add(v); placed++;
             }
@@ -796,52 +862,60 @@ public static class DotMapMaker
                 }
             }
         }
-        // no building on a road: roads are laid out after the houses, so every house whose picture (its sprite box without
-        // the outline) touches a road or a bridge gives way, and the road reads as the village street
-        for (int i = genB.Count - 1; i >= 0; i--)
-        {
-            int hx = (int)genB[i][2], hy = (int)genB[i][3], hw, up, down; HouseBox((string)genB[i][0], out hw, out up, out down);
-            double x0 = hx - hw + 2, x1 = hx + hw - 2, y0 = hy - up + 2, y1 = hy + down - 2;
-            bool onRoad = false;
-            foreach (var p in paths)
-            {
-                double m = p[4] * 0.5 + 1;
-                if (x1 < Math.Min(p[0], p[2]) - m || x0 > Math.Max(p[0], p[2]) + m || y1 < Math.Min(p[1], p[3]) - m || y0 > Math.Max(p[1], p[3]) + m) continue;
-                for (double yy = y0; yy <= y1 && !onRoad; yy += 2) for (double xx = x0; xx <= x1 && !onRoad; xx += 2) { double t; if (SegDist(xx, yy, p[0], p[1], p[2], p[3], out t) < m) onRoad = true; }
-                if (onRoad) break;
-            }
-            foreach (var b in bridges)
-            {
-                if (onRoad) break;
-                for (double yy = y0; yy <= y1 && !onRoad; yy += 2) for (double xx = x0; xx <= x1 && !onRoad; xx += 2) { double t; if (SegDist(xx, yy, b[0], b[1], b[2], b[3], out t) < b[4] * 0.5 + 1) onRoad = true; }
-            }
-            if (onRoad) { genB.RemoveAt(i); genBsz.RemoveAt(i); genBv.RemoveAt(i); }
-        }
         // facing, first match wins: a house within WaterFaceDist of the water looks out over the nearest water; else a house near
         // a road turns its front to the nearest point of that road; else it faces its village centre.
         // Snapped to the pack's 8 angles (0 = front toward the camera/down, 90 = right, 180 = away, 270 = left).
-        for (int i = 0; i < genB.Count; i++)
+        for (int i = 0; i < genB.Count; i++) genB[i][1] = HouseFacing((int)genB[i][2], (int)genB[i][3], genBv[i]);
+        // no building on a road: roads are laid out after the houses, so a house whose picture at its angle (with its
+        // outline ring) would touch a road, its worn edge or a bridge moves to the nearest free spot beside it (rings of
+        // 4..32 px, 16 directions, in a fixed order), where it passes every placement rule again and turns to face from
+        // there. A house with no such spot gives way. The road reads as the village street, the village keeps its houses.
+        for (int i = genB.Count - 1; i >= 0; i--)
         {
-            double hx = (int)genB[i][2], hy = (int)genB[i][3] - 6, bd = 1e9, tx = 0, ty = 0;
-            bool wet = false;
-            for (int rr = 4; rr <= WaterFaceDist && !wet; rr += 2)   // growing rings: the first ring that touches water is the nearest
-            {
-                double sx = 0, sy = 0; int hits = 0;
-                for (int k = 0; k < 24; k++) { double a = k * Math.PI / 12, wx = hx + DCos(a) * rr, wy = hy + DSin(a) * rr; if (WaterAt0(wx, wy)) { sx += wx; sy += wy; hits++; } }
-                if (hits > 0) { wet = true; tx = sx / hits; ty = sy / hits; }
-            }
-            if (!wet)
-            {
-                foreach (var p in paths)
+            string nm = (string)genB[i][0]; int x0 = (int)genB[i][2], y0 = (int)genB[i][3], sz = genBsz[i];
+            if (!SpriteNearRoad(nm, (int)genB[i][1], x0, y0)) continue;
+            bool moved = false;
+            for (int rr = 4; rr <= 32 && !moved; rr += 4)
+                for (int k = 0; k < 16 && !moved; k++)
                 {
-                    double t; double d = SegDist(hx, hy, p[0], p[1], p[2], p[3], out t);
-                    if (d < bd) { bd = d; tx = p[0] + (p[2] - p[0]) * t; ty = p[1] + (p[3] - p[1]) * t; }
+                    double a = k * Math.PI / 8;
+                    int x = x0 + (int)NetRound(DCos(a) * rr), y = y0 + (int)NetRound(DSin(a) * rr);
+                    if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
+                    if (x < cx0 + 13 || x > cx1 - 13 || y < cy0 + 16 || y > cy1 - 5) continue;
+                    if (sz != 1 && Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70) continue;
+                    bool clash = false;
+                    for (int j = 0; j < genB.Count && !clash; j++) if (j != i && HousesOverlap(nm, x, y, (string)genB[j][0], (int)genB[j][2], (int)genB[j][3])) clash = true;
+                    if (clash || HouseNearWater(nm, x, y, HouseShoreGap)) continue;
+                    int ang = HouseFacing(x, y, genBv[i]);
+                    if (SpriteNearRoad(nm, ang, x, y)) continue;
+                    genB[i][1] = ang; genB[i][2] = x; genB[i][3] = y; moved = true;
                 }
-                if (bd > 45) { tx = genBv[i][0]; ty = genBv[i][1]; }
-            }
-            double fx = tx - hx, fy = ty - hy;
-            genB[i][1] = (fx * fx + fy * fy < 4) ? 0 : FacingAngle(fx, fy);
+            if (!moved) { genB.RemoveAt(i); genBsz.RemoveAt(i); genBv.RemoveAt(i); }
         }
+    }
+    // which way a house at (x, y) faces: the nearest water within WaterFaceDist, else the nearest road point within 45 px,
+    // else its village centre, snapped to the pack's 8 angles
+    static int HouseFacing(int x, int y, int[] village)
+    {
+        double hx = x, hy = y - 6, bd = 1e9, tx = 0, ty = 0;
+        bool wet = false;
+        for (int rr = 4; rr <= WaterFaceDist && !wet; rr += 2)   // growing rings: the first ring that touches water is the nearest
+        {
+            double sx = 0, sy = 0; int hits = 0;
+            for (int k = 0; k < 24; k++) { double a = k * Math.PI / 12, wx = hx + DCos(a) * rr, wy = hy + DSin(a) * rr; if (WaterAt0(wx, wy)) { sx += wx; sy += wy; hits++; } }
+            if (hits > 0) { wet = true; tx = sx / hits; ty = sy / hits; }
+        }
+        if (!wet)
+        {
+            foreach (var p in paths)
+            {
+                double t; double d = SegDist(hx, hy, p[0], p[1], p[2], p[3], out t);
+                if (d < bd) { bd = d; tx = p[0] + (p[2] - p[0]) * t; ty = p[1] + (p[3] - p[1]) * t; }
+            }
+            if (bd > 45) { tx = village[0]; ty = village[1]; }
+        }
+        double fx = tx - hx, fy = ty - hy;
+        return (fx * fx + fy * fy < 4) ? 0 : FacingAngle(fx, fy);
     }
     public static int WaterFaceDist = 30; // houses this close to water (core px) face the water
     // screen direction (x right, y down) -> nearest pack angle; matches the window-light convention (sin = x, cos = y)
@@ -863,16 +937,22 @@ public static class DotMapMaker
     static readonly int[] RoofStart = (int[])Roof.Clone();
     static int[][] CopyRows(int[][] a) { var o = new int[a.Length][]; for (int i = 0; i < a.Length; i++) o[i] = (int[])a[i].Clone(); return o; }
     static string sprCacheDir;
+    // Map size limits: up to 4x the default canvas (3520 x 3600). The 3x previews (lake_map_3x / lake_map_sharp_3x) are
+    // written up to 2x only: at 4x one would be 10560 x 10800 px (about 450 MB in memory) for a picture nobody opens.
+    public const int MaxMapW = 3520, MaxMapH = 3600;
+    static bool Has3xPreviews { get { return MapW <= 1760 && MapH <= 1800; } }
     static void ResetState()
     {
-        MapW = Math.Max(640, MapW + (MapW & 1)); MapH = Math.Max(360, MapH + (MapH & 1));   // even, never smaller than the core
+        MapW = Math.Min(MaxMapW, Math.Max(640, MapW + (MapW & 1))); MapH = Math.Min(MaxMapH, Math.Max(360, MapH + (MapH & 1)));   // even, 640x360 .. 3520x3600
         W = MapW; H = MapH; OX = (MapW - 640) / 2; OY = (MapH - 360) / 2; downsampled = false;
         px = new int[W * H]; kind = new byte[W * H]; wdist = new float[W * H];
-        stamped = new bool[W * H]; sunShadow = new bool[W * H]; treeMask = new bool[W * H]; owner = new int[W * H];
-        sunless = null; lightI = null; master = null; curOwner = 0; curObj = 0; objId = new int[W * H]; roadEdge = new bool[W * H]; roadPut = false; objInfos.Clear(); clumpBack = new double[1]; Variant = 0;
-        lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
+        // the object masks are first used after Downsample, which makes them at native size: none at core size (a 4x
+        // map saved 150 MB here)
+        stamped = new bool[0]; sunShadow = new bool[0]; treeMask = new bool[0]; owner = new int[0];
+        sunless = null; lightI = null; master = null; curOwner = 0; curObj = 0; objId = new int[0]; roadEdge = new bool[0]; roadPut = false; objInfos.Clear(); clumpBack = new double[1]; Variant = 0;
+        lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear(); waterMemo = null;
         manorX = 85; manorY = 84;
-        rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null;   // road grid (random layout)
+        rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null; rgCost = null; rgPrev = null; rgPrevBr = null; rgDone = null;   // road grid (random layout)
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
         windows.Clear(); windowAng.Clear(); windowObj.Clear();
         for (int i = 0; i < Trees.Length; i++) Array.Copy(TreesStart[i], Trees[i], Trees[i].Length);
@@ -880,16 +960,40 @@ public static class DotMapMaker
         if (sprCacheDir != PackDir) { sprCache.Clear(); sprCacheDir = PackDir; }   // sprites only change with the pack
     }
 
+    // Let go of a build's big per-pixel arrays and lists once its files are written, so a host that builds many maps
+    // (Unity Editor, a game) holds nothing between builds: a 2x map keeps tens of MB otherwise. ResetState makes them
+    // again for the next Build. The pack sprite cache stays (it only changes with the pack).
+    public static void ReleaseState()
+    {
+        px = new int[0]; kind = new byte[0]; wdist = new float[0]; stamped = new bool[0]; sunShadow = new bool[0]; treeMask = new bool[0];
+        owner = new int[0]; objId = new int[0]; roadEdge = new bool[0]; sunless = null; lightI = null; master = null;
+        objInfos.Clear(); lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
+        rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null; rgCost = null; rgPrev = null; rgPrevBr = null; rgDone = null; waterMemo = null;
+        packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
+        windows.Clear(); windowAng.Clear(); windowObj.Clear();
+    }
+
+    // optional: told the name of each pipeline step as it ends (a host can measure time or memory per step)
+    public static Action<string> OnStage;
+    static void Stage(string name) { var h = OnStage; if (h != null) h(name); }
+
+    // A host that runs Build on a worker thread can make the build's big arrays first on its own thread (Unity: the
+    // worker growing the managed heap at the start stalled the main thread's frame for most of a second on a 4x map).
+    // Build then starts from that state instead of resetting again; it is the same state either way.
+    static bool prepared;
+    public static void Prepare() { ResetState(); prepared = true; }
+
     public static string Build(string outDir, int seed)
     {
-        ResetState();
+        if (!prepared) ResetState();
+        prepared = false; Stage("reset");
         rnd = new Random(seed);
         // muted overcast palette (desaturate every palette once, so all pixels stay on one fixed palette)
         Func<int, int> desat = c0 => { int l = (R(c0) * 30 + G(c0) * 59 + B(c0) * 11) / 100; return Mix(c0, unchecked((int)0xFF000000) | (l << 16) | (l << 8) | l, 0.2); };
         foreach (var t in Trees) for (int k = 0; k < t.Length; k++) t[k] = desat(t[k]);
         for (int k = 0; k < Roof.Length; k++) Roof[k] = desat(Roof[k]);
         BuildMaster();
-        lakes.Clear(); river.Clear(); paths.Clear(); bridges.Clear();
+        lakes.Clear(); river.Clear(); paths.Clear(); bridges.Clear(); waterMemo = null;
         // composition (original): big lake top-right with an islet, river down the right side into a lake at bottom-left
         lakes.Add(new Blob(560, 40, 120, 62));
         lakes.Add(new Blob(640, 120, 60, 45));
@@ -922,16 +1026,73 @@ public static class DotMapMaker
         paths.Add(new double[]{ 600, 240, 700, 300, 4 });
 
         if (RandomLayout) GenLayout(new Random(seed * 31 + 5));
+        Stage("layout");
+        // the buildings, known before the terrain: roads stop under the ones that stay where they are (the manor's, and
+        // every house of the hand-made map); the random layout's own houses already gave way to the roads (GenLayout)
+        int mX = manorX, mY = manorY;
+        var blds = new List<object[]>();
+        Action<string, int, int, int> AddB = (n, a, x, y) => blds.Add(new object[]{ n, a, x, y });
+        AddB("buildings/island_tower", 0, mX - 27, mY - 14); AddB("buildings/island_tower", 0, mX + 27, mY - 14);
+        AddB("buildings/warehouse", 0, mX, mY - 8);
+        AddB("buildings/central_keep", 0, mX, mY + 14);
+        AddB("buildings/island_tower", 0, mX - 27, mY + 20); AddB("buildings/island_tower", 0, mX + 27, mY + 20);
+        int fixedCount = blds.Count;   // the manor's: they stay, the road stops at them
+        if (RandomLayout)
+        {
+            foreach (var g in genB) blds.Add(g);
+            // the houses outside the manor gate give way to a road like the village houses
+            Action<string, int, int, int> Gate = (n, a, x, y) => { if (!SpriteNearRoad(n, a, x, y)) AddB(n, a, x, y); };
+            Gate("buildings/cottage_front", 0, mX - 20, mY + 44); Gate("buildings/cottage_angled", 45, mX + 6, mY + 50); Gate("buildings/warehouse", 0, mX + 30, mY + 44);
+        }
+        else
+        {
+            AddB("buildings/cottage_front", 0, 52, 128); AddB("buildings/cottage_angled", 315, 76, 134); AddB("buildings/warehouse", 0, 96, 142);
+            AddB("buildings/cottage_front", 0, 30, 140); AddB("buildings/cottage_angled", 45, 56, 152); AddB("buildings/cottage_front", 0, 80, 158);
+            // lakeside village (bottom-left): tight cluster along the path down to the shore
+            int[][] vil = { new[]{ 118, 286 }, new[]{ 132, 298 }, new[]{ 150, 290 }, new[]{ 168, 300 }, new[]{ 144, 272 }, new[]{ 162, 262 }, new[]{ 180, 276 }, new[]{ 196, 292 }, new[]{ 186, 256 }, new[]{ 210, 268 }, new[]{ 104, 300 }, new[]{ 224, 290 } };
+            string[] vn = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/cottage_angled", "buildings/sawmill_repaired", "buildings/cottage_front", "buildings/cottage_front", "buildings/cottage_angled", "buildings/coastal_outbuilding", "buildings/cottage_front" };
+            for (int k = 0; k < vil.Length; k++) AddB(vn[k], (k % 4 == 1) ? 315 : 0, vil[k][0], vil[k][1]);
+            AddB("buildings/island_tower", 0, 578, 48); AddB("buildings/coastal_outbuilding", 0, 594, 52);
+            AddB("buildings/cottage_front", 0, 598, 262); AddB("buildings/sawmill_damaged", 45, 620, 248); AddB("buildings/cottage_angled", 0, 588, 300); AddB("buildings/cottage_front", 0, 612, 292);
+            // hamlets in the extended area
+            int[][] north = { new[]{ 340, -110 }, new[]{ 362, -100 }, new[]{ 384, -112 }, new[]{ 318, -96 }, new[]{ 404, -96 } };
+            foreach (var v in north) AddB(Hash(v[0], v[1], 3) < 0.5 ? "buildings/cottage_front" : "buildings/cottage_angled", 0, v[0], v[1]);
+            AddB("buildings/island_tower", 0, 455, -120);
+            int[][] southE = { new[]{ 430, 452 }, new[]{ 452, 462 }, new[]{ 476, 450 }, new[]{ 444, 476 }, new[]{ 470, 480 }, new[]{ 498, 468 } };
+            foreach (var v in southE) AddB(Hash(v[0], v[1], 4) < 0.6 ? "buildings/cottage_front" : "buildings/warehouse", 0, v[0], v[1]);
+            AddB("buildings/sawmill_repaired", 0, 520, 448);
+            int[][] west = { new[]{ -70, 160 }, new[]{ -50, 172 }, new[]{ -88, 180 } };
+            foreach (var v in west) AddB("buildings/cottage_front", 0, v[0], v[1]);
+            AddB("buildings/coastal_outbuilding", 0, 700, 350); AddB("buildings/cottage_angled", 45, 724, 330);
+            fixedCount = blds.Count;   // the hand-made map keeps every house: its roads stop at them
+        }
+        var noRoad = new bool[W * H];
+        for (int k = 0; k < fixedCount; k++) MarkNoRoad(noRoad, (string)blds[k][0], (int)blds[k][1], (int)blds[k][2], (int)blds[k][3]);
         // 1. kinds
+        // the path segments near each 16x16 px cell, in list order: a pixel tests only those (any other segment fails the
+        // box reject below anyway), so the first match and the result are the same, with a fraction of the work (a 4x map
+        // has thousands of short curve segments)
+        const int PC = 16; int pcw = W / PC + 1, pch = H / PC + 1; var pathCells = new List<double[]>[pcw * pch];
+        foreach (var p in paths)
+        {
+            double mg = p[4] * 0.5 + 1;
+            int x0 = Math.Max(0, (int)Math.Floor(Math.Min(p[0], p[2]) - mg + OX) - 1) / PC, x1 = Math.Min(W - 1, (int)Math.Ceiling(Math.Max(p[0], p[2]) + mg + OX) + 1) / PC;
+            int y0 = Math.Max(0, (int)Math.Floor(Math.Min(p[1], p[3]) - mg + OY) - 1) / PC, y1 = Math.Min(H - 1, (int)Math.Ceiling(Math.Max(p[1], p[3]) + mg + OY) + 1) / PC;
+            for (int cy = y0; cy <= y1; cy++) for (int cx = x0; cx <= x1; cx++)
+            {
+                int ci = cy * pcw + cx; if (pathCells[ci] == null) pathCells[ci] = new List<double[]>(); pathCells[ci].Add(p);
+            }
+        }
+        var noPaths = new List<double[]>();
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
         {
             int i = y * W + x; byte k = 0;
-            int X = x - OX, Y = y - OY; if (IsWaterShape(X, Y)) k = 1;
+            int X = x - OX, Y = y - OY; if (WaterShape(X, Y)) k = 1;
             double pd = PlazaD(X, Y);
             if (pd < 1.0 + (Fbm(x * 0.08, y * 0.08, 5, 2) - 0.5) * 0.08) k = 2;
             else if (k == 0 && pd < 1.18) k = 4;
-            if (k == 0 || k == 4)
-                foreach (var p in paths)
+            if ((k == 0 || k == 4) && !noRoad[i])   // no road under a building that stays (the road ends at its wall)
+                foreach (var p in pathCells[(y / PC) * pcw + x / PC] ?? noPaths)
                 {
                     double mg = p[4] * 0.5 + 1;   // box reject: curved roads are many short segments
                     if (X < Math.Min(p[0], p[2]) - mg || X > Math.Max(p[0], p[2]) + mg || Y < Math.Min(p[1], p[3]) - mg || Y > Math.Max(p[1], p[3]) + mg) continue;
@@ -941,7 +1102,7 @@ public static class DotMapMaker
         }
         // rule: no dot-like specks. Land bits in the water (and puddles in the land) smaller than a minimum area are removed,
         // and land that is too thin to read (narrower than MinLandWidth) is eroded away.
-        RemoveSpecks();
+        Stage("kinds"); RemoveSpecks(); Stage("specks");
         // 2. distance to water for land (cheap brute within 6px)
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
         {
@@ -1032,43 +1193,16 @@ public static class DotMapMaker
         }
 
         // terrain is done: lock it to the palette and clean stray pixels before objects go on top
-        Quantize(); Downsample(); CleanOrphans();
-        BlendEdges(); CleanOrphans(); PathEdges();
+        Stage("paint");
+        Quantize(); Stage("quantize"); Downsample(); Stage("downsample"); CleanOrphans();
+        BlendEdges(); CleanOrphans(); PathEdges(); Stage("edges");
 
         // 4. objects (y-sorted). Pack sprites keep their own colours; my own drawing uses the terrain palette.
         var objs = new List<KeyValuePair<double, Action>>();
         FitBridgesToLand();   // planned on the raw water shape: stretch ends that ended up over water to the final shore
         foreach (var b in bridges) { var bb = b; objs.Add(new KeyValuePair<double, Action>(Math.Max(b[1], b[3]), () => DrawBridge(bb))); }
         // manor = the focal point: a compact walled castle cluster on the upper left, open ground around it
-        int mX = manorX, mY = manorY; objs.Add(new KeyValuePair<double, Action>(mY - 18, () => DrawCourt(mX - 29, mY - 18, mX + 29, mY + 18)));
-        var blds = new List<object[]>();
-        Action<string, int, int, int> AddB = (n, a, x, y) => blds.Add(new object[]{ n, a, x, y });
-        AddB("buildings/island_tower", 0, mX - 27, mY - 14); AddB("buildings/island_tower", 0, mX + 27, mY - 14);
-        AddB("buildings/warehouse", 0, mX, mY - 8);
-        AddB("buildings/central_keep", 0, mX, mY + 14);
-        AddB("buildings/island_tower", 0, mX - 27, mY + 20); AddB("buildings/island_tower", 0, mX + 27, mY + 20);
-        if (RandomLayout) { foreach (var g in genB) blds.Add(g); AddB("buildings/cottage_front", 0, mX - 20, mY + 44); AddB("buildings/cottage_angled", 45, mX + 6, mY + 50); AddB("buildings/warehouse", 0, mX + 30, mY + 44); }
-        else {
-        // houses gathered outside the gate along the road
-        AddB("buildings/cottage_front", 0, 52, 128); AddB("buildings/cottage_angled", 315, 76, 134); AddB("buildings/warehouse", 0, 96, 142);
-        AddB("buildings/cottage_front", 0, 30, 140); AddB("buildings/cottage_angled", 45, 56, 152); AddB("buildings/cottage_front", 0, 80, 158);
-        // lakeside village (bottom-left): tight cluster along the path down to the shore
-        int[][] vil = { new[]{ 118, 286 }, new[]{ 132, 298 }, new[]{ 150, 290 }, new[]{ 168, 300 }, new[]{ 144, 272 }, new[]{ 162, 262 }, new[]{ 180, 276 }, new[]{ 196, 292 }, new[]{ 186, 256 }, new[]{ 210, 268 }, new[]{ 104, 300 }, new[]{ 224, 290 } };
-        string[] vn = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/cottage_angled", "buildings/sawmill_repaired", "buildings/cottage_front", "buildings/cottage_front", "buildings/cottage_angled", "buildings/coastal_outbuilding", "buildings/cottage_front" };
-        for (int k = 0; k < vil.Length; k++) AddB(vn[k], (k % 4 == 1) ? 315 : 0, vil[k][0], vil[k][1]);
-        AddB("buildings/island_tower", 0, 578, 48); AddB("buildings/coastal_outbuilding", 0, 594, 52);
-        AddB("buildings/cottage_front", 0, 598, 262); AddB("buildings/sawmill_damaged", 45, 620, 248); AddB("buildings/cottage_angled", 0, 588, 300); AddB("buildings/cottage_front", 0, 612, 292);
-        // hamlets in the extended area
-        int[][] north = { new[]{ 340, -110 }, new[]{ 362, -100 }, new[]{ 384, -112 }, new[]{ 318, -96 }, new[]{ 404, -96 } };
-        foreach (var v in north) AddB(Hash(v[0], v[1], 3) < 0.5 ? "buildings/cottage_front" : "buildings/cottage_angled", 0, v[0], v[1]);
-        AddB("buildings/island_tower", 0, 455, -120);
-        int[][] southE = { new[]{ 430, 452 }, new[]{ 452, 462 }, new[]{ 476, 450 }, new[]{ 444, 476 }, new[]{ 470, 480 }, new[]{ 498, 468 } };
-        foreach (var v in southE) AddB(Hash(v[0], v[1], 4) < 0.6 ? "buildings/cottage_front" : "buildings/warehouse", 0, v[0], v[1]);
-        AddB("buildings/sawmill_repaired", 0, 520, 448);
-        int[][] west = { new[]{ -70, 160 }, new[]{ -50, 172 }, new[]{ -88, 180 } };
-        foreach (var v in west) AddB("buildings/cottage_front", 0, v[0], v[1]);
-        AddB("buildings/coastal_outbuilding", 0, 700, 350); AddB("buildings/cottage_angled", 45, 724, 330);
-        }
+        objs.Add(new KeyValuePair<double, Action>(mY - 18, () => DrawCourt(mX - 29, mY - 18, mX + 29, mY + 18)));
         foreach (var bd in blds) { var o = bd; objs.Add(new KeyValuePair<double, Action>((int)o[3], () => Stamp((string)o[0], (int)o[1], (int)o[2], (int)o[3], true))); }
         Func<double, double, bool> nearHouse = (x, y) => { foreach (var o in blds) { int bx2 = (int)o[2], by2 = (int)o[3]; if (Math.Abs(x - bx2) < 13 && y > by2 - 16 && y < by2 + 5) return true; } return false; };
         Func<double, double, bool> nearPath = (x, y) =>
@@ -1096,10 +1230,13 @@ public static class DotMapMaker
             props.Add(new object[]{ nm, Angles[rnd.Next(8)], x, y });
         }
         props.Clear(); // rule: only buildings and trees as objects
-        foreach (var pr in props) { var o = pr; int fx = (int)o[2], fy = (int)o[3]; if (fx < 0 || fy < 0 || fx >= 640 || fy >= 360 || kind[(fy / 2) * W + fx / 2] == 1) continue; objs.Add(new KeyValuePair<double, Action>(fy, () => Stamp((string)o[0], (int)o[1], fx, fy, ((string)o[0]).StartsWith("props")))); }
+        foreach (var pr in props) { var o = pr; int fx = (int)o[2], fy = (int)o[3]; if (fx < 0 || fy < 0 || fx >= 640 || fy >= 360 || kind[(fy / 2) * W + fx / 2] == 1) continue; objs.Add(new KeyValuePair<double, Action>(fy, () => Stamp((string)o[0], (int)o[1], fx, fy, ((string)o[0]).StartsWith("props", StringComparison.Ordinal)))); }
 
         // trees (trial 4 look): dense jittered grid with a density mask; species from the clustered autumn field
         var trees = new List<double[]>();
+        // building boxes for the yard rule, worked out once (not per tree candidate)
+        int nb0 = blds.Count; var yL = new int[nb0]; var yR = new int[nb0]; var yT = new int[nb0]; var yB = new int[nb0];
+        for (int q = 0; q < nb0; q++) { int hw, up, down; HouseBox((string)blds[q][0], out hw, out up, out down); int bx = (int)blds[q][2], by = (int)blds[q][3]; yL[q] = bx - hw; yR[q] = bx + hw; yT[q] = by - up; yB[q] = by + down; }
         for (int gy = -OY - 8; gy < MapH - OY + 8; gy += 8) for (int gx = -OX - 8; gx < MapW - OX + 8; gx += 8)
         {
             double x = gx + rnd.NextDouble() * 8, y = gy + rnd.NextDouble() * 8;
@@ -1114,7 +1251,13 @@ public static class DotMapMaker
             if (InField((int)x, (int)y) || nearPath(x, y) || focalClear(x, y)) continue;
             // houses keep a yard: no tree within 3 px of a building's box, and up to 18 px away the chance rises from 0
             // to full, so the trees thin out toward the houses instead of growing into them
-            double hd = 1e9; foreach (var o in blds) { double d = HouseBoxDist(x, y, (string)o[0], (int)o[2], (int)o[3]); if (d < hd) hd = d; }
+            double hd = 1e9;
+            for (int q = 0; q < nb0; q++)
+            {
+                double dx = Math.Max(0, Math.Max(yL[q] - x, x - yR[q])), dy = Math.Max(0, Math.Max(yT[q] - y, y - yB[q]));
+                if (dx >= 18 || dy >= 18) continue;   // 18 px or more away: no effect on the chance
+                double d = Math.Sqrt(dx * dx + dy * dy); if (d < hd) hd = d;
+            }
             if (hd < 3) continue;
             if (hd < 18) want *= (hd - 3) / 15;
             if (rnd.NextDouble() < want) trees.Add(new[]{ x, y });
@@ -1128,21 +1271,24 @@ public static class DotMapMaker
         }
         SortNetFx(objs, (p, q) => p.Key.CompareTo(q.Key));   // same tie order in every host (see SortNetFx)
         foreach (var o in objs) o.Value();
+        Stage("objects");
         OutlineClusters(110); // trial 4: one outline around each clump of objects, none inside
-        
+        Stage("outline");
         InnerShade();
         ToneMatch(); // test: shift water / trees / ground toward the game's current background colours
         if (PaletteRule) ReducePalette(0); // fixed palette rule: terrain 24 + trees 36, building colours kept
-        Save(System.IO.Path.Combine(outDir, "lake_map_sharp_3x.png"), 6);
-        SaveLayers(outDir);
+        Stage("palette");
+        if (Previews && Has3xPreviews) Save(System.IO.Path.Combine(outDir, "lake_map_sharp_3x.png"), 6);
+        SaveLayers(outDir); Stage("layers");
         if (Focus) FocusBlur();
-        SaveLights(outDir); SaveCloudData(outDir); SaveConditions(outDir);
+        SaveLights(outDir); Stage("lights"); SaveCloudData(outDir); if (Previews) SaveConditions(outDir); Stage("clouds");
         var houses = blds;
 
         var dir = outDir;   // the image adapter creates the folder on its first save
         Save(System.IO.Path.Combine(dir, "lake_map_native.png"), 1);
         Save(System.IO.Path.Combine(dir, "lake_map_1x.png"), 2);
-        Save(System.IO.Path.Combine(dir, "lake_map_3x.png"), 6);
+        if (Previews && Has3xPreviews) Save(System.IO.Path.Combine(dir, "lake_map_3x.png"), 6);
+        Stage("saved");
         return "colors " + ColorCount() + ", ok " + trees.Count + " trees, " + houses.Count + " buildings";
     }
 
@@ -1194,7 +1340,7 @@ public static class DotMapMaker
         for (int k = 1; k <= 6 && fy + k < H; k++) if (fx >= 0 && fx < W && fy + k >= 0 && kind[(fy + k) * W + fx] == 1) { waterBelow = k; break; }
         if (waterBelow > 0)
         {
-            int[] refl = name.StartsWith("buildings") ? new[]{ Water[3], Water[4], C("#5f6a78") } : new[]{ Water[0], Water[1], C("#2f3f3c"), C("#34403f") };
+            int[] refl = name.StartsWith("buildings", StringComparison.Ordinal) ? new[]{ Water[3], Water[4], C("#5f6a78") } : new[]{ Water[0], Water[1], C("#2f3f3c"), C("#34403f") };
             int rc = refl[(int)(Hash(x, y, 97) * refl.Length) % refl.Length];
             for (int sy = 0; sy <= 23; sy++) for (int sx = 0; sx < s.w; sx++)
             {
@@ -1215,12 +1361,14 @@ public static class DotMapMaker
                 if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue; int i = ty * W + tx;
                 if (!stamped[i]) { px[i] = Darker(px[i]); sunShadow[i] = true; }
             }
+        bool isBld = name.StartsWith("buildings", StringComparison.Ordinal), isVeg = name.StartsWith("vegetation", StringComparison.Ordinal);
+        bool isTree = name.StartsWith("vegetation/tree", StringComparison.Ordinal);   // asked once, not per pixel
         for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
         {
             int c = s.p[sy * s.w + sx]; if (c == 0) continue;
             int tx = ox + sx, ty = oy + sy; if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
-            if (Variant != 0 && name.StartsWith("vegetation")) c = Tint(c, Variant);
-            if (name.StartsWith("vegetation/tree"))
+            if (Variant != 0 && isVeg) c = Tint(c, Variant);
+            if (isTree)
             {
                 // crown volume that survives overlap: lit rim on the upper-left, shaded rim along the bottom
                 bool up = sy == 0 || s.p[(sy - 1) * s.w + sx] == 0, left = sx == 0 || s.p[sy * s.w + sx - 1] == 0;
@@ -1230,10 +1378,10 @@ public static class DotMapMaker
                 else if (down2) c = Lift(c, 0.8);
             }
             px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; objId[ty * W + tx] = curObj; AddSpriteCol(c);
-            if (name.StartsWith("buildings")) { bldCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == WindowCol) { windows.Add(ty * W + tx); windowAng.Add(angle); windowObj.Add(curObj); } }
-            else if (name.StartsWith("vegetation/tree")) treeMask[ty * W + tx] = true;
+            if (isBld) { bldCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == WindowCol) { windows.Add(ty * W + tx); windowAng.Add(angle); windowObj.Add(curObj); } }
+            else if (isTree) treeMask[ty * W + tx] = true;
         }
-        if (name.StartsWith("buildings"))
+        if (isBld)
         {
             // footprint on screen (native px) for the side/back window lights
             int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
@@ -1243,6 +1391,9 @@ public static class DotMapMaker
     }
     static List<int[]> bRects = new List<int[]>(); // x0,y0,x1,y1,seed,owner object id
     public static bool StaticClouds = false;
+    // false: skip the pictures only people look at (3x previews, night/rain previews, the 16 condition shots and their
+    // grid). Nothing else depends on them; the live Unity viewer draws time and weather in the shader instead.
+    public static bool Previews = true;
     // ---------- moving clouds (game side): water mask + a tileable cloud texture ----------
     // The clouds themselves are never drawn. The game scrolls cloud_tile over the map: on land it darkens (shadow),
     // on water (mask) it lightens faintly (reflection). Both use the same texture, so shadow and reflection move together.
@@ -1358,14 +1509,17 @@ public static class DotMapMaker
         var sb = new System.Text.StringBuilder();
         sb.Append("# Dot Map Maker object layer: native px, origin = top-left of the map. Draw the terrain, then the objects by order.\n");
         sb.Append("# x,y,w,h = the object's box on the map; atlasX,atlasY = the same box in layer_objects_atlas.png; footX,footY = where it stands.\n");
-        sb.Append("order,kind,name,angle,variant,x,y,w,h,footX,footY,atlasX,atlasY\n");
+        sb.Append("# group: manor = a building of the manor (its court, towers, keep and hall), house = any other building, tree.\n");
+        sb.Append("order,kind,name,angle,variant,x,y,w,h,footX,footY,atlasX,atlasY,group\n");
         for (int k = 1; k <= n; k++)
         {
             if (bx1[k] < 0) continue; var o = objInfos[k - 1];
-            string kindName = o.name.StartsWith("buildings") ? "building" : o.name.StartsWith("vegetation") ? "tree" : "object";
+            string kindName = o.name.StartsWith("buildings", StringComparison.Ordinal) ? "building" : o.name.StartsWith("vegetation", StringComparison.Ordinal) ? "tree" : "object";
+            int cxm = o.footX * 2 - OX, cym = o.footY * 2 - OY;   // foot in core px
+            string group = kindName != "building" ? kindName : (Math.Abs(cxm - manorX) <= 31 && cym >= manorY - 20 && cym <= manorY + 24) ? "manor" : "house";
             sb.Append(k).Append(',').Append(kindName).Append(',').Append(o.name).Append(',').Append(o.angle).Append(',').Append(o.variant).Append(',')
               .Append(bx0[k]).Append(',').Append(by0[k]).Append(',').Append(bx1[k] - bx0[k] + 1).Append(',').Append(by1[k] - by0[k] + 1).Append(',')
-              .Append(o.footX).Append(',').Append(o.footY).Append(',').Append(ax[k]).Append(',').Append(ay[k]).Append('\n');
+              .Append(o.footX).Append(',').Append(o.footY).Append(',').Append(ax[k]).Append(',').Append(ay[k]).Append(',').Append(group).Append('\n');
         }
         Img.SaveText(System.IO.Path.Combine(dir, "layer_objects.csv"), sb.ToString());
     }
@@ -1769,7 +1923,7 @@ public static class DotMapMaker
         for (int y = 0; y < H * 2; y++) for (int x = 0; x < W * 2; x++) { double v = I[(y / 2) * W + x / 2]; lights[y * W * 2 + x] = ((int)(v * 255) << 24) | (warm & 0xFFFFFF); }
         Img.Save(System.IO.Path.Combine(dir, "lake_map_lights_1x.png"), W * 2, H * 2, lights);
         // previews: the map darkened, then lit by the light map (surfaces keep their own texture, tinted warm)
-        foreach (var mode in new[] { "rain", "night" })
+        if (Previews) foreach (var mode in new[] { "rain", "night" })
         {
             double dark = mode == "rain" ? 0.42 : 0.62; int tint = mode == "rain" ? C("#1e2836") : C("#0d1222"); double li = mode == "rain" ? 0.85 : 1.0;
             var outPx = new int[W * H];
@@ -1850,7 +2004,7 @@ public static class DotMapMaker
                 if (desat > 0) { int l = (R(c) * 30 + G(c) * 59 + B(c) * 11) / 100; c = Mix(c, unchecked((int)0xFF000000) | (l << 16) | (l << 8) | l, desat); }
                 if (tAmt[ti] > 0) c = Mix(c, tTint[ti], tAmt[ti]);
                 double dark = Math.Min(0.8, tDark[ti] + wDark); if (dark > 0) c = Mix(c, ti == 3 ? tTint[3] : C("#1e2836"), dark);
-                if (wth == "mist") { int band = Math.Min(3, (H - y) / (H / 4)); c = Mix(c, ti == 3 ? C("#2a3242") : C("#a3abb5"), 0.12 + band * 0.08); }
+                if (wth == "mist") c = Mix(c, ti == 3 ? C("#2a3242") : C("#a3abb5"), MistAmount(x, y));
                 if (v > 0)
                 {
                     int c0 = sunless[j];
@@ -1905,6 +2059,15 @@ public static class DotMapMaker
                 if (hit) return 2;
             }
         return 0;
+    }
+    // Stepped mist, thicker toward the top of the map (farther away): six steps from 0.12 to 0.36. The step edges wander
+    // with low noise like fog banks; they used to be four straight rows and the map looked cut across where they met.
+    // DotMap/Atmosphere repeats this live (its own noise, drifting with the wind): change both together.
+    static double MistAmount(int x, int y)
+    {
+        double t = (H - y) / (double)H + (Fbm(x * 0.012, y * 0.03, 61, 3) - 0.5) * 0.35;
+        int band = Math.Max(0, Math.Min(5, (int)Math.Floor(t * 6)));
+        return 0.12 + band * 0.048;
     }
     static bool TreeTop(int i) { return stamped[i] && treeMask[i]; }
     static bool bldPix(int i) { return stamped[i] && !treeMask[i] && bldCols.Contains(px[i]); }
@@ -2026,7 +2189,7 @@ public static class DotMapMaker
             while (stack.Count > 0)
             {
                 int j = stack.Pop(); a++; int jx = j % W, jy = j / W;
-                if (!bld && objId[j] > 0 && objInfos[objId[j] - 1].name.StartsWith("buildings")) bld = true;
+                if (!bld && objId[j] > 0 && objInfos[objId[j] - 1].name.StartsWith("buildings", StringComparison.Ordinal)) bld = true;
                 for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
                 {
                     int nx = jx + dx, ny = jy + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;

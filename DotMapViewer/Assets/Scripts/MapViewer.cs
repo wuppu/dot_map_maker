@@ -12,12 +12,12 @@ public class MapViewer : MonoBehaviour
     static readonly string[] First = { "lake_map_1x", "lake_map_night_preview_1x", "lake_map_rain_preview_1x" };
     static readonly string[] Times = { "morning", "day", "dusk", "night" };
     static readonly string[] Weathers = { "sunny", "cloudy", "rain", "mist" };
-    static readonly int[] Zooms = { 1, 2, 3, 4, 6, 8 };   // screen pixels per native map pixel
+    static readonly int[] Zooms = { 1, 2, 3, 4, 5, 6, 8, 10, 12 };   // screen pixels per native map pixel (12: a small map still fills a 4K screen or a tall phone)
 
     public int index;
     int zoomIndex = -1;          // -1 = fit to screen
     Vector2 pan;
-    bool showHelp = true;
+    bool showHelp = false;   // developer text (status and keys): hidden by default, H shows it
     SpriteRenderer sr;
     readonly List<Sprite> maps = new List<Sprite>();
 
@@ -43,6 +43,14 @@ public class MapViewer : MonoBehaviour
     public Texture2D CloudFrame(int i, float t) { forceAnimate = true; index = i; cloudTime = t; Show(); return animating ? outTex : null; }
     bool[] water; byte[] cloud;              // top-down, native resolution
     Color32[] basePx, outPx; Texture2D outTex; Sprite outSprite; Mode mode; bool animating;
+    // the moving-cloud frame is made here (not an asset): freed when the map size changes and when the viewer goes
+    void FreeCloudFrame()
+    {
+        if (outSprite != null) { if (Application.isPlaying) Destroy(outSprite); else DestroyImmediate(outSprite); }
+        if (outTex != null) { if (Application.isPlaying) Destroy(outTex); else DestroyImmediate(outTex); }
+        outSprite = null; outTex = null;
+    }
+    void OnDestroy() { FreeCloudFrame(); FreeGenerated(); }
 
     // ---- generate in Play mode (G): runs the generator package in memory, no files ----
     [Tooltip("G 키로 Play 중에 새 맵을 만들 때 쓰는 설정 (seed는 매번 무작위)")]
@@ -105,13 +113,56 @@ public class MapViewer : MonoBehaviour
         generatedObjects.Clear(); generated = false;
     }
 
-    void GenerateNow()
+    void GenerateNow() { runtimeOptions.seed = Random.Range(1, 100000); GenerateWith(runtimeOptions); }
+
+    /// <summary>The last generation's result line ("" before any), for the settings window.</summary>
+    public string GenerationStatus => genStatus;
+
+    /// <summary>Make a new map in memory with these options (the settings window) and show it; the camera goes back to
+    /// the start view.</summary>
+    /// <summary>A map is being made in the background (Play mode): the current one stays until the new one is ready.</summary>
+    public bool IsGenerating => job != null;
+    /// <summary>The background build's last finished step (for a progress line), "" when none runs.</summary>
+    public string GenerationStage => job != null ? job.Stage : "";
+    DotMapUnity.Job job; float jobStart;
+
+    public void GenerateWith(DotMapUnity.Options o)
     {
-        runtimeOptions.seed = Random.Range(1, 100000);
+        if (job != null) return;   // one at a time
+        runtimeOptions = o;
         if (string.IsNullOrEmpty(runtimeOptions.packDir)) runtimeOptions.packDir = DotMapPaths.PackDir;
+        DotMapPaths.PreparePack();   // Android: unpack the sprite pack from the APK the first time
+        // in the app (objects view) only the day map and the layers; the flat viewer alone browses the previews
+        var keep = objectsMode && ObjectsView() != null ? (System.Func<string, bool>)DotMapUnity.AppOutputs : DotMapUnity.ViewerOutputs;
         try
         {
-            var r = DotMapUnity.Generate(runtimeOptions, null, DotMapUnity.ViewerOutputs);
+            if (Application.isPlaying)
+            {
+                // in the background: clock, camera, people and weather keep going; Update picks the result up
+                job = DotMapUnity.GenerateAsync(runtimeOptions, keep); jobStart = Time.realtimeSinceStartup;
+                genStatus = "만드는 중…";
+                return;
+            }
+            var r = DotMapUnity.Generate(runtimeOptions, null, keep); lastSeconds = (float)r.seconds; ApplyGenerated(r);
+        }
+        catch (System.Exception ex) { job = null; genStatus = "생성 실패: " + ex.Message; Debug.LogException(ex); }
+    }
+
+    void PollJob()
+    {
+        if (job == null || !job.Update()) return;
+        var j = job; job = null;
+        if (j.error != null) { genStatus = "생성 실패: " + j.error.Message; if (!(j.error is System.OperationCanceledException)) Debug.LogException(j.error); return; }
+        lastSeconds = (float)j.result.seconds;
+        try { ApplyGenerated(j.result); }
+        catch (System.Exception ex) { genStatus = "생성 실패: " + ex.Message; Debug.LogException(ex); }
+    }
+    void OnDisable() { if (job != null) { job.Cancel(); job = null; } }
+
+    void ApplyGenerated(DotMapUnity.Result r)
+    {
+        zoomIndex = -1; pan = Vector2.zero;
+        {
             var layers = DotMapUnity.LayersFrom(r);
             // layer-only textures go to the objects view; the rest (flat maps, cloud data) to the flat viewer
             var layerTex = new List<Texture2D>();
@@ -123,8 +174,10 @@ public class MapViewer : MonoBehaviour
             Show();
             genStatus = "Play 중 생성: seed " + runtimeOptions.seed + " (" + r.seconds.ToString("0.0") + "초)";
         }
-        catch (System.Exception ex) { genStatus = "생성 실패: " + ex.Message; Debug.LogException(ex); }
     }
+    /// <summary>Seconds the last (or running) generation took.</summary>
+    public float GenerationSeconds => job != null ? Time.realtimeSinceStartup - jobStart : lastSeconds;
+    float lastSeconds;
 
     void LoadCloudData(Texture2D m, Texture2D c)
     {
@@ -141,6 +194,10 @@ public class MapViewer : MonoBehaviour
     // ---- objects mode: the day map as terrain + one GameObject per building and tree (MapObjectsView) ----
     [Tooltip("낮 지도를 건물·나무 오브젝트로 보여 줘요 (Play 중 L 키로 전환)")]
     public bool objectsMode = true;
+    /// <summary>Dragging, the wheel and pinching move the camera only while this is on (DotMapAppUI turns it off
+    /// while the clock face is up).</summary>
+    [System.NonSerialized] public bool userCanMove = true;
+    float lastPress = -1; Vector2 lastPressAt;   // for the double click / double tap
     MapObjectsView objectsView;
     SpriteRenderer overlaySr;   // clouds drawn over the objects (alpha), when the map is shown as objects
     bool overlay;
@@ -200,7 +257,8 @@ public class MapViewer : MonoBehaviour
             basePx[y * NW + x] = src[(th - 1 - y * th / NH) * tw + x * tw / NW];
         if (outTex == null || outTex.width != NW || outTex.height != NH)
         {
-            outTex = new Texture2D(NW, NH, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+            FreeCloudFrame();   // a map of another size: let the old frame go before making the new one
+            outTex = new Texture2D(NW, NH, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave };
             outSprite = Sprite.Create(outTex, new Rect(0, 0, NW, NH), new Vector2(0.5f, 0.5f), 1f, 0, SpriteMeshType.FullRect);
             outPx = new Color32[NW * NH];
         }
@@ -212,6 +270,7 @@ public class MapViewer : MonoBehaviour
     bool wasPlaying;
     void Update()
     {
+        PollJob();
         // Enter Play Mode Options can skip the domain and scene reload, so OnEnable does not run again on Play:
         // pick up the switch between edit and play mode here.
         if (Application.isPlaying != wasPlaying)
@@ -284,23 +343,68 @@ public class MapViewer : MonoBehaviour
         return best;
     }
 
-    int Zoom => zoomIndex < 0 ? FitZoom() : Zooms[zoomIndex];
+    // the smallest zoom at which the map covers the whole screen (the app's look: no empty bars on PC, phone portrait
+    // or landscape alike); the biggest zoom if none does
+    int CoverZoom()
+    {
+        foreach (var z in Zooms) if (NW * z >= Screen.width && NH * z >= Screen.height) return z;
+        return Zooms[Zooms.Length - 1];
+    }
+    [Tooltip("처음 화면: 맵이 화면을 꽉 채워요 (끄면 맵 전체가 보이게). 줄이면 맵 전체가 보이는 배율까지 내려가고, 가장자리 너머로는 끌리지 않아요")] public bool fillScreen = true;
+    // the zoom in use: the start view covers the screen; zooming out goes down to the one that shows the whole map
+    // (the map then sits centred), never below; rotating a phone or resizing a window re-checks both
+    int Zoom
+    {
+        get
+        {
+            if (zoomIndex < 0) return fillScreen ? CoverZoom() : FitZoom();
+            return Mathf.Max(FitZoom(), Zooms[zoomIndex]);
+        }
+    }
+
+    // keep the view on the map: no panning past its edges, with a one-pixel margin for the texel snapping of
+    // DotMapPixelCamera (when the map is smaller than the screen it stays centred)
+    void ClampPan(int z)
+    {
+        float hx = Mathf.Max(0, NW / 2f - Screen.width / (2f * z) - 1f), hy = Mathf.Max(0, NH / 2f - Screen.height / (2f * z) - 1f);
+        pan.x = Mathf.Clamp(pan.x, -hx, hx); pan.y = Mathf.Clamp(pan.y, -hy, hy);
+    }
+
+    // two fingers: spread to zoom in, pinch to zoom out (one step per 25 %)
+    float pinchBase;
+    void Pinch()
+    {
+        if (Input.touchCount != 2) { pinchBase = 0; return; }
+        float d = Vector2.Distance(Input.GetTouch(0).position, Input.GetTouch(1).position);
+        if (pinchBase <= 0) { pinchBase = d; return; }
+        if (d > pinchBase * 1.25f) { StepZoom(1); pinchBase = d; }
+        else if (d < pinchBase * 0.8f) { StepZoom(-1); pinchBase = d; }
+    }
 
     void LateUpdate()
     {
         var cam = Camera.main; if (cam == null) return;
+        // draw at map resolution and scale up (DotMapPixelCamera): lighter on PC and mobile; scenes and builds made
+        // before it existed get it here
+        if (cam.GetComponent<DotMapPixelCamera>() == null) cam.gameObject.AddComponent<DotMapPixelCamera>();
+        if (GetComponent<DotMapClock>() == null) gameObject.AddComponent<DotMapClock>();   // the pixel clock (C: time, V: weather)
+        if (GetComponent<DotMapAppUI>() == null) gameObject.AddComponent<DotMapAppUI>();   // clock face / explore / settings
+        if (Application.isPlaying && userCanMove) Pinch();
         int z = Zoom;
+        ClampPan(z);
         cam.orthographic = true;
         cam.orthographicSize = Screen.height / (2f * z);
-        // snap so every map pixel lands on whole screen pixels
+        // snap so every map pixel lands on whole screen pixels (toward the centre, so the snap never steps past an edge)
         float px = 1f / z;
-        cam.transform.position = new Vector3(Mathf.Round(pan.x / px) * px, Mathf.Round(pan.y / px) * px, -10f);
+        cam.transform.position = new Vector3(SnapIn(pan.x, px), SnapIn(pan.y, px), -10f);
     }
+    static float SnapIn(float v, float step) { return (v < 0 ? Mathf.Ceil(v / step) : Mathf.Floor(v / step)) * step; }
 
     void StepZoom(int dir)
     {
         int cur = System.Array.IndexOf(Zooms, Zoom);
-        zoomIndex = Mathf.Clamp(cur + dir, 0, Zooms.Length - 1);
+        int min = System.Array.IndexOf(Zooms, FitZoom());   // zoom out until the whole map shows, no further
+        zoomIndex = Mathf.Clamp(cur + dir, Mathf.Max(0, min), Zooms.Length - 1);
     }
 
     void OnGUI()
@@ -315,7 +419,7 @@ public class MapViewer : MonoBehaviour
                 case KeyCode.LeftArrow: case KeyCode.A: index--; Show(); e.Use(); break;
                 case KeyCode.Equals: case KeyCode.KeypadPlus: StepZoom(1); e.Use(); break;
                 case KeyCode.Minus: case KeyCode.KeypadMinus: StepZoom(-1); e.Use(); break;
-                case KeyCode.F: zoomIndex = -1; pan = Vector2.zero; e.Use(); break;
+                case KeyCode.F: zoomIndex = -1; pan = Vector2.zero; e.Use(); break;   // back to the start view: the map filling the screen, centred
                 case KeyCode.H: showHelp = !showHelp; e.Use(); break;
                 case KeyCode.P: cloudsMoving = !cloudsMoving; e.Use(); break;
                 case KeyCode.G: GenerateNow(); e.Use(); break;
@@ -327,13 +431,31 @@ public class MapViewer : MonoBehaviour
                 case KeyCode.W: if (Atm() != null) Atm().weather = (DotMapAtmosphere.Weather)(((int)Atm().weather + 1) % 4); e.Use(); break;
                 case KeyCode.Y: if (Atm() != null) Atm().effectsOn = !Atm().effectsOn; e.Use(); break;
                 case KeyCode.M: MoveRandomBuilding(); e.Use(); break;
-                case KeyCode.J: { var wk = Walkers(); if (wk != null) wk.count = wk.count > 0 ? 0 : 14; e.Use(); break; }
-                case KeyCode.K: { var wk = Walkers(); if (wk != null) wk.count = Mathf.Min(200, wk.count + 10); e.Use(); break; }
+                case KeyCode.J:   // people on (one per house) / off
+                {
+                    var wk = Walkers();
+                    if (wk != null) { bool on = wk.everyHouse || wk.count > 0; wk.everyHouse = !on; wk.count = 0; }
+                    e.Use(); break;
+                }
+                case KeyCode.K:   // set the number by hand: 10 more each press, at most one per house
+                {
+                    var wk = Walkers();
+                    if (wk != null) { int n = wk.WalkerCount; wk.everyHouse = false; wk.count = n >= wk.MaxWalkers ? 10 : Mathf.Min(wk.MaxWalkers, n + 10); }
+                    e.Use(); break;
+                }
             }
         }
-        else if (e.type == EventType.ScrollWheel) { StepZoom(e.delta.y < 0 ? 1 : -1); e.Use(); }
-        else if (e.type == EventType.MouseDrag && e.button == 0) { int z = Zoom; pan.x -= e.delta.x / z; pan.y += e.delta.y / z; e.Use(); }
+        else if (e.type == EventType.MouseDown && e.button == 0 && userCanMove)
+        {
+            // a double click (or double tap: two presses within 0.35 s and 30 px) brings back the start view
+            float now = Time.realtimeSinceStartup;
+            if (now - lastPress < 0.35f && (e.mousePosition - lastPressAt).sqrMagnitude < 30f * 30f) { zoomIndex = -1; pan = Vector2.zero; lastPress = -1; e.Use(); }
+            else { lastPress = now; lastPressAt = e.mousePosition; }
+        }
+        else if (e.type == EventType.ScrollWheel && userCanMove) { StepZoom(e.delta.y < 0 ? 1 : -1); e.Use(); }
+        else if (e.type == EventType.MouseDrag && e.button == 0 && userCanMove) { int z = Zoom; pan.x -= e.delta.x / z; pan.y += e.delta.y / z; e.Use(); }
 
+        if (!showHelp) return;   // the app's face is the clock; the developer text shows on H
         string name = maps.Count > 0 ? maps[index].name : "(Assets/Resources/Maps 가 비어 있어요)";
         string text = (index + 1) + " / " + maps.Count + "   " + name + "   x" + Zoom;
         if (overlay)
@@ -360,8 +482,8 @@ public class MapViewer : MonoBehaviour
         if (!string.IsNullOrEmpty(genStatus)) text += "\n" + genStatus;
         if (showHelp)
         {
-            text += "\n←/→ 맵 바꾸기   휠 · +/- 확대   드래그 이동   F 맞춤   G 새 맵 만들기   L 오브젝트/한 장   H 도움말 숨기기";
-            text += overlay ? "\nT 시간 흐름/멈춤   [ ] 1시간 앞뒤   W 날씨 바꾸기   Y 시간·날씨 효과 켜기/끄기   M 건물 하나 옮기기 (불빛이 따라와요)\nJ 사람 켜기/끄기   K 사람 10명 더" : "\nP 구름 멈춤/재생";
+            text += "\n←/→ 맵 바꾸기   휠 · +/- 확대   드래그 이동   F · 더블 클릭 처음 화면   G 새 맵 만들기   L 오브젝트/한 장   H 개발용 글자 숨기기/보기";
+            text += overlay ? "\nT 시간 흐름/멈춤   [ ] 1시간 앞뒤   W 날씨 바꾸기   Y 시간·날씨 효과 켜기/끄기   M 건물 하나 옮기기 (불빛이 따라와요)\nJ 사람 켜기/끄기 (집마다 한 명)   K 사람 수 직접 (10명씩, 최대 집 수)   C 시간: 실제/게임   V 날씨: 실제/게임 (W는 게임 날씨일 때)" : "\nP 구름 멈춤/재생";
         }
         var style = new GUIStyle(GUI.skin.box) { alignment = TextAnchor.UpperLeft, fontSize = 14, padding = new RectOffset(10, 10, 6, 6) };
         style.normal.textColor = Color.white;

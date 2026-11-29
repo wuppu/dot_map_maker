@@ -8,7 +8,7 @@ using UnityEngine;
 // PowerShell build uses), writes the PNGs to <dot_map_maker>/out/unity and shows them in the viewer.
 public class DotMapGeneratorWindow : EditorWindow
 {
-    static readonly string[] SizeLabels = { "small (3~5채)", "medium (6~11채)", "large (12~19채)", "xlarge (20~29채)", "xxlarge (30~44채)", "huge 거대 (65~100채)", "mixed (마을마다 무작위)", "목록 (마을마다 지정)" };
+    static readonly string[] SizeLabels = { "small (3~5채)", "medium (6~11채)", "large (12~19채)", "xlarge (20~29채)", "xxlarge (30~44채)", "huge 거대 (65~100채)", "mixed (마을마다 무작위, 가끔 xxlarge·huge)", "목록 (마을마다 지정)" };
     static readonly string[] SizeValues = { "small", "medium", "large", "xlarge", "xxlarge", "huge", "mixed" };
     const string ListPattern = "^(small|medium|large|xlarge|xxlarge|huge|mixed)(,(small|medium|large|xlarge|xxlarge|huge|mixed))*$";
 
@@ -25,13 +25,15 @@ public class DotMapGeneratorWindow : EditorWindow
         public bool tone;
         public bool staticClouds;
         public int maxClump = 10;
-        public int mapMode = 0;                       // 0 = 1x, 1 = 1.5x, 2 = 2x, 3 = custom
+        public int mapMode = 0;                       // 0 = 1x, 1 = 1.5x, 2 = 2x, 3 = 3x, 4 = 4x, 5 = custom
+        public int mapVer = 1;                        // 0: saved before 3x/4x were added (custom was 3)
         public int mapWidth = 880, mapHeight = 900;   // custom canvas (world px)
     }
-    static readonly string[] MapLabels = { "기본 (880×900)", "1.5배 (1320×1350)", "2배 (1760×1800)", "직접 입력" };
-    static readonly int[,] MapSizes = { { 880, 900 }, { 1320, 1350 }, { 1760, 1800 } };
-    int MapW => o.mapMode < 3 ? MapSizes[o.mapMode, 0] : Mathf.Max(640, o.mapWidth);
-    int MapH => o.mapMode < 3 ? MapSizes[o.mapMode, 1] : Mathf.Max(360, o.mapHeight);
+    static readonly string[] MapLabels = { "기본 (880×900)", "1.5배 (1320×1350)", "2배 (1760×1800)", "3배 (2640×2700)", "4배 (3520×3600)", "직접 입력" };
+    static readonly int[,] MapSizes = { { 880, 900 }, { 1320, 1350 }, { 1760, 1800 }, { 2640, 2700 }, { 3520, 3600 } };
+    const int CustomMode = 5;
+    int MapW => o.mapMode < CustomMode ? MapSizes[o.mapMode, 0] : Mathf.Clamp(o.mapWidth, 640, DotMapMaker.MaxMapW);
+    int MapH => o.mapMode < CustomMode ? MapSizes[o.mapMode, 1] : Mathf.Clamp(o.mapHeight, 360, DotMapMaker.MaxMapH);
 
     Options o = new Options();
     string status = "";
@@ -44,8 +46,9 @@ public class DotMapGeneratorWindow : EditorWindow
     void OnEnable()
     {
         string json = EditorPrefs.GetString(PrefKey, "");
-        if (!string.IsNullOrEmpty(json)) { try { o.sizeVer = 0; JsonUtility.FromJsonOverwrite(json, o); } catch { } }
+        if (!string.IsNullOrEmpty(json)) { try { o.sizeVer = 0; o.mapVer = 0; JsonUtility.FromJsonOverwrite(json, o); } catch { } }
         if (o.sizeVer == 0) { if (o.sizeMode >= 5) o.sizeMode++; o.sizeVer = 1; }   // keep a saved "mixed" / "list" choice
+        if (o.mapVer == 0) { if (o.mapMode == 3) o.mapMode = CustomMode; o.mapVer = 1; }   // keep a saved "custom" choice
         if (!string.IsNullOrEmpty(o.makerDir) && !Directory.Exists(o.makerDir)) o.makerDir = "";   // a saved folder that moved: back to this repo
     }
 
@@ -103,14 +106,14 @@ public class DotMapGeneratorWindow : EditorWindow
         }
         o.noPlaza = EditorGUILayout.Toggle(new GUIContent("광장 없음", "가운데 돌 광장(게임 보드 자리)을 빼요"), o.noPlaza);
         o.mapMode = EditorGUILayout.Popup(new GUIContent("맵 크기", "캔버스 크기. 무작위 구성은 호수·마을이 넓이에 맞춰 늘어나요. 클수록 만드는 시간과 오브젝트가 늘어요"), o.mapMode, MapLabels);
-        if (o.mapMode == 3)
+        if (o.mapMode == CustomMode)
         {
             using (new EditorGUILayout.HorizontalScope())
             {
                 o.mapWidth = EditorGUILayout.IntField("가로 × 세로", o.mapWidth);
                 o.mapHeight = EditorGUILayout.IntField(o.mapHeight, GUILayout.Width(70));
             }
-            EditorGUILayout.HelpBox("짝수로 맞춰지고, 640×360보다 작으면 그 크기로 올라가요.", MessageType.None);
+            EditorGUILayout.HelpBox("짝수로 맞춰지고, 640×360 ~ 3520×3600(4배) 안으로 맞춰져요.", MessageType.None);
         }
         if (MapW * MapH > 880 * 900 * 2)
             EditorGUILayout.HelpBox("큰 맵이에요: 만드는 데 " + Mathf.RoundToInt(3f * MapW * MapH / (880f * 900f)) + "초쯤, 나무 오브젝트가 " + Mathf.RoundToInt(5f * MapW * MapH / (880f * 900f)) + "천 개쯤 생겨요.", MessageType.Info);

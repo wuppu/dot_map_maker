@@ -4,7 +4,8 @@ using System.Globalization;
 using UnityEngine;
 
 // Puts a generated map into the scene as objects:
-//   Terrain (sprite) -> Roads (sprite, the visible road pixels) -> one GameObject per building and tree (DotMapObject)
+//   Terrain (sprite) -> Roads (sprite, the visible road pixels) -> one GameObject per building (DotMapObject) and the
+//   trees merged into one mesh per run in a row (DotMapTrees; MergeTrees off: one GameObject per tree)
 //   + Road Network: one invisible GameObject per road/bridge segment (DotMapRoad, drawn in the Scene view).
 // Drawn in order they look exactly like the flat map. 1 unit = 1 native map pixel; the map is centred on the root.
 // With a material using "DotMap/Atmosphere" and a DotMapAtmosphere on the root, time of day and weather run live.
@@ -13,8 +14,14 @@ public static class DotMapLayers
     public class Entry
     {
         public int order, angle, variant, x, y, w, h, footX, footY, atlasX, atlasY;
-        public string kind, name;
+        public string kind, name, group;   // group: manor / house / tree ("" in tables made before it existed)
+        public int row;                    // foot row, set by Build (sortingOrder = 2 * row + 2)
+        public float localFootY;           // foot y in the map's local units, set by Build
     }
+
+    // Trees as merged meshes (DotMapTrees) instead of one GameObject each: far fewer objects, the same pixels; the trees
+    // can't be moved one by one then. Needs a material (the Atmosphere one); without it trees stay sprites.
+    public static bool MergeTrees = true;
 
     public class Layers
     {
@@ -37,6 +44,7 @@ public static class DotMapLayers
                 order = int.Parse(f[0]), kind = f[1], name = f[2], angle = int.Parse(f[3]), variant = int.Parse(f[4]),
                 x = int.Parse(f[5]), y = int.Parse(f[6]), w = int.Parse(f[7]), h = int.Parse(f[8]),
                 footX = int.Parse(f[9]), footY = int.Parse(f[10]), atlasX = int.Parse(f[11]), atlasY = int.Parse(f[12]),
+                group = f.Length > 13 ? f[13] : "",
             });
         }
         list.Sort((a, b) => a.order.CompareTo(b.order));
@@ -70,6 +78,8 @@ public static class DotMapLayers
 
     public static GameObject Build(Transform parent, Layers L, Material material, string rootName = "DotMap Map")
     {
+        var tw = System.Diagnostics.Stopwatch.StartNew(); var times = new System.Text.StringBuilder();
+        void Mark(string what) { times.Append(what).Append(' ').Append(tw.ElapsedMilliseconds).Append(" ms, "); tw.Restart(); }
         var root = new GameObject(rootName);
         root.transform.SetParent(parent, false);
         int mapW = L.terrain.width, mapH = L.terrain.height;
@@ -87,25 +97,72 @@ public static class DotMapLayers
         // 22,000). Objects therefore share one number per foot row (2 * row + 2; the odd numbers between are for walkers),
         // and inside a row their draw order is kept by z (later = nearer the camera), which Unity sorts by next.
         var groups = new Dictionary<string, Transform>();
+        Transform Group(string kind)
+        {
+            if (!groups.TryGetValue(kind, out var group))
+            {
+                var g = new GameObject(kind == "building" ? "Buildings" : kind == "tree" ? "Trees" : "Objects");
+                g.transform.SetParent(root.transform, false); group = g.transform; groups[kind] = group;
+            }
+            return group;
+        }
+        bool merge = MergeTrees && material != null && L.atlas != null;
+        DotMapTrees treeData = null; var run = new List<Entry>(); MaterialPropertyBlock block = null;
+        // one mesh for the trees waiting in `run` (same row, consecutive in draw order)
+        void Flush()
+        {
+            if (run.Count == 0) return;
+            if (treeData == null) treeData = Group("tree").gameObject.AddComponent<DotMapTrees>();
+            if (block == null) { block = new MaterialPropertyBlock(); block.SetTexture("_MainTex", L.atlas); block.SetFloat("_Ground", 0); }
+            var v = new Vector3[run.Count * 4]; var uv = new Vector2[run.Count * 4]; var tri = new int[run.Count * 6];
+            float aw = L.atlas.width, ah = L.atlas.height;
+            for (int i = 0; i < run.Count; i++)
+            {
+                var e = run[i]; var p = BoxPosition(e, mapW, mapH); var r = AtlasRect(e, L.atlas.height);
+                v[i * 4] = new Vector3(p.x, p.y); v[i * 4 + 1] = new Vector3(p.x + e.w, p.y); v[i * 4 + 2] = new Vector3(p.x, p.y + e.h); v[i * 4 + 3] = new Vector3(p.x + e.w, p.y + e.h);
+                uv[i * 4] = new Vector2(r.xMin / aw, r.yMin / ah); uv[i * 4 + 1] = new Vector2(r.xMax / aw, r.yMin / ah); uv[i * 4 + 2] = new Vector2(r.xMin / aw, r.yMax / ah); uv[i * 4 + 3] = new Vector2(r.xMax / aw, r.yMax / ah);
+                tri[i * 6] = i * 4; tri[i * 6 + 1] = i * 4 + 2; tri[i * 6 + 2] = i * 4 + 1; tri[i * 6 + 3] = i * 4 + 1; tri[i * 6 + 4] = i * 4 + 2; tri[i * 6 + 5] = i * 4 + 3;
+                treeData.trees.Add(e);
+            }
+            var mesh = new Mesh { name = "trees row " + run[0].row, hideFlags = HideFlags.DontSave };
+            if (v.Length > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            mesh.vertices = v; mesh.uv = uv; mesh.triangles = tri;   // triangles draw in this order: later trees on top
+            mesh.UploadMeshData(true);
+            treeData.meshes.Add(mesh);
+            var go = new GameObject("trees_" + run[0].order.ToString("00000") + "_x" + run.Count);
+            go.transform.SetParent(treeData.transform, false);
+            go.transform.localPosition = new Vector3(0, 0, -run[0].order * 1e-5f);   // between the buildings of its row, like the sprites
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var mr = go.AddComponent<MeshRenderer>(); mr.sharedMaterial = material; mr.sortingOrder = run[0].row * 2 + 2;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; mr.receiveShadows = false;
+            mr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off; mr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+            mr.SetPropertyBlock(block);
+            run.Clear();
+        }
         int row = -1, lastFoot = int.MinValue;
         if (L.atlas != null && L.objectsCsv != null)
             foreach (var e in ParseCsv(L.objectsCsv))
             {
                 if (e.footY != lastFoot) { row++; lastFoot = e.footY; }   // the generator draws top to bottom: rows only go down
-                if (!groups.TryGetValue(e.kind, out var group))
+                e.row = row; e.localFootY = mapH / 2f - e.footY;
+                if (merge && e.kind == "tree")
                 {
-                    var g = new GameObject(e.kind == "building" ? "Buildings" : e.kind == "tree" ? "Trees" : "Objects");
-                    g.transform.SetParent(root.transform, false); group = g.transform; groups[e.kind] = group;
+                    if (run.Count > 0 && run[0].row != row) Flush();
+                    run.Add(e); continue;
                 }
+                Flush();   // a building ends the run: it is drawn between the trees before and after it
+                var group = Group(e.kind);
                 var sp = Sprite.Create(L.atlas, AtlasRect(e, L.atlas.height), Vector2.zero, 1f, 0, SpriteMeshType.FullRect);
                 var sr = NewSprite(group, ObjectName(e), sp, row * 2 + 2, material);
                 var pos = BoxPosition(e, mapW, mapH); pos.z = -e.order * 1e-5f;   // same row: the later object is drawn on top
                 sr.transform.localPosition = pos;
                 var info = sr.gameObject.AddComponent<DotMapObject>();
-                info.kind = e.kind; info.spriteName = e.name; info.angle = e.angle; info.order = e.order; info.row = row;
+                info.kind = e.kind; info.spriteName = e.name; info.angle = e.angle; info.order = e.order; info.row = row; info.group = e.group;
                 info.foot = new Vector2(e.footX - mapW / 2f, mapH / 2f - e.footY);
                 info.boxSize = new Vector2Int(e.w, e.h); info.footInBox = new Vector2Int(e.footX - e.x, e.footY - e.y); info.atlasPos = new Vector2Int(e.atlasX, e.atlasY);
             }
+        Flush(); Mark("objects");
+        var fixedTrees = treeData != null ? treeData.trees : null;
 
         if (L.roadsCsv != null)
         {
@@ -126,6 +183,7 @@ public static class DotMapLayers
             }
         }
 
+        Mark("roads");
         if (material != null)
         {
             var atm = root.AddComponent<DotMapAtmosphere>();
@@ -136,15 +194,19 @@ public static class DotMapLayers
             {
                 var lights = root.AddComponent<DotMapLights>();
                 lights.atmosphere = atm;
-                lights.Init(root.GetComponentsInChildren<DotMapObject>(true), L.objectsOcc, L.terrainOcc, L.lightsCsv, mapW, mapH, L.atlas);
+                lights.Init(root.GetComponentsInChildren<DotMapObject>(true), L.objectsOcc, L.terrainOcc, L.lightsCsv, mapW, mapH, L.atlas, fixedTrees);
             }
         }
+        Mark("lights");
         // tiny people walking the roads (Play mode)
         var roadObjs = root.GetComponentsInChildren<DotMapRoad>(true);
         if (roadObjs.Length > 0)
-            root.AddComponent<DotMapWalkers>().Init(roadObjs, root.GetComponentsInChildren<DotMapObject>(true), material, L.waterMask);
+            root.AddComponent<DotMapWalkers>().Init(roadObjs, root.GetComponentsInChildren<DotMapObject>(true), material, L.waterMask, fixedTrees);
+        Mark("walkers"); LastBuildTimes = times.ToString();
         return root;
     }
+    /// <summary>How long the parts of the last Build took, in ms (for checks).</summary>
+    public static string LastBuildTimes = "";
 
     static SpriteRenderer NewSprite(Transform parent, string name, Sprite sprite, int order, Material material)
     {

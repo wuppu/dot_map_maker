@@ -1,0 +1,268 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+// The clock-and-weather face of the viewer: a big pixel clock at the top middle of the screen over the living map,
+// drawn from the letter and digit sprites in Assets/Resources/Clock (alpha1..26 = A..Z, alpha27..34 = ? ! = + - ( ) /,
+// alpha35..44 = 1..9,0, alpha45 = colon, day1..7 = MON..SUN, am_pm1/2 = AM/PM).
+//   HH:MM  (big)  ss / am        the time; seconds and AM/PM small beside it
+//   SUN NOV 29                   weekday and date
+//   SUNNY 12C                    the weather and, for the real weather, the temperature
+//   TIME REAL  WEATHER GAME      where each comes from (small)
+// Time and weather each come from the real world or from the game, chosen apart: C switches the time (a click on the
+// clock too), V the weather. Real time is the computer's clock; real weather is DotMapRealWeather (GPS or IP, Open-Meteo).
+// Game time is DotMapAtmosphere's own clock (its date counts from the day the app started); game weather is the map's.
+// With syncScene the scene follows the chosen sources: the light follows the real clock, the sky the real weather;
+// switching eases the scene's time over transitionSeconds (the short way round the clock) and the digits roll along.
+// Whole-number scales keep the pixels crisp; nothing is drawn if the sprites are missing.
+[ExecuteAlways]
+public class DotMapClock : MonoBehaviour
+{
+    public enum Source { Real, Game }
+    [Tooltip("시간: Real = 컴퓨터의 현재 시각, Game = 게임 시간 (C 키 / 시계 클릭)")] public Source timeSource = Source.Real;
+    [Tooltip("날씨: Real = 지금 있는 곳의 실제 날씨, Game = 게임 날씨 (V 키)")] public Source weatherSource = Source.Real;
+    [Tooltip("게임 화면의 시간·날씨도 고른 쪽을 따라요")] public bool syncScene = true;
+    [Tooltip("시간 출처를 바꿀 때 화면 시간이 흘러가듯 바뀌는 시간 (초). 0이면 바로 바뀌어요")] [Range(0, 6)] public float transitionSeconds = 2f;
+    [Tooltip("숫자가 바뀔 때 굴러 넘어가는 시간 (초). 0이면 바로 바뀌어요")] [Range(0, 1)] public float rollSeconds = 0.2f;
+    [Tooltip("화면 위에서 시계까지의 거리 (화면 높이의 비율)")] [Range(0f, 0.4f)] public float topMargin = 0.05f;
+    public bool show = true;
+    /// <summary>0..1: how much of the face shows (DotMapAppUI fades it out and in, in place).</summary>
+    [System.NonSerialized] public float alpha = 1f;
+
+    static readonly string[] Months = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
+    readonly Dictionary<string, Texture2D> tex = new Dictionary<string, Texture2D>();
+    DotMapAtmosphere atm; MapObjectsView view; DotMapRealWeather real;
+    DateTime gameStart; int gameDays; float lastHour = -1;
+    Rect area;
+
+    void OnEnable() { LoadSprites(); gameStart = DateTime.Today; gameDays = 0; lastHour = -1; }
+    float nextLoad;
+    void LoadSprites()
+    {
+        tex.Clear();
+        foreach (var t in Resources.LoadAll<Texture2D>("Clock")) tex[t.name] = t;
+        nextLoad = Time.realtimeSinceStartup + 2f;   // none yet (e.g. still importing): look again in a moment
+    }
+    Texture2D T(string n) { tex.TryGetValue(n, out var t); return t; }
+    Texture2D Letter(char c)
+    {
+        c = char.ToUpperInvariant(c);
+        if (c >= 'A' && c <= 'Z') return T("alpha" + (c - 'A' + 1));
+        if (c >= '1' && c <= '9') return T("alpha" + (c - '1' + 35));
+        if (c == '0') return T("alpha44");
+        switch (c) { case '?': return T("alpha27"); case '!': return T("alpha28"); case '=': return T("alpha29"); case '+': return T("alpha30");
+                     case '-': return T("alpha31"); case '(': return T("alpha32"); case ')': return T("alpha33"); case '/': return T("alpha34"); case ':': return T("alpha45"); }
+        return null;   // a space or anything else: a gap
+    }
+    Texture2D Digit(int d) { return Letter((char)('0' + d)); }
+
+    void Update()
+    {
+        if (tex.Count == 0 && Time.realtimeSinceStartup >= nextLoad) LoadSprites();
+        if (real == null) { real = GetComponent<DotMapRealWeather>(); if (real == null && Application.isPlaying) real = gameObject.AddComponent<DotMapRealWeather>(); }
+        // the atmosphere lives under the objects view, which may sit on an inactive object: ask the view, like MapViewer
+        if (view == null) view = FindAnyObjectByType<MapObjectsView>(FindObjectsInactive.Include);
+        atm = view != null ? view.Atmosphere : null;
+        if (atm == null) atm = FindAnyObjectByType<DotMapAtmosphere>(FindObjectsInactive.Include);
+        if (atm == null) return;
+        if (Application.isPlaying && syncScene) { SyncTime(); SyncWeather(); }
+        // the game's own calendar: a day on when its clock wraps past midnight (and back when stepped back)
+        if (timeSource != Source.Game || timeReturning) { lastHour = -1; return; }
+        float h = atm.timeOfDay;
+        if (lastHour >= 0) { if (h < lastHour - 12f) gameDays++; else if (h > lastHour + 12f) gameDays--; }
+        lastHour = h;
+    }
+
+    // ---- the scene follows the chosen sources; the game's own state comes back when switched back ----
+    bool timeSynced, timeReturning, weatherSynced; float savedTime; bool savedFlow; DotMapAtmosphere.Weather savedWeather;
+    float tweenFrom, tweenStart = -10;
+    static float RealHours() { var n = DateTime.Now; return n.Hour + n.Minute / 60f + n.Second / 3600f; }
+    void SyncTime()
+    {
+        float now = Time.realtimeSinceStartup;
+        if (timeSource == Source.Real)
+        {
+            if (!timeSynced)
+            {
+                if (!timeReturning) { savedTime = atm.timeOfDay; savedFlow = atm.timeFlows; }   // the game's clock, kept once
+                timeSynced = true; timeReturning = false; tweenFrom = atm.timeOfDay; tweenStart = now;
+            }
+            atm.timeFlows = false;   // the real clock moves it
+            atm.timeOfDay = Tween(RealHours(), now);
+        }
+        else if (timeSynced || timeReturning)
+        {
+            if (timeSynced) { timeSynced = false; timeReturning = true; tweenFrom = atm.timeOfDay; tweenStart = now; }
+            atm.timeOfDay = Tween(savedTime, now);
+            if (now - tweenStart >= transitionSeconds) { atm.timeOfDay = savedTime; atm.timeFlows = savedFlow; timeReturning = false; }
+        }
+    }
+    void SyncWeather()
+    {
+        if (weatherSource == Source.Real)
+        {
+            if (!weatherSynced) { savedWeather = atm.weather; weatherSynced = true; }
+            if (real != null && real.Word.Length > 0) atm.weather = SceneWeather(real.Word);   // the atmosphere blends weathers by itself
+        }
+        else if (weatherSynced) { atm.weather = savedWeather; weatherSynced = false; }
+    }
+    bool Travelling => (timeSynced || timeReturning) && Time.realtimeSinceStartup - tweenStart < transitionSeconds;
+    // from tweenFrom toward `target` the short way round the clock (never more than 12 hours), slow-fast-slow
+    float Tween(float target, float now)
+    {
+        float p = transitionSeconds > 0 ? Mathf.Clamp01((now - tweenStart) / transitionSeconds) : 1f;
+        if (p >= 1f) return target;
+        float e = p * p * (3f - 2f * p);
+        float diff = Mathf.Repeat(target - tweenFrom + 12f, 24f) - 12f;
+        return Mathf.Repeat(tweenFrom + diff * e, 24f);
+    }
+    // the real weather word -> the map's weathers (there is no snow on the map: snow shows as cloudy)
+    static DotMapAtmosphere.Weather SceneWeather(string word)
+    {
+        switch (word)
+        {
+            case "RAIN": case "STORM": return DotMapAtmosphere.Weather.Rain;
+            case "FOG": return DotMapAtmosphere.Weather.Mist;
+            case "CLOUDY": case "SNOW": return DotMapAtmosphere.Weather.Cloudy;
+            default: return DotMapAtmosphere.Weather.Sunny;
+        }
+    }
+    static string GameWeatherWord(DotMapAtmosphere.Weather w)
+    {
+        switch (w) { case DotMapAtmosphere.Weather.Cloudy: return "CLOUDY"; case DotMapAtmosphere.Weather.Rain: return "RAIN"; case DotMapAtmosphere.Weather.Mist: return "MIST"; default: return "SUNNY"; }
+    }
+
+    // what the face shows right now
+    void Reading(out int hour, out int minute, out int second, out DateTime date)
+    {
+        bool sceneTime = atm != null && (timeSource == Source.Game || (Application.isPlaying && syncScene && Travelling));
+        if (!sceneTime)
+        {
+            var n = DateTime.Now; hour = n.Hour; minute = n.Minute; second = n.Second; date = n.Date;
+            return;
+        }
+        int total = Mathf.Clamp(Mathf.FloorToInt(Mathf.Repeat(atm.timeOfDay, 24f) * 3600f), 0, 86399);   // the scene's seconds of the day
+        hour = total / 3600; minute = total / 60 % 60; second = total % 60;
+        date = timeSource == Source.Real ? DateTime.Now.Date : gameStart.AddDays(gameDays);
+    }
+
+    void OnGUI()
+    {
+        if (!show || tex.Count == 0) return;
+        var e = Event.current;
+        if (Application.isPlaying && e.type == EventType.KeyDown && e.keyCode == KeyCode.C) { timeSource = timeSource == Source.Real ? Source.Game : Source.Real; e.Use(); return; }
+        if (Application.isPlaying && e.type == EventType.KeyDown && e.keyCode == KeyCode.V) { weatherSource = weatherSource == Source.Real ? Source.Game : Source.Real; e.Use(); return; }
+        // (a tap is DotMapAppUI's: it hides the clock face; the sources are switched in its settings, or with C / V)
+        if (e.type != EventType.Repaint || alpha <= 0.005f) return;
+
+        Reading(out int hour, out int minute, out int second, out DateTime date);
+        bool pm = hour >= 12; int h12 = hour % 12; if (h12 == 0) h12 = 12;
+        int weekday = ((int)date.DayOfWeek + 6) % 7;   // Monday = 0
+        string weather = weatherSource == Source.Real ? (real != null ? real.Word : "") : (atm != null ? GameWeatherWord(atm.weather) : "");
+        string temp = weatherSource == Source.Real && real != null && real.HasTemperature && weather.Length > 0 ? real.Temperature.ToString() : "";   // the unit is drawn apart, small and raised
+        string tags = "TIME " + (timeSource == Source.Real ? "REAL" : "GAME") + "  WEATHER " + (weatherSource == Source.Real ? "REAL" : "GAME");
+
+        // The safe area (no notch, no rounded corners; in GUI coordinates, top-left origin) and the scales: s for the small
+        // rows, B (twice s) for the big time, hs (half s) for AM/PM and the source tags. s grows with the screen but the
+        // face (about 120 sprite pixels wide) always fits the safe width: big on a phone held upright like a lock screen,
+        // smaller on a phone on its side and on PC.
+        var safe = Screen.safeArea;
+        float safeTop = Screen.height - (safe.y + safe.height), safeLeft = safe.x;
+        int s = Mathf.Max(2, Mathf.Min(Screen.height / 270, Mathf.FloorToInt(safe.width * 0.92f / 120f))), B = s * 2, hs = Mathf.Max(1, s / 2);
+        const int gap = 1, pad = 6;
+        var ampm = T(pm ? "am_pm2" : "am_pm1");
+        int bigW = (8 * 5 + gap * 4) * B;                                            // H H : M M
+        int sideW = Mathf.Max((8 + gap + 8) * s, ampm != null ? ampm.width * hs : 0);   // ss over am
+        int row1 = bigW + 3 * s + sideW;
+        int row2 = (26 + 5 + 26 + 5 + 17) * s;                                        // SUN NOV 29
+        int unitW = (2 + 1 + 8) * hs;                                                  // ".C": a 2x2 dot and a half-size C, raised
+        int row3 = TextW(weather, s) + (temp.Length > 0 ? (weather.Length > 0 ? 7 * s : 0) + TextW(temp, s) + 1 * s + unitW : 0);
+        int ts = Mathf.Max(1, s / 3);                                                   // the source tags: a third of s, like a footnote
+        int row4 = TextW(tags, ts);
+        int innerW = Mathf.Max(Mathf.Max(row1, row2), Mathf.Max(row3, row4));
+        int h = pad * s + 10 * B + 5 * s + 10 * s + (row3 > 0 ? 4 * s + 10 * s : 0) + 4 * s + 10 * ts + pad * s;
+        float x0 = Mathf.Round(safeLeft + (safe.width - innerW) / 2f - pad * s), y0 = Mathf.Round(safeTop + Screen.height * topMargin);   // it stays put: only fades in and out
+        area = new Rect(x0, y0, innerW + pad * 2 * s, h);
+        float cx = x0 + pad * s + innerW / 2f;
+
+        var keep = GUI.color;
+        GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.62f * alpha); GUI.DrawTexture(area, Texture2D.whiteTexture);
+        GUI.color = new Color(1f, 1f, 1f, alpha);   // every letter white, faded with the face
+        float y = y0 + pad * s;
+
+        // 1: HH:MM big, seconds and AM/PM beside it
+        float x = Mathf.Round(cx - row1 / 2f);
+        x += Roll(slots[0], h12 / 10, Digit, x, y, B) + gap * B;
+        x += Roll(slots[1], h12 % 10, Digit, x, y, B) + gap * B;
+        var colon = Letter(':'); if (colon != null) GUI.DrawTexture(new Rect(x, y, colon.width * B, colon.height * B), colon);
+        x += 8 * B + gap * B;
+        x += Roll(slots[2], minute / 10, Digit, x, y, B) + gap * B;
+        x += Roll(slots[3], minute % 10, Digit, x, y, B) + 3 * s;
+        float sx = x;
+        sx += Roll(slots[4], second / 10, Digit, sx, y, s) + gap * s;
+        Roll(slots[5], second % 10, Digit, sx, y, s);
+        if (ampm != null) Roll(slots[6], pm ? 1 : 0, v => T(v == 1 ? "am_pm2" : "am_pm1"), x, y + 10 * B - ampm.height * hs, hs);   // on the digits' baseline
+        y += 10 * B + 5 * s;
+
+        // 2: SUN NOV 29
+        x = Mathf.Round(cx - row2 / 2f);
+        x += Roll(slots[7], weekday, v => T("day" + (v + 1)), x, y, s) + 5 * s;
+        Text(Months[date.Month - 1], x, y, s); x += (26 + 5) * s;
+        x += Roll(slots[8], date.Day / 10, Digit, x, y, s) + gap * s;
+        Roll(slots[9], date.Day % 10, Digit, x, y, s);
+        y += 10 * s;
+
+        // 3: SUNNY 12C
+        if (row3 > 0)
+        {
+            y += 4 * s;
+            x = Mathf.Round(cx - row3 / 2f);
+            if (weather.Length > 0) { Text(weather, x, y, s); x += TextW(weather, s) + 7 * s; }
+            if (temp.Length > 0)
+            {
+                Text(temp, x, y, s); x += TextW(temp, s) + 1 * s;
+                GUI.DrawTexture(new Rect(x, y, 2 * hs, 2 * hs), Texture2D.whiteTexture); x += 3 * hs;   // the degree dot, at the top
+                var cel = Letter('C'); if (cel != null) GUI.DrawTexture(new Rect(x, y, cel.width * hs, cel.height * hs), cel);
+            }
+            y += 10 * s;
+        }
+
+        // 4: where time and weather come from: small and faint, a footnote
+        y += 4 * s;
+        GUI.color = new Color(0.86f, 0.89f, 0.93f, 0.45f * alpha);
+        Text(tags, Mathf.Round(cx - row4 / 2f), y, ts);
+        GUI.color = keep;
+    }
+
+    static int TextW(string text, int scale) { return text.Length == 0 ? 0 : (text.Length * (8 + 1) - 1) * scale; }
+    // the same pixel letters for other screens (DotMapAppUI's settings): A..Z, 0..9, ? ! = + - ( ) / : and spaces
+    public bool HasLetters => tex.Count > 0;
+    public static int PixelTextWidth(string text, int scale) { return TextW(text, scale); }
+    public void PixelText(string text, float x, float y, int scale) { Text(text, x, y, scale); }
+    void Text(string text, float x, float y, int scale)
+    {
+        foreach (char c in text) { var t = Letter(c); if (t != null) GUI.DrawTexture(new Rect(x, y, t.width * scale, t.height * scale), t); x += (8 + 1) * scale; }
+    }
+
+    // ---- rolling: when a slot's value changes, the old sprite slides up and out while the new one slides in from below,
+    // whole sprite pixels at a time over `rollSeconds` (stepped, no smooth tween), clipped to the slot ----
+    class Slot { public int shown = int.MinValue, prev; public float t0 = -10; }
+    readonly Slot[] slots = { new Slot(), new Slot(), new Slot(), new Slot(), new Slot(), new Slot(), new Slot(), new Slot(), new Slot(), new Slot() };   // hh mm ss am day dd
+    float Roll(Slot slot, int value, Func<int, Texture2D> sprite, float x, float y, int scale)
+    {
+        float now = Time.realtimeSinceStartup;
+        if (slot.shown == int.MinValue) slot.shown = value;                     // first frame: just show it
+        else if (value != slot.shown) { slot.prev = slot.shown; slot.shown = value; slot.t0 = now; }
+        var cur = sprite(slot.shown); if (cur == null) return 0;
+        float w = cur.width * scale, h = cur.height * scale;
+        float p = rollSeconds > 0 ? Mathf.Clamp01((now - slot.t0) / rollSeconds) : 1f;
+        if (p >= 1f) { GUI.DrawTexture(new Rect(x, y, w, h), cur); return w; }
+        int step = Mathf.FloorToInt(p * cur.height);                            // sprite pixels risen so far
+        var old = sprite(slot.prev);
+        GUI.BeginGroup(new Rect(x, y, w, h));                                     // clip to the slot
+        if (old != null) GUI.DrawTexture(new Rect(0, -step * scale, old.width * scale, old.height * scale), old);
+        GUI.DrawTexture(new Rect(0, (cur.height - step) * scale, w, h), cur);
+        GUI.EndGroup();
+        return w;
+    }
+}

@@ -1,16 +1,29 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using UnityEngine;
 
 // Image I/O for Unity (Texture2D). Unity-only, so it may use modern C#; the core (DotMapMaker.cs) stays C# 5.
-// Must run on the main thread (Texture2D / ImageConversion).
+// Normally on the main thread (Texture2D / ImageConversion). Threaded (DotMapUnity.GenerateAsync): the generator runs on
+// a worker; a Load is handed to the main thread (ServiceLoads, each frame) and waited for, a Save keeps the raw pixels
+// and MakeTextures turns the kept ones into textures on the main thread afterwards. PNG files are written on the
+// worker (EncodeArrayToPNG is thread-safe).
 public class DotMapImagesUnity : DotMapMaker.IImages
 {
     public bool WriteFiles = true;                  // write the PNGs like the PowerShell build
     public Func<string, bool> KeepTexture;          // file name -> keep that output in memory as a Texture2D
+    public bool Threaded;
     public readonly Dictionary<string, Texture2D> Textures = new Dictionary<string, Texture2D>();
     public readonly Dictionary<string, string> Texts = new Dictionary<string, string>();   // kept text outputs (layer_objects.csv)
+
+    readonly int mainThread = Thread.CurrentThread.ManagedThreadId;   // made on the main thread
+    bool OnMain => Thread.CurrentThread.ManagedThreadId == mainThread;
+
+    class LoadRequest { public string path; public int[] px; public int w, h; public Exception error; public readonly ManualResetEvent done = new ManualResetEvent(false); }
+    readonly Queue<LoadRequest> loads = new Queue<LoadRequest>();
+    class Kept { public string name; public int w, h; public int[] argb; }
+    readonly List<Kept> kept = new List<Kept>();
 
     public void SaveText(string path, string text)
     {
@@ -21,10 +34,41 @@ public class DotMapImagesUnity : DotMapMaker.IImages
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.WriteAllText(path, text, new System.Text.UTF8Encoding(false));
         }
-        if (KeepTexture != null && KeepTexture(name)) Texts[name] = text;
+        if (KeepTexture != null && KeepTexture(name)) lock (Texts) Texts[name] = text;
+    }
+
+    volatile bool cancelled;
+    // the build was given up: every waiting and later load fails, so the worker stops
+    public void Cancel()
+    {
+        cancelled = true;
+        lock (loads) while (loads.Count > 0) { var r = loads.Dequeue(); r.error = new OperationCanceledException("map build cancelled"); r.done.Set(); }
     }
 
     public int[] Load(string path, out int w, out int h)
+    {
+        if (!Threaded || OnMain) return LoadNow(path, out w, out h);
+        var r = new LoadRequest { path = path };
+        lock (loads) { if (cancelled) throw new OperationCanceledException("map build cancelled"); loads.Enqueue(r); }
+        r.done.WaitOne();   // the main thread decodes it (ServiceLoads)
+        r.done.Close();
+        if (r.error != null) throw new IOException(r.error.Message, r.error);
+        w = r.w; h = r.h; return r.px;
+    }
+
+    // main thread: decode the pictures the worker is waiting for
+    public void ServiceLoads()
+    {
+        while (true)
+        {
+            LoadRequest r;
+            lock (loads) { if (loads.Count == 0) return; r = loads.Dequeue(); }
+            try { r.px = LoadNow(r.path, out r.w, out r.h); } catch (Exception ex) { r.error = ex; }
+            r.done.Set();
+        }
+    }
+
+    int[] LoadNow(string path, out int w, out int h)
     {
         var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
         try
@@ -47,12 +91,8 @@ public class DotMapImagesUnity : DotMapMaker.IImages
         string name = Path.GetFileName(path);
         bool keep = KeepTexture != null && KeepTexture(name);
         if (!WriteFiles && !keep) return;
-        var px = new Color32[w * h];
-        for (int y = 0; y < h; y++)
-        {
-            int row = (h - 1 - y) * w;
-            for (int x = 0; x < w; x++) { int c = argb[y * w + x]; px[row + x] = new Color32((byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)(c >> 24)); }
-        }
+        if (keep && Threaded && !WriteFiles) { lock (kept) kept.Add(new Kept { name = name, w = w, h = h, argb = ToTextureOrder(w, h, argb) }); return; }
+        var px = ToColors(w, h, argb);
         if (WriteFiles)
         {
             // encoded on the CPU, no texture: a 2x map writes 5280x5400 previews, and a Texture2D that size per file
@@ -63,14 +103,66 @@ public class DotMapImagesUnity : DotMapMaker.IImages
         }
         if (keep)
         {
-            var tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
-            {
-                filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = Path.GetFileNameWithoutExtension(name)
-            };
-            tex.SetPixels32(px); tex.Apply(false, false);
-            if (Textures.TryGetValue(name, out var old)) Destroy(old);
-            Textures[name] = tex;
+            if (Threaded && !OnMain) lock (kept) kept.Add(new Kept { name = name, w = w, h = h, argb = ToTextureOrder(w, h, argb) });
+            else MakeTexture(name, w, h, px);
         }
+    }
+
+    // the worker readies a kept picture for the texture: rows bottom-up and RGBA bytes (an int read little-endian), so
+    // the main thread only copies it in (SetPixelData), one texture per frame
+    static int[] ToTextureOrder(int w, int h, int[] argb)
+    {
+        var o = new int[w * h];
+        for (int y = 0; y < h; y++)
+        {
+            int src = y * w, dst = (h - 1 - y) * w;
+            for (int x = 0; x < w; x++)
+            {
+                int c = argb[src + x];
+                o[dst + x] = (int)((uint)c & 0xFF00FF00u) | ((c >> 16) & 0xFF) | ((c & 0xFF) << 16);   // A G kept, R and B swapped
+            }
+        }
+        return o;
+    }
+
+    // main thread, after a threaded build: one kept output becomes a texture; false when none are left
+    public bool MakeNextTexture()
+    {
+        Kept k;
+        lock (kept) { if (kept.Count == 0) return false; k = kept[0]; kept.RemoveAt(0); }
+        var tex = new Texture2D(k.w, k.h, TextureFormat.RGBA32, false)
+        {
+            filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = Path.GetFileNameWithoutExtension(k.name)
+        };
+        tex.SetPixelData(k.argb, 0); tex.Apply(false, false);
+        if (Textures.TryGetValue(k.name, out var old)) Destroy(old);
+        Textures[k.name] = tex;
+        return true;
+    }
+    public void MakeTextures() { while (MakeNextTexture()) { } }
+    // a build that was given up: drop what it kept
+    public void DropKept() { lock (kept) kept.Clear(); foreach (var t in Textures.Values) Destroy(t); Textures.Clear(); }
+
+    static Color32[] ToColors(int w, int h, int[] argb)
+    {
+        var px = new Color32[w * h];
+        for (int y = 0; y < h; y++)
+        {
+            int row = (h - 1 - y) * w;
+            for (int x = 0; x < w; x++) { int c = argb[y * w + x]; px[row + x] = new Color32((byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)(c >> 24)); }
+        }
+        return px;
+    }
+
+    void MakeTexture(string name, int w, int h, Color32[] px)
+    {
+        var tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
+        {
+            filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = Path.GetFileNameWithoutExtension(name)
+        };
+        tex.SetPixels32(px); tex.Apply(false, false);
+        if (Textures.TryGetValue(name, out var old)) Destroy(old);
+        Textures[name] = tex;
     }
 
     static void Destroy(UnityEngine.Object o)

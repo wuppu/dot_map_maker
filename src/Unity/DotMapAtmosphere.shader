@@ -41,6 +41,21 @@ Shader "DotMap/Atmosphere"
             }
             float hash(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
             float level(float r) { return r > 0.75 ? 2 : (r > 0.25 ? 1 : 0); }   // cloud tile: 0 clear, 128 thin, 255 thick
+            // smooth value noise (3 octaves) for the mist banks
+            float vnoise(float2 p)
+            {
+                float2 i = floor(p), f = p - i; f = f * f * (3 - 2 * f);
+                float a = hash(i), b = hash(i + float2(1, 0)), c = hash(i + float2(0, 1)), d = hash(i + float2(1, 1));
+                return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+            }
+            float fbm3(float2 p) { return (vnoise(p) * 0.5 + vnoise(p * 2 + 17.1) * 0.25 + vnoise(p * 4 + 41.7) * 0.125) / 0.875; }
+            // stepped mist like MistAmount in DotMapMaker.cs: six steps from 0.12 to 0.36, thicker toward the top, the step
+            // edges wandering like fog banks (no straight rows across the map) and drifting slowly with the wind
+            float MistAmount(float mx, float my)
+            {
+                float t = (_DM_Map.w - my) / _DM_Map.w + (fbm3(float2((mx - _DM_Clouds.x * 0.5) * 0.012, my * 0.03)) - 0.5) * 0.35;
+                return 0.12 + clamp(floor(t * 6), 0, 5) * 0.048;
+            }
 
             // Rain that lands, drawn on a HALF-pixel grid (2x2 rain dots per map pixel: the one place that breaks the
             // one-pixel-size rule, on purpose, so the rain reads finer than the map). Coordinates below are half pixels.
@@ -123,8 +138,7 @@ Shader "DotMap/Atmosphere"
                 c = lerp(c, _DM_DarkCol.rgb, _DM_Grade.z);
                 if (_DM_Grade.w > 0)
                 {
-                    float band = min(3, floor((_DM_Map.w - my) / (_DM_Map.w / 4)));
-                    c = lerp(c, _DM_MistCol.rgb, (0.12 + band * 0.08) * _DM_Grade.w);
+                    c = lerp(c, _DM_MistCol.rgb, MistAmount(mx, my) * _DM_Grade.w);
                 }
                 if (v > 0)
                 {
