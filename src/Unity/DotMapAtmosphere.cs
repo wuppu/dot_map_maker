@@ -17,6 +17,24 @@ public class DotMapAtmosphere : MonoBehaviour
     public bool effectsOn = true;
     [Tooltip("시간을 15분 단위로 끊어서 색이 계단처럼 바뀌게 해요 (픽셀아트 규칙: 단계적인 밝기)")] public bool steppedTime = true;
 
+    // The real sun: with realSun the light follows today's sunrise and sunset (clock hours, set by the host, e.g. the
+    // viewer's clock from the place and the date) instead of the fixed day below. The clock time stays as it is; only the
+    // light's hour (SunHour) is stretched so the real sunrise lands on ModelSunrise and the real sunset on ModelSunset,
+    // day and night each evenly. Everything that means "how light is it" (lamps, people going home, music) reads SunHour.
+    [Tooltip("실제 해 뜨고 지는 시각에 맞춰 빛이 바뀌어요 (sunrise / sunset은 앱이 위치와 날짜로 정해요)")] public bool realSun = false;
+    [Tooltip("오늘 해 뜨는 시각 (시)")] [Range(0, 24)] public float sunrise = ModelSunrise;
+    [Tooltip("오늘 해 지는 시각 (시)")] [Range(0, 24)] public float sunset = ModelSunset;
+    public const float ModelSunrise = 6f, ModelSunset = 19f;   // where the fixed day (Stops) has them: first light, the orange dusk just before
+    public float SunHour => realSun ? ToModelHour(timeOfDay, sunrise, sunset) : timeOfDay;
+    public static float ToModelHour(float h, float rise, float set)
+    {
+        float day = Mathf.Repeat(set - rise, 24f);
+        if (day < 1f || day > 23f) { float mid = rise + day / 2f; day = Mathf.Clamp(day, 1f, 23f); rise = mid - day / 2f; }   // near the poles
+        float t = Mathf.Repeat(h - rise, 24f), mDay = ModelSunset - ModelSunrise;
+        float m = t < day ? ModelSunrise + t / day * mDay : ModelSunset + (t - day) / (24f - day) * (24f - mDay);
+        return Mathf.Repeat(m, 24f);
+    }
+
     public Texture2D cloudTile, waterMask, lightMap;   // cloud_tile_512, lake_map_water_mask_1x, lake_map_lights_1x
     public Vector2 mapSize = new Vector2(440, 450);
 
@@ -80,6 +98,7 @@ public class DotMapAtmosphere : MonoBehaviour
     public float WeatherBlend => blend;   // 0..1 progress of the current weather change
     public float RainNow => cur.rain;     // 0..1 rain strength right now
     public float SnowNow => cur.snow;     // 0..1 snow strength right now
+    public float LampLight { get; private set; }   // 0..1 how strongly windows and lamps shine right now (0: plain daylight)
 
     // Snow that settles: while it snows the cover grows to full in snowAccumSeconds, after it melts away in
     // snowMeltSeconds (real seconds). The shader turns pixels white in steps: tops of roofs and trees first, then the
@@ -117,12 +136,13 @@ public class DotMapAtmosphere : MonoBehaviour
 
     public void Apply()
     {
-        float h = steppedTime ? Mathf.Floor(timeOfDay * 4f) / 4f : timeOfDay;
+        float h = steppedTime ? Mathf.Floor(SunHour * 4f) / 4f : SunHour;
         var t = Sample(h);
         bool night = t.dark > 0.4f;
         float dark = Mathf.Min(0.8f, t.dark + cur.dark);
         float lamps = Mathf.Max(t.lamps, Mathf.Max(cur.rain, cur.snow));    // rain and snow turn the lamps on even at noon
         float light = Mathf.Min(1f, t.light + cur.light) * lamps;
+        LampLight = light;
         bool sun = !night && cur.rain < 0.5f && cur.snow < 0.5f;              // daylight shadows only under the sun
         Color darkCol = t.darkCol;
         Color mistCol = night ? Hex("#2a3242") : Hex("#a3abb5");

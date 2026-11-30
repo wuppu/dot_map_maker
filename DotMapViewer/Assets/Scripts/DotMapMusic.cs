@@ -92,7 +92,7 @@ public class DotMapMusic : MonoBehaviour
         float now = Time.unscaledTime;
 
         // which key the scene asks for; a new one has to settle before the music follows
-        string want = atm != null ? WeatherKey(atm.weather) + "/" + TimeKey(atm.timeOfDay) : "sunny/" + TimeKey(System.DateTime.Now.Hour + System.DateTime.Now.Minute / 60f);
+        string want = atm != null ? WeatherKey(atm.weather) + "/" + TimeKey(atm.SunHour) : "sunny/" + TimeKey(System.DateTime.Now.Hour + System.DateTime.Now.Minute / 60f);
         if (want != pendingKey) { pendingKey = want; pendingSince = now; }
         if (musicOn && loading == null && want != playingKey && now - pendingSince >= settleSeconds) Request(want);
 

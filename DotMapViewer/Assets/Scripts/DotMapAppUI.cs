@@ -216,6 +216,9 @@ public class DotMapAppUI : MonoBehaviour
         public string label; public Func<string> value; public Action tap, minus, plus; public Func<bool> on; public bool action;
         public string help;   // shown at the bottom when the label is tapped (Korean: the pixel letters have none)
         public Row H(string text) { help = text; return this; }
+        public Func<string> helpNow;   // an explanation that changes (read when shown)
+        public Row Hf(Func<string> text) { helpNow = text; help = text(); return this; }
+        public string Help => helpNow != null ? helpNow() : help;
     }
     Row helpRow;   // the row whose explanation shows
     int tab;   // the settings tab that shows (MAP / TIME / SKY / MORE)
@@ -262,6 +265,10 @@ public class DotMapAppUI : MonoBehaviour
             R("DAY", () => Atm != null ? Mathf.RoundToInt(Atm.dayLengthSeconds) + "S" : "-", null,
               () => { if (Atm != null) Atm.dayLengthSeconds = Step(DaySteps, Atm.dayLengthSeconds, -1); }, () => { if (Atm != null) Atm.dayLengthSeconds = Step(DaySteps, Atm.dayLengthSeconds, 1); }, GameTime)
                 .H("SECONDS PER GAME DAY  SHORTER = FASTER (PEOPLE TOO)"),
+            R("SUN", () => clock != null && clock.realSun ? "REAL" : "FIXED", () => { if (clock != null) clock.realSun = !clock.realSun; })
+                .Hf(() => clock != null && clock.realSun
+                    ? "SUNRISE " + DotMapClock.HourText(clock.Sunrise) + "  SUNSET " + DotMapClock.HourText(clock.Sunset) + " WHERE YOU ARE TODAY   FIXED: 6:00 AND 19:00"
+                    : "REAL: LIGHT FOLLOWS SUNRISE AND SUNSET WHERE YOU ARE   FIXED: 6:00 AND 19:00"),
         };
         var weather = new List<Row>
         {
@@ -384,8 +391,11 @@ public class DotMapAppUI : MonoBehaviour
                 {
                     float valueRight = colX + (LabelW + 8) * sc + ValueW * sc;
                     var valueRect = new Rect(colX + (LabelW + 4) * sc, y - half, (ValueW + 6) * sc, rowHit);
-                    var minusRect = new Rect(valueRight + 2 * sc, y - half, (BtnW + 6) * sc, rowHit);
-                    var plusRect = new Rect(valueRight + (BtnW + 8) * sc, y - half, (BtnW + 6) * sc, rowHit);
+                    // the - and + plates end exactly at the button bar's right edge (colX + ColW + 2), 2 apart
+                    var minusPlate = new Rect(colX + (ColW + 2 - 2 * (BtnW + 3) - 2) * sc, y - 2 * sc, (BtnW + 3) * sc, (RowH + 4) * sc);
+                    var plusPlate = new Rect(colX + (ColW + 2 - (BtnW + 3)) * sc, y - 2 * sc, (BtnW + 3) * sc, (RowH + 4) * sc);
+                    var minusRect = new Rect(minusPlate.x - sc, y - half, minusPlate.width + 2 * sc, rowHit);
+                    var plusRect = new Rect(plusPlate.x - sc, y - half, plusPlate.width + 3 * sc, rowHit);
                     var labelRect = new Rect(colX - 2 * sc, y - half, (LabelW + 6) * sc, rowHit);
                     // the name: its explanation (tap again to close); also for a row that is off right now
                     if (click && labelRect.Contains(mp)) { helpRow = helpRow == row ? null : row; e.Use(); return; }
@@ -403,11 +413,11 @@ public class DotMapAppUI : MonoBehaviour
                         GUI.color = new Color(1f, 1f, 1f, on ? 1f : 0.3f); clock.PixelText(v, valueRight - DotMapClock.PixelTextWidth(v, sc), y, sc);
                         // - and + on small plates, so they read as buttons
                         GUI.color = new Color(1f, 1f, 1f, on ? 0.1f : 0.04f);
-                        if (row.minus != null) GUI.DrawTexture(new Rect(minusRect.x + sc, y - 2 * sc, (BtnW + 4) * sc, (RowH + 4) * sc), Texture2D.whiteTexture);
-                        if (row.plus != null) GUI.DrawTexture(new Rect(plusRect.x + sc, y - 2 * sc, (BtnW + 4) * sc, (RowH + 4) * sc), Texture2D.whiteTexture);
+                        if (row.minus != null) GUI.DrawTexture(minusPlate, Texture2D.whiteTexture);
+                        if (row.plus != null) GUI.DrawTexture(plusPlate, Texture2D.whiteTexture);
                         GUI.color = new Color(1f, 1f, 1f, on ? 1f : 0.3f);
-                        if (row.minus != null) clock.PixelText("-", minusRect.x + 3 * sc, y, sc);
-                        if (row.plus != null) clock.PixelText("+", plusRect.x + 3 * sc, y, sc);
+                        if (row.minus != null) clock.PixelText("-", Mathf.Round(minusPlate.x + (minusPlate.width - DotMapClock.PixelTextWidth("-", sc)) / 2f), y, sc);
+                        if (row.plus != null) clock.PixelText("+", Mathf.Round(plusPlate.x + (plusPlate.width - DotMapClock.PixelTextWidth("+", sc)) / 2f), y, sc);
                     }
                 }
                 y += (RowH + RowGap) * sc;
@@ -423,11 +433,11 @@ public class DotMapAppUI : MonoBehaviour
         if (!click)
         {
             GUI.color = new Color(1f, 1f, 1f, 0.18f); GUI.DrawTexture(new Rect(help.x, help.y - 3 * sc, help.width, sc), Texture2D.whiteTexture);
-            bool any = helpRow != null && !string.IsNullOrEmpty(helpRow.help);
+            bool any = helpRow != null && !string.IsNullOrEmpty(helpRow.Help);
             int ts = Mathf.Max(1, sc / 2);
             GUI.color = new Color(1f, 1f, 1f, any ? 0.9f : 0.4f);
             float ly = help.y;
-            foreach (var line in Wrap(any ? helpRow.help : "TAP A NAME TO SEE WHAT IT DOES", Mathf.Max(8, Mathf.FloorToInt((help.width + ts) / (9f * ts)))))
+            foreach (var line in Wrap(any ? helpRow.Help : "TAP A NAME TO SEE WHAT IT DOES", Mathf.Max(8, Mathf.FloorToInt((help.width + ts) / (9f * ts)))))
             {
                 if (ly + 8 * ts > help.yMax + ts) break;
                 clock.PixelText(line, help.x, ly, ts); ly += 11 * ts;

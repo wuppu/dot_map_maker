@@ -230,7 +230,20 @@ public static class DotMapMaker
     public static bool RandomLayout = false;
     public static string VillageSize = "medium"; // per village: small / medium / large / xlarge / xxlarge / huge / mixed, or a list "xxlarge,small,small" (random layout only)
     static List<object[]> genB = new List<object[]>(); // name, angle, x, y (core coords)
-    static int manorX = 85, manorY = 84;               // manor court centre (core coords)
+    static int manorX = 85, manorY = 84;               // the castle's centre (core coords; was the manor court's)
+    // The castle (user choice, in place of the old manor on every map): two pictures, the back (keep and inner walls)
+    // standing at manorY - 4 and the front wall at manorY + 20, so walkers in its court pass between them. It covers
+    // about manorX +-53 and manorY - 74 .. manorY + 20. The old manor (court + six buildings) now stands in the middle
+    // of every huge village (villageManors), as a landmark.
+    public const string CastleBack = "buildings/castle_back", CastleFront = "buildings/castle_front";
+    static readonly List<int[]> villageManors = new List<int[]>();   // old manor courts (core centre) in huge villages
+    // the castle's ground and every village manor's: no house, landmark, mine or lamp there
+    static bool InManorGrounds(int x, int y)
+    {
+        if (Math.Abs(x - manorX) < 66 && y > manorY - 92 && y < manorY + 70) return true;
+        foreach (var vm in villageManors) if (Math.Abs(x - vm[0]) < 50 && y > vm[1] - 40 && y < vm[1] + 70) return true;
+        return false;
+    }
     static bool WaterAt0(double x, double y) { return WaterShape((int)x, (int)y); }
     // IsWaterShape remembered per core pixel over the canvas: the same spots are asked again and again (house tries, the
     // road grid, the kinds pass) and the answer can't change once the lakes and rivers are set. Cleared whenever they
@@ -277,7 +290,9 @@ public static class DotMapMaker
         {
             int i = gy * rgW + gx, x = rgX0 + gx * RG, y = rgY0 + gy * RG;
             rgWater[i] = WaterAt0(x, y);
-            rgBlock[i] = PlazaD(x, y) < 0.95 || (Math.Abs(x - manorX) <= 40 && Math.Abs(y - manorY) < 24) || x < cx0 + 6 || x > cx1 - 6 || y < cy0 + 6 || y > cy1 - 6;
+            rgBlock[i] = PlazaD(x, y) < 0.95 || (Math.Abs(x - manorX) <= 56 && y > manorY - 78 && y < manorY + 22) || x < cx0 + 6 || x > cx1 - 6 || y < cy0 + 6 || y > cy1 - 6;
+            foreach (var vm in villageManors) if (Math.Abs(x - vm[0]) <= 50 && y > vm[1] - 48 && y < vm[1] + 30) rgBlock[i] = true;
+            foreach (var mp in minesAt) if (Math.Abs(x - mp[0]) <= 24 && y > mp[1] - 36 && y < mp[1] + 14) rgBlock[i] = true;   // roads go round a mine   // a village manor (court, towers and keep, a margin round them): roads reach only its gate
             if (rgWater[i]) { rgDist[i] = 0; q[qt++] = i; } else rgDist[i] = 99;
         }
         while (qh < qt)   // cells to the nearest water cell (8 neighbours), up to 8
@@ -544,7 +559,7 @@ public static class DotMapMaker
     // pixel (2.83 core px) more. x, y: the foot in core coordinates (as Stamp takes it).
     static bool SpriteNearRoad(string name, int angle, int x, int y)
     {
-        var s = GetSpr(name, angle); int ox = (x + OX) / 2 - 16, oy = (y + OY) / 2 - 23;
+        var s = GetSpr(name, angle); int ox = (x + OX) / 2 - s.fx, oy = (y + OY) / 2 - s.fy;
         double cx0 = 2 * (ox - 1) - OX, cy0 = 2 * (oy - 1) - OY, cx1 = 2 * (ox + s.w) - OX, cy1 = 2 * (oy + s.h) - OY;
         var segs = new List<double[]>();
         foreach (var p in paths) { double m = p[4] * 0.5 + 4; if (cx1 < Math.Min(p[0], p[2]) - m || cx0 > Math.Max(p[0], p[2]) + m || cy1 < Math.Min(p[1], p[3]) - m || cy0 > Math.Max(p[1], p[3]) + m) continue; segs.Add(new[]{ p[0], p[1], p[2], p[3], m }); }
@@ -568,7 +583,7 @@ public static class DotMapMaker
     // where they are: the manor, the hand-made map's houses)
     static void MarkNoRoad(bool[] mask, string name, int angle, int x, int y)
     {
-        var s = GetSpr(name, angle); int ox = (x + OX) / 2 - 16, oy = (y + OY) / 2 - 23;
+        var s = GetSpr(name, angle); int ox = (x + OX) / 2 - s.fx, oy = (y + OY) / 2 - s.fy;
         for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
         {
             if (s.p[sy * s.w + sx] == 0) continue;
@@ -593,7 +608,7 @@ public static class DotMapMaker
         else if (name.Contains("sawmill")) { hw = 15; up = 18; down = 10; }
         else if (name.EndsWith("island_tower", StringComparison.Ordinal)) { hw = 10; up = 22; down = 4; }
         else if (name.EndsWith("central_keep", StringComparison.Ordinal)) { hw = 18; up = 26; down = 12; }
-        else if (SpecialFamily(name) >= 0 || name.StartsWith("lamps/", StringComparison.Ordinal)) AutoBox(name, out hw, out up, out down);
+        else if (SpecialFamily(name) >= 0 || name.StartsWith("lamps/", StringComparison.Ordinal) || name == MineName || name.StartsWith("buildings/castle_", StringComparison.Ordinal)) AutoBox(name, out hw, out up, out down);
         else { hw = 14; up = 18; down = 8; }
     }
     // the box of a newer sprite, measured from its front view (core px, like the table above: half width without the
@@ -604,10 +619,18 @@ public static class DotMapMaker
         int[] b;
         if (!autoBox.TryGetValue(name, out b))
         {
-            var s = GetSpr(name, 0); int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
-            for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) if (s.p[y * s.w + x] != 0) { x0 = Math.Min(x0, x); x1 = Math.Max(x1, x); y0 = Math.Min(y0, y); y1 = Math.Max(y1, y); }
-            if (x1 < 0) b = new[]{ 2, 2, 2 };
-            else b = new[]{ Math.Max(1, Math.Max(16 - x0, x1 + 1 - 16) * 2 - 1), Math.Max(2, (23 - y0) * 2), Math.Max(2, (y1 - 23 + 1) * 2) };
+            // the widest of its views: a special building turns to its facing after it is placed, and its diagonal views
+            // are up to 6 px wider than the front (they piled into their neighbours when measured from the front only)
+            b = new[]{ 2, 2, 2 };
+            int nAng = SpecialFamily(name) >= 0 ? Angles.Length : 1;
+            for (int ai = 0; ai < nAng; ai++)
+            {
+                var s = GetSpr(name, Angles[ai]); int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
+                for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) if (s.p[y * s.w + x] != 0) { x0 = Math.Min(x0, x); x1 = Math.Max(x1, x); y0 = Math.Min(y0, y); y1 = Math.Max(y1, y); }
+                if (x1 < 0) continue;
+                b[0] = Math.Max(b[0], Math.Max(1, Math.Max(s.fx - x0, x1 + 1 - s.fx) * 2 - 1));
+                b[1] = Math.Max(b[1], Math.Max(2, (s.fy - y0) * 2)); b[2] = Math.Max(b[2], Math.Max(2, (y1 - s.fy + 1) * 2));
+            }
             autoBox[name] = b;
         }
         hw = b[0]; up = b[1]; down = b[2];
@@ -615,11 +638,34 @@ public static class DotMapMaker
     // Two houses clash only when their ground footprints overlap: the floor each stands on, its sprite width without the
     // outline, from the front wall (the foot) back 40% of its height. Roofs and walls may overlap in the picture (a house
     // in front covers part of the one behind, as the oblique view allows); two houses never stand on the same ground.
+    // the box for the overlap test: the widest and tallest of a building's eight views (a house is placed before it turns
+    // to its facing; a long building seen from the side stood far deeper than its front-view box and piled into its
+    // neighbours). Pictures with only a front view (mine, castle) keep it.
+    static Dictionary<string, int[]> overlapBox = new Dictionary<string, int[]>();
+    static void OverlapBox(string name, out int hw, out int up, out int down)
+    {
+        int[] b;
+        if (name == MineName || name.StartsWith("buildings/castle_", StringComparison.Ordinal) || name.StartsWith("lamps/", StringComparison.Ordinal)) { HouseBox(name, out hw, out up, out down); return; }
+        if (!overlapBox.TryGetValue(name, out b))
+        {
+            int h0, u0, d0; HouseBox(name, out h0, out u0, out d0); b = new[]{ h0, u0, d0 };
+            foreach (int ang in Angles)
+            {
+                var s = GetSpr(name, ang); int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
+                for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) if (s.p[y * s.w + x] != 0) { x0 = Math.Min(x0, x); x1 = Math.Max(x1, x); y0 = Math.Min(y0, y); y1 = Math.Max(y1, y); }
+                if (x1 < 0) continue;
+                b[0] = Math.Max(b[0], Math.Max(s.fx - x0, x1 + 1 - s.fx) * 2 - 1); b[1] = Math.Max(b[1], (s.fy - y0) * 2); b[2] = Math.Max(b[2], (y1 - s.fy + 1) * 2);
+            }
+            overlapBox[name] = b;
+        }
+        hw = b[0]; up = b[1]; down = b[2];
+    }
     static bool HousesOverlap(string na, int xa, int ya, string nb, int xb, int yb)
     {
-        int ha, ua, da, hb, ub, db; HouseBox(na, out ha, out ua, out da); HouseBox(nb, out hb, out ub, out db);
-        // footprints keep at least one map pixel (2 core px) apart
-        double fa = ha - 2, fb = hb - 2, ba = ua * 0.4, bb = ub * 0.4, gap = 2;
+        int ha, ua, da, hb, ub, db; OverlapBox(na, out ha, out ua, out da); OverlapBox(nb, out hb, out ub, out db);
+        // footprints (half the height deep) keep at least two map pixels (4 core px) apart (user choice: 40% and one pixel
+        // let roofs and walls pile into each other, 60% and three pixels thinned the villages too much)
+        double fa = ha - 2, fb = hb - 2, ba = ua * 0.5, bb = ub * 0.5, gap = 4;
         return xa - fa < xb + fb + gap && xb - fb < xa + fa + gap && ya - ba < yb + 2 + gap && yb - bb < ya + 2 + gap;
     }
     // water within `margin` px of a house's ground footprint (houses keep a strip of shore in front of them)
@@ -640,7 +686,7 @@ public static class DotMapMaker
     }
     static bool ManorSpotDry(int mx, int my)
     {
-        for (int dy = -24; dy <= 24; dy += 8) for (int dx = -34; dx <= 34; dx += 8) if (WaterAt0(mx + dx, my + dy) || PlazaD(mx + dx, my + dy) < 1.05) return false;
+        for (int dy = -76; dy <= 24; dy += 8) for (int dx = -56; dx <= 56; dx += 8) if (WaterAt0(mx + dx, my + dy) || PlazaD(mx + dx, my + dy) < 1.05) return false;   // the castle's whole ground
         return true;
     }
     static void GenLayout(Random r)
@@ -697,7 +743,7 @@ public static class DotMapMaker
             {
                 double a = s * 2 * Math.PI / (8 * ring), d = ring * 0.1;
                 int mx = (int)(320 + DCos(a) * 212 * d), my = (int)(140 + DSin(a) * 100 * d);
-                if (mx - 40 < cx0 || mx + 40 > cx1 || my - 30 < cy0 || my + 30 > cy1) continue;
+                if (mx - 56 < cx0 || mx + 56 > cx1 || my - 80 < cy0 || my + 30 > cy1) continue;
                 if (ManorSpotDry(mx, my)) { manorX = mx; manorY = my; manorFound = true; }
             }
         // villages: near water, away from the plaza, the manor and each other
@@ -742,6 +788,10 @@ public static class DotMapMaker
             if (!far) continue;
             vc.Add(new[]{ x, y, sz }); slot++; slotTries = 0;
         }
+        // the old manor (court and six buildings) stands in the middle of every huge village (user choice); its houses
+        // keep off it (InManorGrounds) and its road comes in at the court gate. (After the forest villages: those are
+        // never huge.) A huge village whose middle is wet keeps no manor.
+        villageManors.Clear();
         // one or two forest villages (small or medium) in a clearing deep in the woods: no water within 60 px, the usual
         // gaps to the plaza, the manor and the other villages. Their own random stream (from this map's layout), so the
         // waterside villages and their houses stay exactly as they were.
@@ -763,6 +813,23 @@ public static class DotMapMaker
                 vc.Add(new[]{ x, y, sz }); got++;
             }
         }
+        foreach (var v in vc)
+        {
+            if (v[2] != 5) continue;
+            // the court needs dry ground (about 80 x 50 px); a huge village sits by the water, so its middle may be wet:
+            // the nearest dry spot, ring by ring (8 px apart, 16 directions) out to 40% of its spread
+            bool placed = false;
+            for (int rr = 0; rr <= spX[5] * 0.4 && !placed; rr += 8)
+                for (int k = 0; k < (rr == 0 ? 1 : 16) && !placed; k++)
+                {
+                    double a = k * Math.PI / 8;
+                    int mx = v[0] + (int)NetRound(DCos(a) * rr), my = v[1] + (int)NetRound(DSin(a) * rr * 0.65);
+                    bool dry = true;
+                    for (int dy = -28; dy <= 36 && dry; dy += 8) for (int dx = -44; dx <= 44; dx += 8) if (WaterAt0(mx + dx, my + dy) || PlazaD(mx + dx, my + dy) < 1.3) { dry = false; break; }
+                    if (!dry || Math.Abs(mx - manorX) < 120 && Math.Abs(my - manorY) < 120) continue;
+                    villageManors.Add(new[]{ mx, my, v[0], v[1] }); placed = true;   // (the village it belongs to: its road target moves to the court gate)
+                }
+        }
         var genBsz = new List<int>();   // village size of each genB house (for clearing the road through big villages)
         var genBv = new List<int[]>();  // village (x, y, size) of each genB house (for facing)
         string[] names = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/sawmill_repaired", "buildings/coastal_outbuilding" };
@@ -778,7 +845,8 @@ public static class DotMapMaker
                 int x = v[0] + (int)(ux * spX[sz]), y = v[1] + (int)(uy * spY[sz]);
                 if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
                 // a house fully on the canvas (anchor = bottom centre, about x±13, y-16..y+5) and off the manor grounds
-                if (sz != 1 && (x < cx0 + 13 || x > cx1 - 13 || y < cy0 + 16 || y > cy1 - 5 || (Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70))) continue;
+                if (sz != 1 && (x < cx0 + 13 || x > cx1 - 13 || y < cy0 + 16 || y > cy1 - 5)) continue;
+                if (InManorGrounds(x, y)) continue;   // off the castle's and the village manors' grounds (every size: the castle is big)
                 // houses may overlap only the way roofs allow (HousesOverlap); none heaped on another, so every
                 // house still reads on its own (they used to only keep 17x13 px between anchors and stacked into each other)
                 string nm = names[r.Next(names.Length)];
@@ -822,7 +890,7 @@ public static class DotMapMaker
                 {
                     int x = v[0] + (int)((rs.NextDouble() - 0.5) * spX[sz] * 0.8), y = v[1] + (int)((rs.NextDouble() - 0.5) * spY[sz] * 0.8);
                     if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
-                    if (x < cx0 + 16 || x > cx1 - 16 || y < cy0 + 24 || y > cy1 - 8 || (Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70)) continue;
+                    if (x < cx0 + 16 || x > cx1 - 16 || y < cy0 + 24 || y > cy1 - 8 || InManorGrounds(x, y)) continue;
                     bool clash = false; foreach (var b in genB) if (HousesOverlap(nm, x, y, (string)b[0], (int)b[2], (int)b[3])) { clash = true; break; }
                     if (clash || HouseNearWater(nm, x, y, HouseShoreGap)) continue;
                     genB.Add(new object[]{ nm, 0, x, y, true }); genBsz.Add(sz); genBv.Add(v); break;   // true: a landmark (layer group special)
@@ -837,7 +905,7 @@ public static class DotMapMaker
             {
                 int x = v[0] + (int)((rs.NextDouble() - 0.5) * (spX[sz] + 60)), y = v[1] + (int)((rs.NextDouble() - 0.5) * (spY[sz] + 40));
                 if (WaterAt0(x, y) || WaterAt0(x - 5, y) || WaterAt0(x + 5, y) || WaterAt0(x, y - 10) || PlazaD(x, y) < 1.3) continue;
-                if (x < cx0 + 16 || x > cx1 - 16 || y < cy0 + 24 || y > cy1 - 8 || (Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70)) continue;
+                if (x < cx0 + 16 || x > cx1 - 16 || y < cy0 + 24 || y > cy1 - 8 || InManorGrounds(x, y)) continue;
                 bool shore = false;
                 for (int k = 0; k < 16 && !shore; k++) { double a = k * Math.PI / 8; if (WaterAt0(x + DCos(a) * 12, y + DSin(a) * 8)) shore = true; }
                 if (!shore) continue;
@@ -846,6 +914,30 @@ public static class DotMapMaker
                 genB.Add(new object[]{ bn, 0, x, y, true }); genBsz.Add(sz); genBv.Add(v); break;
             }
         }
+        // mines (user choice): a mine entrance per map, one more for every 6 villages, on dry ground away from the
+        // villages, the water, the plaza and the manor grounds, with a road to its door (a road target below). Own Random:
+        // nothing placed above moves. It keeps its front view (no facing) and its place (no road move): the roads stop
+        // short of it like the manor's. Layer group "mine": the miners work there (Unity walkers).
+        var rmn = new Random(NoiseSalt * 19 + 5); int mineN = 1 + vc.Count / 6;
+        for (int m = 0; m < mineN; m++)
+            for (int tries = 0; tries < 400; tries++)
+            {
+                int x = cx0 + 30 + (int)(rmn.NextDouble() * (cx1 - cx0 - 60)), y = cy0 + 40 + (int)(rmn.NextDouble() * (cy1 - cy0 - 60));
+                bool wetAround = false;
+                for (int k = 0; k < 16 && !wetAround; k++) { double a = k * Math.PI / 8; if (WaterAt0(x + DCos(a) * 26, y + DSin(a) * 18) || WaterAt0(x + DCos(a) * 12, y + DSin(a) * 8)) wetAround = true; }
+                if (wetAround || WaterAt0(x, y) || PlazaD(x, y) < 1.6) continue;
+                // deep in the forest (user choice): where the trees grow densest (the same noise fields as the tree pass), never in a clearing
+                if (Fbm(x * 0.018, y * 0.018, 21, 3) < 0.6 || Fbm(x * 0.04, y * 0.04, 23, 2) < 0.36) continue;
+                if ((Math.Abs(x - manorX) < 80 && y > manorY - 100 && y < manorY + 90) || InManorGrounds(x, y)) continue;
+                bool near = false;
+                foreach (var v in vc) { double dx = (x - v[0]) / (spX[v[2]] * 0.5 + 45.0), dy = (y - v[1]) / (spY[v[2]] * 0.5 + 35.0); if (dx * dx + dy * dy < 1) { near = true; break; } }
+                foreach (var mp in minesAt) if (Math.Abs(x - mp[0]) < 150 && Math.Abs(y - mp[1]) < 120) near = true;
+                if (near) continue;
+                bool clash = false; foreach (var b in genB) if (HousesOverlap(MineName, x, y, (string)b[0], (int)b[2], (int)b[3])) { clash = true; break; }
+                if (clash) continue;
+                genB.Add(new object[]{ MineName, 0, x, y, true }); genBsz.Add(1); genBv.Add(vc.Count > 0 ? vc[0] : new[]{ x, y, 1 });
+                minesAt.Add(new[]{ x, y + 10 }); break;   // its door (roads keep away from it)
+            }
         // paths: every place (the manor gate when there is a plaza, each village) joins the road network by its cheapest
         // road (RgSearch), the place nearest the network first. The network starts as the plaza ring (or the manor gate)
         // and grows with every road, so roads meet with a T instead of running side by side.
@@ -853,7 +945,13 @@ public static class DotMapMaker
         if (Plaza) { for (int i = 0; i < rgW * rgH; i++) { double pd = PlazaD((int)RgX(i), (int)RgY(i)); if (pd >= 0.95 && pd < 1.12 && !rgWater[i]) rgGoal[i] = true; } }
         else { for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) { int c = RgCell(manorX + dx * RG, manorY + 26 + dy * RG); if (c >= 0 && !rgWater[c]) { rgGoal[c] = true; rgBlock[c] = false; } } }
         var via = new List<int>();
-        var targets = new List<int[]>(); if (Plaza) targets.Add(new[]{ manorX, manorY + 26 }); targets.AddRange(vc);
+        var targets = new List<int[]>(); if (Plaza) targets.Add(new[]{ manorX, manorY + 26 });
+        foreach (var v in vc)
+        {
+            int[] man = null; foreach (var vm in villageManors) if (vm[2] == v[0] && vm[3] == v[1]) man = vm;
+            targets.Add(man != null ? new[]{ man[0], man[1] + 26, v[2] } : v);   // a village manor: its road comes to the court gate
+        }
+        // (no road to a mine: it stands deep in the forest, user choice; the miners walk to it over land)
         // a huge village gets several streets: three more points out toward its edge (38% of its spread, 120 degrees
         // apart, turned by a hash of its centre) join the network too, so roads run into it from several sides
         foreach (var v in vc)
@@ -939,7 +1037,7 @@ public static class DotMapMaker
         // facing, first match wins: a house within WaterFaceDist of the water looks out over the nearest water; else a house near
         // a road turns its front to the nearest point of that road; else it faces its village centre.
         // Snapped to the pack's 8 angles (0 = front toward the camera/down, 90 = right, 180 = away, 270 = left).
-        for (int i = 0; i < genB.Count; i++) genB[i][1] = HouseFacing((int)genB[i][2], (int)genB[i][3], genBv[i]);
+        for (int i = 0; i < genB.Count; i++) if ((string)genB[i][0] != MineName) genB[i][1] = HouseFacing((int)genB[i][2], (int)genB[i][3], genBv[i]);   // a mine keeps its front view
         // no building on a road: roads are laid out after the houses, so a house whose picture at its angle (with its
         // outline ring) would touch a road, its worn edge or a bridge moves to the nearest free spot beside it (rings of
         // 4..32 px, 16 directions, in a fixed order), where it passes every placement rule again and turns to face from
@@ -947,6 +1045,7 @@ public static class DotMapMaker
         for (int i = genB.Count - 1; i >= 0; i--)
         {
             string nm = (string)genB[i][0]; int x0 = (int)genB[i][2], y0 = (int)genB[i][3], sz = genBsz[i];
+            if (nm == MineName) continue;   // the road comes to the mine's door: it stays, the road stops short (MarkNoRoad)
             if (!SpriteNearRoad(nm, (int)genB[i][1], x0, y0)) continue;
             bool moved = false;
             for (int rr = 4; rr <= 32 && !moved; rr += 4)
@@ -956,7 +1055,7 @@ public static class DotMapMaker
                     int x = x0 + (int)NetRound(DCos(a) * rr), y = y0 + (int)NetRound(DSin(a) * rr);
                     if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
                     if (x < cx0 + 13 || x > cx1 - 13 || y < cy0 + 16 || y > cy1 - 5) continue;
-                    if (sz != 1 && Math.Abs(x - manorX) < 50 && y > manorY - 40 && y < manorY + 70) continue;
+                    if (InManorGrounds(x, y)) continue;
                     bool clash = false;
                     for (int j = 0; j < genB.Count && !clash; j++) if (j != i && HousesOverlap(nm, x, y, (string)genB[j][0], (int)genB[j][2], (int)genB[j][3])) clash = true;
                     if (clash || (SpecialFamily(nm) != 3 && HouseNearWater(nm, x, y, HouseShoreGap))) continue;   // a boathouse stays by the water
@@ -991,7 +1090,7 @@ public static class DotMapMaker
                         double sg = ((side + t2) & 1) == 0 ? 1 : -1, off = p[4] * 0.5 + 5 + (t2 / 2) * 3;
                         int x = (int)NetRound(qx + nx * off * sg), y = (int)NetRound(qy + ny * off * sg);
                         if (WaterAt0(x, y) || WaterAt0(x - 3, y) || WaterAt0(x + 3, y) || PlazaD(x, y) < 1.15) continue;
-                        if (x < cx0 + 4 || x > cx1 - 4 || y < cy0 + 30 || y > cy1 - 4 || (Math.Abs(x - manorX) <= 40 && y > manorY - 30 && y < manorY + 30)) continue;
+                        if (x < cx0 + 4 || x > cx1 - 4 || y < cy0 + 30 || y > cy1 - 4 || (Math.Abs(x - manorX) <= 56 && y > manorY - 80 && y < manorY + 30) || InManorGrounds(x, y)) continue;
                         if (LampNearHouse(ln, x, y, genB) || SpriteNearRoad(ln, 0, x, y)) continue;
                         // turned toward the road, but never edge-on (side views are a single pixel wide): 90 -> 45, 270 -> 315
                         int ang = FacingAngle(qx - x, qy - y); if (ang == 90) ang = 45; else if (ang == 270) ang = 315;
@@ -1071,12 +1170,12 @@ public static class DotMapMaker
         // the object masks are first used after Downsample, which makes them at native size: none at core size (a 4x
         // map saved 150 MB here)
         stamped = new bool[0]; sunShadow = new bool[0]; treeMask = new bool[0]; owner = new int[0];
-        sunless = null; lightI = null; master = null; curOwner = 0; curObj = 0; objId = new int[0]; roadEdge = new bool[0]; roadPut = false; objInfos.Clear(); clumpBack = new double[1]; Variant = 0;
+        sunless = null; lightI = null; master = null; curOwner = 0; curObj = 0; objId = new int[0]; roadEdge = new bool[0]; bridgePx = new bool[0]; roadPut = false; bridgeRefl.Clear(); objInfos.Clear(); clumpBack = new double[1]; Variant = 0;
         lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear(); waterMemo = null;
         manorX = 85; manorY = 84;
         rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null; rgCost = null; rgPrev = null; rgPrevBr = null; rgDone = null;   // road grid (random layout)
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
-        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); specialFamilies = 0; specialFeet.Clear();
+        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); castleCols.Clear(); specialFamilies = 0; specialFeet.Clear(); minesAt.Clear(); villageManors.Clear();
         for (int i = 0; i < Trees.Length; i++) Array.Copy(TreesStart[i], Trees[i], Trees[i].Length);
         Array.Copy(RoofStart, Roof, Roof.Length);
         if (sprCacheDir != PackDir) { sprCache.Clear(); autoBox.Clear(); sprCacheDir = PackDir; }   // sprites only change with the pack
@@ -1088,11 +1187,11 @@ public static class DotMapMaker
     public static void ReleaseState()
     {
         px = new int[0]; kind = new byte[0]; wdist = new float[0]; stamped = new bool[0]; sunShadow = new bool[0]; treeMask = new bool[0];
-        owner = new int[0]; objId = new int[0]; roadEdge = new bool[0]; sunless = null; lightI = null; master = null;
-        objInfos.Clear(); lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
+        owner = new int[0]; objId = new int[0]; roadEdge = new bool[0]; bridgePx = new bool[0]; sunless = null; lightI = null; master = null;
+        objInfos.Clear(); bridgeRefl.Clear(); lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
         rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null; rgCost = null; rgPrev = null; rgPrevBr = null; rgDone = null; waterMemo = null;
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
-        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); specialFamilies = 0; specialFeet.Clear();
+        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); castleCols.Clear(); specialFamilies = 0; specialFeet.Clear(); minesAt.Clear(); villageManors.Clear();
     }
 
     // optional: told the name of each pipeline step as it ends (a host can measure time or memory per step)
@@ -1132,7 +1231,7 @@ public static class DotMapMaker
         double[][] rv2 = { new double[]{ 290, 345, 26 }, new double[]{ 330, 420, 22 }, new double[]{ 300, 500, 26 } }; // river down to the south lake
         river.AddRange(rv); river2.Clear(); river2.AddRange(rv2);
         // paths: manor (top-left) -> plaza -> bridge -> east; plaza -> village (bottom-left)
-        paths.Add(new double[]{ 95, 92, 170, 110, 5 });
+        paths.Add(new double[]{ 85, 108, 170, 110, 5 });   // from the castle gate (was the manor court, inside the castle now)
         paths.Add(new double[]{ 170, 110, 230, 120, 5 });
         paths.Add(new double[]{ 410, 125, 470, 165, 5 });
         paths.Add(new double[]{ 470, 175, 565, 210, 5 });
@@ -1154,11 +1253,20 @@ public static class DotMapMaker
         int mX = manorX, mY = manorY;
         var blds = new List<object[]>();
         Action<string, int, int, int> AddB = (n, a, x, y) => blds.Add(new object[]{ n, a, x, y });
-        AddB("buildings/island_tower", 0, mX - 27, mY - 14); AddB("buildings/island_tower", 0, mX + 27, mY - 14);
-        AddB("buildings/warehouse", 0, mX, mY - 8);
-        AddB("buildings/central_keep", 0, mX, mY + 14);
-        AddB("buildings/island_tower", 0, mX - 27, mY + 20); AddB("buildings/island_tower", 0, mX + 27, mY + 20);
-        int fixedCount = blds.Count;   // the manor's: they stay, the road stops at them
+        // the castle: its back (keep and inner walls) and its front wall, two objects so walkers in the court pass between
+        AddB(CastleBack, 0, mX, mY - 4); AddB(CastleFront, 0, mX, mY + 20);
+        // the old manor in every huge village: its court (drawn with the objects below) and its six buildings, landmarks
+        int manorFrom = blds.Count;
+        foreach (var vm in villageManors)
+        {
+            int vx = vm[0], vy = vm[1];
+            AddB("buildings/island_tower", 0, vx - 27, vy - 14); AddB("buildings/island_tower", 0, vx + 27, vy - 14);
+            AddB("buildings/warehouse", 0, vx, vy - 8);
+            AddB("buildings/central_keep", 0, vx, vy + 14);
+            AddB("buildings/island_tower", 0, vx - 27, vy + 20); AddB("buildings/island_tower", 0, vx + 27, vy + 20);
+        }
+        for (int k = manorFrom; k < blds.Count; k++) blds[k] = new object[]{ blds[k][0], blds[k][1], blds[k][2], blds[k][3], true };   // landmarks (layer group special)
+        int fixedCount = blds.Count;   // the castle's and the village manors': they stay, the road stops at them
         if (RandomLayout)
         {
             foreach (var g in genB) blds.Add(g);
@@ -1197,6 +1305,7 @@ public static class DotMapMaker
         }
         var noRoad = new bool[W * H];
         for (int k = 0; k < fixedCount; k++) MarkNoRoad(noRoad, (string)blds[k][0], (int)blds[k][1], (int)blds[k][2], (int)blds[k][3]);
+        for (int k = fixedCount; k < blds.Count; k++) if ((string)blds[k][0] == MineName) MarkNoRoad(noRoad, MineName, (int)blds[k][1], (int)blds[k][2], (int)blds[k][3]);
         // 1. kinds
         // the path segments near each 16x16 px cell, in list order: a pixel tests only those (any other segment fails the
         // box reject below anyway), so the first match and the result are the same, with a fraction of the work (a 4x map
@@ -1331,7 +1440,7 @@ public static class DotMapMaker
         FitBridgesToLand();   // planned on the raw water shape: stretch ends that ended up over water to the final shore
         foreach (var b in bridges) { var bb = b; objs.Add(new KeyValuePair<double, Action>(Math.Max(b[1], b[3]), () => DrawBridge(bb))); }
         // manor = the focal point: a compact walled castle cluster on the upper left, open ground around it
-        objs.Add(new KeyValuePair<double, Action>(mY - 18, () => DrawCourt(mX - 29, mY - 18, mX + 29, mY + 18)));
+        foreach (var vm in villageManors) { int vx = vm[0], vy = vm[1]; objs.Add(new KeyValuePair<double, Action>(vy - 18, () => DrawCourt(vx - 29, vy - 18, vx + 29, vy + 18))); }   // the old manors' courts (the castle has its own walls)
         foreach (var bd in blds)
         {
             var o = bd; objs.Add(new KeyValuePair<double, Action>((int)o[3], () => Stamp((string)o[0], (int)o[1], (int)o[2], (int)o[3], true)));
@@ -1344,7 +1453,12 @@ public static class DotMapMaker
             foreach (var b in bridges) { double t; if (SegDist(x, y, b[0], b[1], b[2], b[3], out t) < 6) return true; }
             return false;
         };
-        Func<double, double, bool> focalClear = (x, y) => x > mX - 35 && x < mX + 35 && y > mY - 24 && y < mY + 24; // manor court only
+        Func<double, double, bool> focalClear = (x, y) =>
+        {
+            if (x > mX - 58 && x < mX + 58 && y > mY - 78 && y < mY + 26) return true;   // the castle's ground
+            foreach (var vm in villageManors) if (x > vm[0] - 35 && x < vm[0] + 35 && y > vm[1] - 24 && y < vm[1] + 24) return true;   // a village manor's court
+            return false;
+        };
         // props
         var props = new List<object[]>();
         props.Add(new object[]{ "props/square_well", 0, 160, 282 });
@@ -1369,7 +1483,7 @@ public static class DotMapMaker
         var trees = new List<double[]>();
         // building boxes for the yard rule, worked out once (not per tree candidate)
         int nb0 = blds.Count; var yL = new int[nb0]; var yR = new int[nb0]; var yT = new int[nb0]; var yB = new int[nb0];
-        for (int q = 0; q < nb0; q++) { int hw, up, down; HouseBox((string)blds[q][0], out hw, out up, out down); int bx = (int)blds[q][2], by = (int)blds[q][3]; yL[q] = bx - hw; yR[q] = bx + hw; yT[q] = by - up; yB[q] = by + down; }
+        for (int q = 0; q < nb0; q++) { int hw, up, down; HouseBox((string)blds[q][0], out hw, out up, out down); int bx = (int)blds[q][2], by = (int)blds[q][3]; yL[q] = bx - hw; yR[q] = bx + hw; yT[q] = by - up; yB[q] = by + down + ((string)blds[q][0] == MineName ? 30 : 0); }   // a mine keeps an open apron before its door (a crown in front would hide it)
         for (int gy = -OY - 8; gy < MapH - OY + 8; gy += 8) for (int gx = -OX - 8; gx < MapW - OX + 8; gx += 8)
         {
             double x = gx + rnd.NextDouble() * 8, y = gy + rnd.NextDouble() * 8;
@@ -1410,6 +1524,7 @@ public static class DotMapMaker
         InnerShade();
         ToneMatch(); // test: shift water / trees / ground toward the game's current background colours
         if (PaletteRule) ReducePalette(0); // fixed palette rule: terrain 24 + trees 36, building colours kept
+        foreach (int i in bridgeRefl) if (!stamped[i] && kind[i] == 1) px[i] = Water[3];   // the bridges' reflections: the palette merged their few pixels into the water
         Stage("palette");
         if (Previews && Has3xPreviews) Save(System.IO.Path.Combine(outDir, "lake_map_sharp_3x.png"), 6);
         SaveLayers(outDir); Stage("layers");
@@ -1427,7 +1542,7 @@ public static class DotMapMaker
 
     // ---------- Lakeside Village pack sprites (64x64 cells, 2x2 pixel blocks -> 32x32 native, pivot (16,23)) ----------
     public static string PackDir = null;
-    class Spr { public int w, h; public int[] p; }
+    class Spr { public int w, h; public int[] p; public int fx = 16, fy = 23; }   // fx, fy: the foot in the sprite (pack cells: (16,23); a bigger picture: its bottom row's middle)
     static Dictionary<string, Spr> sprCache = new Dictionary<string, Spr>();
     static readonly int[] Angles = { 0, 45, 90, 135, 180, 225, 270, 315 };
     static Spr GetSpr(string name, int angle)
@@ -1527,6 +1642,7 @@ public static class DotMapMaker
         int bw, bh; var b = Img.Load(path, out bw, out bh);
         s = new Spr { w = bw / 2, h = bh / 2 }; s.p = new int[s.w * s.h];
         for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) { int c = b[(y * 2) * bw + x * 2]; s.p[y * s.w + x] = ((c >> 24) & 255) < 128 ? 0 : c | unchecked((int)0xFF000000); }
+        if (s.w != 32 || s.h != 32) { s.fx = s.w / 2; s.fy = s.h - 1; }   // a picture bigger than a pack cell (the castle pieces) stands on its bottom row's middle
         // the V2 variants (lvx_*) come simplified from the artist; only the four base designs still need it
         if (SimplifyNew && SpecialFamily(name) >= 0 && name.IndexOf("/lvx_", StringComparison.Ordinal) < 0) Simplify(s);
         return s;
@@ -1551,7 +1667,7 @@ public static class DotMapMaker
     }
     static void Stamp(string name, int angle, int x, int y, bool shadow)
     {
-        var s = GetSpr(name, angle); int ox = (x + OX) / 2 - 16, oy = (y + OY) / 2 - 23;
+        var s = GetSpr(name, angle); int ox = (x + OX) / 2 - s.fx, oy = (y + OY) / 2 - s.fy;
         int fx = (x + OX) / 2, fy = (y + OY) / 2;
         // rule: objects stand on land only (foot and both foot corners must be land; off-map feet are allowed at the border)
         if (fx >= 0 && fy >= 0 && fx < W && fy < H)
@@ -1566,22 +1682,48 @@ public static class DotMapMaker
         {
             int[] refl = name.StartsWith("buildings", StringComparison.Ordinal) ? new[]{ Water[3], Water[4], C("#5f6a78") } : new[]{ Water[0], Water[1], C("#2f3f3c"), C("#34403f") };
             int rc = refl[(int)(Hash(x, y, 97) * refl.Length) % refl.Length];
-            for (int sy = 0; sy <= 23; sy++) for (int sx = 0; sx < s.w; sx++)
+            for (int sy = 0; sy <= s.fy; sy++) for (int sx = 0; sx < s.w; sx++)
             {
                 if (s.p[sy * s.w + sx] == 0) continue;
-                int ty = fy + (23 - sy) + 1, tx = ox + sx;
+                int ty = fy + (s.fy - sy) + 1, tx = ox + sx;
                 
                 if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
                 int i = ty * W + tx; if (kind[i] != 1 || stamped[i]) continue;
                 px[i] = rc;
             }
         }
-        if (shadow)
+        if (shadow && name.StartsWith("buildings/castle_", StringComparison.Ordinal))
+        {
+            // light from the left (user choice): the castle's whole outline falls 4 px to the right and 1 px down on the
+            // ground beside it, each ground pixel darkened once (the usual squashed shadow hid under the big castle)
+            var shaded = new HashSet<int>();
             for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
             {
                 if (s.p[sy * s.w + sx] == 0) continue;
-                int tx = ox + sx + 2, ty = oy + 23 + (sy - 23) / 3 + 2; // squashed footprint, offset lower-right
-                if (sy < 23 - 9) continue;
+                int tx = ox + sx + 4, ty = oy + sy + 1;
+                if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue; int i = ty * W + tx;
+                if (!stamped[i] && shaded.Add(i)) { px[i] = Darker(px[i]); sunShadow[i] = true; }
+            }
+        }
+        else if (shadow && name == MineName)
+        {
+            // a mine is a low, wide mound: the usual squashed shadow would hide under it. Its lower part (from sprite row 15)
+            // falls 4 px right and 3 px down instead, each ground pixel darkened once (user choice: a visible shadow)
+            var shaded = new HashSet<int>();
+            for (int sy = 15; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
+            {
+                if (s.p[sy * s.w + sx] == 0) continue;
+                int tx = ox + sx + 4, ty = oy + sy + 3;
+                if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue; int i = ty * W + tx;
+                if (!stamped[i] && shaded.Add(i)) { px[i] = Darker(px[i]); sunShadow[i] = true; }
+            }
+        }
+        else if (shadow)
+            for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
+            {
+                if (s.p[sy * s.w + sx] == 0) continue;
+                int tx = ox + sx + 2, ty = oy + s.fy + (sy - s.fy) / 3 + 2; // squashed footprint, offset lower-right
+                if (sy < s.fy - 9) continue;
                 if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue; int i = ty * W + tx;
                 if (!stamped[i]) { px[i] = Darker(px[i]); sunShadow[i] = true; }
             }
@@ -1589,6 +1731,7 @@ public static class DotMapMaker
         bool isTree = name.StartsWith("vegetation/tree", StringComparison.Ordinal);   // asked once, not per pixel
         bool isLamp = name.StartsWith("lamps/", StringComparison.Ordinal);
         int fam = isBld ? SpecialFamily(name) : -1; if (fam >= 0) specialFamilies |= 1 << fam;
+        if (name == MineName) specialFamilies |= 16;   // a mine on the map (its colours in ReducePalette)
         // a lamp's glass: the pixels its ON sprite changes (they light up at night)
         Spr lampOn = isLamp && name.EndsWith("_off", StringComparison.Ordinal) ? GetSpr(name.Substring(0, name.Length - 4) + "_on", angle) : null;
         for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
@@ -1606,7 +1749,7 @@ public static class DotMapMaker
                 else if (down2) c = Lift(c, 0.8);
             }
             px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; objId[ty * W + tx] = curObj; AddSpriteCol(c);
-            if (isBld) { bldCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == WindowCol) { windows.Add(ty * W + tx); windowAng.Add(WindowFacing(s, sx, sy)); windowObj.Add(curObj); } }
+            if (isBld) { bldCols.Add(c); if (name.StartsWith("buildings/castle_", StringComparison.Ordinal)) castleCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == (name == MineName ? MineDoorCol : WindowCol)) { windows.Add(ty * W + tx); windowAng.Add(name.StartsWith("buildings/castle_", StringComparison.Ordinal) ? 0 : WindowFacing(s, sx, sy)); windowObj.Add(curObj); } }   // the castle's windows all face the front (a side facing lit the open ground between its towers)
             else if (isTree) treeMask[ty * W + tx] = true;
             else if (isLamp)
             {
@@ -1619,7 +1762,7 @@ public static class DotMapMaker
             // footprint on screen (native px) for the side/back window lights
             int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
             for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++) if (s.p[sy * s.w + sx] != 0) { x0 = Math.Min(x0, sx); x1 = Math.Max(x1, sx); y0 = Math.Min(y0, sy); y1 = Math.Max(y1, sy); }
-            if (x1 >= 0) bRects.Add(new[]{ ox + x0, oy + y0, ox + x1, oy + y1, x + y * 7, curObj });
+            if (x1 >= 0 && name != MineName) bRects.Add(new[]{ ox + x0, oy + y0, ox + x1, oy + y1, x + y * 7, curObj, name == CastleFront ? 1 : 0 });   // a mine has one opening, lit in front only; the castle's front wall has no back light (it would light its own court)
         }
     }
     static List<int[]> bRects = new List<int[]>(); // x0,y0,x1,y1,seed,owner object id
@@ -1648,8 +1791,11 @@ public static class DotMapMaker
     static List<object[]> lamps = new List<object[]>();
     static List<int> lampLight = new List<int>(), lampLightObj = new List<int>();
     static HashSet<int> lampCols = new HashSet<int>();   // lamp colours: reduced with the buildings' set, not the trees'
+    static HashSet<int> castleCols = new HashSet<int>();   // the castle's colours: kept as drawn (never reduced; user choice: the artist's colours)
     static int specialFamilies;                          // bit per special building family stamped (inn, smithy, chapel, boathouse)
     static HashSet<int> specialFeet = new HashSet<int>();  // feet (native y * 100000 + x) of the landmark buildings: layer group special
+    public const string MineName = "buildings/mine_entrance";   // the mine entrance (front view only), layer group mine
+    static readonly List<int[]> minesAt = new List<int[]>();   // the mines' doors (core px), road targets
     public static double LampLen = 11, LampStrength = 0.9;
     public static bool StreetLamps = false;   // street lamps on the village roads (user choice: off; the code stays for later)
     static readonly string[][] SpecialFamilies =
@@ -1788,14 +1934,14 @@ public static class DotMapMaker
         var sb = new System.Text.StringBuilder();
         sb.Append("# Dot Map Maker object layer: native px, origin = top-left of the map. Draw the terrain, then the objects by order.\n");
         sb.Append("# x,y,w,h = the object's box on the map; atlasX,atlasY = the same box in layer_objects_atlas.png; footX,footY = where it stands.\n");
-        sb.Append("# group: manor = a building of the manor (its court, towers, keep and hall), special = an inn, smithy, chapel or boathouse, house = any other building, tree, lamp.\n");
+        sb.Append("# group: manor = a building of the manor (its court, towers, keep and hall), special = an inn, smithy, chapel or boathouse, mine = a mine entrance, house = any other building, tree, lamp.\n");
         sb.Append("order,kind,name,angle,variant,x,y,w,h,footX,footY,atlasX,atlasY,group\n");
         for (int k = 1; k <= n; k++)
         {
             if (bx1[k] < 0) continue; var o = objInfos[k - 1];
             string kindName = o.name.StartsWith("buildings", StringComparison.Ordinal) ? "building" : o.name.StartsWith("vegetation", StringComparison.Ordinal) ? "tree" : o.name.StartsWith("lamps/", StringComparison.Ordinal) ? "lamp" : "object";
             int cxm = o.footX * 2 - OX, cym = o.footY * 2 - OY;   // foot in core px
-            string group = kindName != "building" ? kindName : (Math.Abs(cxm - manorX) <= 31 && cym >= manorY - 20 && cym <= manorY + 24) ? "manor" : specialFeet.Contains(o.footY * 100000 + o.footX) ? "special" : "house";
+            string group = kindName != "building" ? kindName : o.name == MineName ? "mine" : (Math.Abs(cxm - manorX) <= 31 && cym >= manorY - 20 && cym <= manorY + 24) ? "manor" : specialFeet.Contains(o.footY * 100000 + o.footX) ? "special" : "house";
             sb.Append(k).Append(',').Append(kindName).Append(',').Append(o.name).Append(',').Append(o.angle).Append(',').Append(o.variant).Append(',')
               .Append(bx0[k]).Append(',').Append(by0[k]).Append(',').Append(bx1[k] - bx0[k] + 1).Append(',').Append(by1[k] - by0[k] + 1).Append(',')
               .Append(o.footX).Append(',').Append(o.footY).Append(',').Append(ax[k]).Append(',').Append(ay[k]).Append(',').Append(group).Append('\n');
@@ -1841,6 +1987,8 @@ public static class DotMapMaker
     static bool[] sunShadow = new bool[W * H];
     // road pixels that are not path ground themselves: the worn 1px edge (PathEdges) and bridge decks (Put while roadPut)
     static bool[] roadEdge = new bool[W * H]; static bool roadPut;
+    static bool[] bridgePx = new bool[0];   // bridge deck and side pixels: never outlined (user choice)
+    static readonly List<int> bridgeRefl = new List<int>();   // bridge reflection pixels, painted again after ReducePalette
     // The day map with every daylight drop shadow lifted: each shadowed ground pixel takes the colour of the nearest
     // unshadowed ground of the same kind. Used wherever the sun isn't the light: night, rain, and any pixel lit by a
     // window (a lamp can't leave the sun's shadow on the spot it lights).
@@ -1977,7 +2125,7 @@ public static class DotMapMaker
     static void ReducePalette(int n)
     {
         int fams = 0; for (int f = 0; f < 4; f++) if ((specialFamilies & (1 << f)) != 0) fams++;
-        ReduceSet(14, 0); ReduceSet(28, 1); ReduceSet(8 + 3 * fams + (lampCols.Count > 0 ? 2 : 0), 2);
+        ReduceSet(14, 0); ReduceSet(28, 1); ReduceSet(8 + 3 * fams + (lampCols.Count > 0 ? 2 : 0) + ((specialFamilies & 16) != 0 ? 3 : 0), 2);   // a mine adds 3
     }
     static void ReduceSet(int n, int set)
     {
@@ -1985,7 +2133,7 @@ public static class DotMapMaker
         var cols = new List<int>();
         foreach (var k in count.Keys)
         {
-            int s = bldCols.Contains(k) || lampCols.Contains(k) ? 2 : (spriteCols.Contains(k) ? 1 : 0);
+            int s = castleCols.Contains(k) ? 3 : bldCols.Contains(k) || lampCols.Contains(k) ? 2 : (spriteCols.Contains(k) ? 1 : 0);   // 3: the castle's, no set reduces it
             if (s == set) cols.Add(k);
         }
         if (cols.Count <= n) return;
@@ -2104,6 +2252,7 @@ public static class DotMapMaker
     // ---------- window lights (for night / dark rain): a separate overlay layer the game can fade in ----------
     static List<int> windows = new List<int>(); static List<int> windowAng = new List<int>(); static List<int> windowObj = new List<int>();
     static readonly int WindowCol = unchecked((int)0xFF302E29); // the pack's window/door colour
+    static readonly int MineDoorCol = unchecked((int)0xFF252725); // the mine's lit opening (its #302E29 is the threshold's shadow, which stays dark)
     // Light follows the direction the windows face: a cone thrown onto the ground in front of the wall,
     // fading with distance; the building behind the window gets only a 1px glow. Intensity is stepped (pixel art).
     public static double LightLen = 13, LightSpread = 0.55;
@@ -2120,7 +2269,7 @@ public static class DotMapMaker
         for (int n = 0; n < windows.Count; n++)
         {
             if (!includeCovered && objId[windows[n]] != windowObj[n]) continue;
-            list.Add(new double[]{ 0, windows[n] % W, windows[n] / W, windowAng[n], 0, 0, 0, 0, 0, 0, 0, windowObj[n] });
+            list.Add(new double[]{ 0, windows[n] % W, windows[n] / W, windowAng[n], 0, 0, objInfos[windowObj[n] - 1].name.StartsWith("buildings/castle_", StringComparison.Ordinal) ? 1 : 0, 0, 0, 0, 0, windowObj[n] });   // [6] = 1: lights its own front only (the castle's back and front were split so their lights stay apart)
         }
         // windows / doors on the other walls (left, right, back): not visible from this camera, but their light
         // falls on the ground beside and behind the building. Each wall gets one with some probability.
@@ -2130,7 +2279,7 @@ public static class DotMapMaker
             int midY = (by0 + by1) / 2 + 1, midX = (bx0 + bx1) / 2;
             if (Hash(seed, 1, 301) < 0.75) list.Add(new double[]{ 1, bx0 - 1, midY, 0, -1, 0.15, 0.75, bx0, by0, bx1, by1, owner });
             if (Hash(seed, 2, 302) < 0.75) list.Add(new double[]{ 1, bx1 + 1, midY, 0, 1, 0.15, 0.75, bx0, by0, bx1, by1, owner });
-            if (Hash(seed, 3, 303) < 0.6) list.Add(new double[]{ 1, midX, by0 - 1, 0, 0, -1, 0.55, bx0, by0, bx1, by1, owner });
+            if (r[6] == 0 && Hash(seed, 3, 303) < 0.6) list.Add(new double[]{ 1, midX, by0 - 1, 0, 0, -1, 0.55, bx0, by0, bx1, by1, owner });
         }
         // kind 2 = a street lamp's glass pixel: a round pool of light (covered glass gives none, like a window)
         for (int n = 0; n < lampLight.Count; n++)
@@ -2148,7 +2297,10 @@ public static class DotMapMaker
         return occ;
     }
     // The light map: per pixel 0..1, stepped into a few bands (pixel art). Pure function: everything comes in as arguments.
-    public static double[] ComputeLightMap(int w, int h, List<double[]> emitters, byte[] occ)
+    public static double[] ComputeLightMap(int w, int h, List<double[]> emitters, byte[] occ) { return ComputeLightMap(w, h, emitters, occ, null); }
+    // top: which object shows at each pixel (0 = ground), the same ids as the emitters' owners [11]; needed by own-light
+    // windows (the castle's) to keep to their own object. Without it they behave like the others.
+    public static double[] ComputeLightMap(int w, int h, List<double[]> emitters, byte[] occ, int[] top)
     {
         var I = new double[w * h];
         foreach (var e in emitters)
@@ -2182,16 +2334,20 @@ public static class DotMapMaker
                 // not building (a window high on a tall wall first crosses its own wall; that wall must not swallow the
                 // light meant for the ground in front, so the cone is traced from here)
                 int k0 = 0, ox = x0, oy = y0;
-                for (int k = 1; k <= 16; k++)
+                bool own = e[6] > 0.5 && top != null; int owner = (int)e[11];   // own-light: lights its own object and the ground, never another object
+                int kMax = e[6] > 0.5 ? 48 : 16;   // the castle is tall: a window high on its keep crosses up to 48 px of wall
+                for (int k = 1; k <= kMax; k++)
                 {
                     int xx = x0 + (int)NetRound(fx * k), yy = y0 + (int)NetRound(fy * k);
                     if (xx < 0 || yy < 0 || xx >= w || yy >= h) break;
-                    ox = xx; oy = yy; k0 = k; if (occ[yy * w + xx] != 2) break;
+                    // (an own-light window crosses only its own object's wall: the castle's front wall is another object)
+                    ox = xx; oy = yy; k0 = k; if (occ[yy * w + xx] != 2 || (own && top[yy * w + xx] != owner)) break;
                 }
                 int R0 = (int)LightLen + 2 + k0;   // the pool fades from where the light leaves the facade, so it reaches k0 further
                 for (int dy = -2; dy <= R0; dy++) for (int dx = -R0; dx <= R0; dx++)
                 {
                     int x = x0 + dx, y = y0 + dy; if (x < 0 || y < 0 || x >= w || y >= h) continue; int j = y * w + x;
+                    if (own && occ[j] == 2 && top[j] != owner) continue;   // another object's wall (the castle's other piece): no light
                     double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx), v;
                     if (Math.Max(Math.Abs(dx), Math.Abs(dy)) <= 1) v = 0.6;                       // glow right around the window
                     else if (along <= 0) continue;                                                 // nothing behind the wall
@@ -2207,7 +2363,8 @@ public static class DotMapMaker
                     }
                     v *= strength;
                     // something stands between the light and this pixel: past the facade, traced from where the light leaves it
-                    if (along > 1) v *= along > k0 ? LightPass(occ, w, h, ox, oy, x, y, 1) : (occ[j] == 2 ? 1 : LightPass(occ, w, h, x0, y0, x, y, 3));
+                    if (e[6] > 0.5 && along > k0 && occ[j] == 2) continue;   // own-light windows (the castle's pieces): no light on any other building's wall
+                    if (along > 1) v *= along > k0 ? (e[6] > 0.5 ? LightPassHigh(occ, w, h, ox, oy, x, y) : LightPass(occ, w, h, ox, oy, x, y, 1)) : (occ[j] == 2 ? 1 : LightPass(occ, w, h, x0, y0, x, y, 3));
                     I[j] = Math.Max(I[j], v); // brightest source wins (no blown-out sums)
                 }
             }
@@ -2236,7 +2393,7 @@ public static class DotMapMaker
     public static void SaveLights(string dir)
     {
         sunless = SunlessGround();
-        var I = ComputeLightMap(W, H, LightEmitters(false), LightOccluders());
+        var I = ComputeLightMap(W, H, LightEmitters(false), LightOccluders(), objId);
         lightI = I;
         int warm = C("#ffc070");
         // export: light map for an additive layer in the game (RGB = warm light, A = intensity)
@@ -2272,6 +2429,19 @@ public static class DotMapMaker
     // through any leaves keeps TreeLeakMax at most, so a thin edge or a gap between crowns leaks a faint glow while a
     // thick wood stays dark. The object in the way is still lit on its facing side. skipNear: the source's own wall.
     public static double TreeLeak = 0.7, TreeLeakMax = 0.6;
+    // light from high up (the castle's windows): passes over the lower buildings, only tree crowns filter it
+    static double LightPassHigh(byte[] occ, int w, int h, int x0, int y0, int x1, int y1)
+    {
+        int dx = x1 - x0, dy = y1 - y0, n = Math.Max(Math.Abs(dx), Math.Abs(dy)); if (n <= 1) return 1;
+        double pass = 1; bool leaves = false;
+        for (int k = 1; k < n; k++)
+        {
+            int x = x0 + (int)NetRound(dx * k / (double)n), y = y0 + (int)NetRound(dy * k / (double)n);
+            if (x < 0 || y < 0 || x >= w || y >= h) break;
+            if (occ[y * w + x] == 1) { pass *= TreeLeak; leaves = true; }
+        }
+        return leaves ? Math.Min(pass, TreeLeakMax) : pass;
+    }
     static double LightPass(byte[] occ, int w, int h, int x0, int y0, int x1, int y1, int skipNear)
     {
         int dx = x1 - x0, dy = y1 - y0, n = Math.Max(Math.Abs(dx), Math.Abs(dy)); if (n <= 1) return 1;
@@ -2604,7 +2774,7 @@ public static class DotMapMaker
             int[] nb = { x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1 };
             foreach (int n in nb)
             {
-                if (n < 0 || !stamped[n] || owner[n] > 0) continue;
+                if (n < 0 || !stamped[n] || owner[n] > 0 || bridgePx[n]) continue;   // bridges carry no outline
                 // small clumps of ground props (fern, dry grass, shrub) stay unlined; trees and any clump with a building
                 // are outlined however small (a lone cottage used to fall under minArea and had no outline)
                 if (area[comp[n]] < minArea && !treeMask[n] && !hasBld[comp[n]]) continue;
@@ -2612,7 +2782,7 @@ public static class DotMapMaker
                 // at 42% is about as bright as a path and vanished into it (houses looked unlined)
                 int ring = Mul(src[n], 0.42), under = Mul(src[i], 0.55);
                 if (R(ring) * 30 + G(ring) * 59 + B(ring) * 11 > R(under) * 30 + G(under) * 59 + B(under) * 11) ring = under;
-                px[i] = Nearest(ring); objId[i] = objId[n]; if (objId[n] == 0 && roadEdge[n]) roadEdge[i] = true; break;   // the ring belongs to the object (or bridge) it outlines
+                px[i] = Nearest(ring); objId[i] = objId[n]; sunShadow[i] = false; if (objId[n] == 0 && roadEdge[n]) roadEdge[i] = true; break;   // the ring belongs to the object (or bridge) it outlines; no longer shaded ground (SunlessGround would lift it away at night)
             }
         }
     }
@@ -2645,7 +2815,7 @@ public static class DotMapMaker
             int pick = a; if (b == c || b == d) pick = b; else if (c == d) pick = c; // majority of the 2x2 block
             np[y * nw + x] = pick; nk[y * nw + x] = kind[(2 * y) * W + 2 * x]; nd[y * nw + x] = wdist[(2 * y) * W + 2 * x] / 2f;
         }
-        W = nw; H = nh; px = np; kind = nk; wdist = nd; downsampled = true; stamped = new bool[W * H]; owner = new int[W * H]; treeMask = new bool[W * H]; sunShadow = new bool[W * H]; objId = new int[W * H]; roadEdge = new bool[W * H];
+        W = nw; H = nh; px = np; kind = nk; wdist = nd; downsampled = true; stamped = new bool[W * H]; owner = new int[W * H]; treeMask = new bool[W * H]; sunShadow = new bool[W * H]; objId = new int[W * H]; roadEdge = new bool[W * H]; bridgePx = new bool[W * H];
     }
 
     static void DrawTree(double cx, double cy)
@@ -2709,29 +2879,71 @@ public static class DotMapMaker
         for (int x = gate - 4; x <= gate + 4; x++) Put(x, y1 + 1, PathC[1]);
     }
 
+    // A bridge is the road carried over the water (drawn at native size):
+    //   deck   as wide as the bridge, straight across it, in one flat road colour (user choice: simple); a gentle hump
+    //          (up to 1.5 px) in the middle. Road pixels (layer export, walkers).
+    //   side   the deck's thickness: one 1 px row under it, over the water only, one shade of the road colour, so the
+    //          deck stands above the water. No outline (bridgePx, user choice).
+    //   reflection  the deck mirrored on the water under it, one flat light water colour like a building's: plain
+    //          water pixels (not stamped), so no outline rings it.
     static void DrawBridge(double[] b)
     {
-        double len = Math.Sqrt((b[2] - b[0]) * (b[2] - b[0]) + (b[3] - b[1]) * (b[3] - b[1])); int n = (int)(len * 2);
-        // the deck widens along (0.55, -0.85); for a bridge running nearly that way the deck would collapse to a thin line,
-        // so it widens across the bridge instead
-        double wx = 0.55, wy = -0.85;
-        if (len > 0)
+        if (!downsampled) return;
+        double ax = (b[0] + OX) / 2.0, ay = (b[1] + OY) / 2.0, bx = (b[2] + OX) / 2.0, by = (b[3] + OY) / 2.0;
+        double dx = bx - ax, dy = by - ay, len = Math.Sqrt(dx * dx + dy * dy); if (len < 1e-6) return;
+        dx /= len; dy /= len;
+        double half = Math.Max(1.25, b[4] / 4.0 - 0.5);   // half the deck width in native px (b[4] is the core width): about the road's width
+        int x0 = (int)Math.Floor(Math.Min(ax, bx) - half) - 3, x1 = (int)Math.Floor(Math.Max(ax, bx) + half) + 3;
+        int y0 = (int)Math.Floor(Math.Min(ay, by) - half) - 4, y1 = (int)Math.Floor(Math.Max(ay, by) + half) + 7;
+        int bw = x1 - x0 + 1, bh = y1 - y0 + 1; var deck = new bool[bw * bh];
+        // the deck: fine steps along and across the centre line, raised by the hump
+        int ns = (int)(len * 4) + 1, nw = (int)(half * 8) + 1;
+        for (int s = 0; s <= ns; s++)
         {
-            double dx = (b[2] - b[0]) / len, dy = (b[3] - b[1]) / len;
-            if (Math.Abs(dx * wy - dy * wx) < 0.5) { wx = -dy; wy = dx; if (wy > 0) { wx = -wx; wy = -wy; } }
-        }
-        for (int s = 0; s <= n; s++)
-        {
-            double t = s / (double)n, x = b[0] + (b[2] - b[0]) * t, y = b[1] + (b[3] - b[1]) * t;
-            double arch = DSin(t * Math.PI) * 3; // humped
-            for (int w = -(int)b[4] / 2; w <= (int)b[4] / 2; w++)
+            double t = s / (double)ns, cx = ax + dx * len * t, cy = ay + dy * len * t;
+            double lift = Math.Floor(DSin(t * Math.PI) * 1.5 + 0.5);
+            for (int k = 0; k <= nw; k++)
             {
-                int xx = (int)NetRound(x + w * wx), yy = (int)NetRound(y + w * wy - arch);
-                int c = Stone[2]; if (Math.Abs(w) == (int)b[4] / 2) c = Stone[3]; if (w == (int)b[4] / 2) c = Stone[1];
-                roadPut = true; Put(xx, yy, c); roadPut = false;   // the deck is road (layer export); its shadow on the water is not
-                // underside shadow onto water
-                int sy = yy + 6; if (WaterAt(xx, sy)) Put(xx, sy, Water[0]);
+                double v = -half + 2 * half * k / nw;
+                int xx = (int)Math.Floor(cx - dy * v + 0.5), yy = (int)Math.Floor(cy + dx * v - lift + 0.5);
+                if (xx >= x0 && xx <= x1 && yy >= y0 && yy <= y1) deck[(yy - y0) * bw + (xx - x0)] = true;
             }
+        }
+        Func<int, int, bool> isDeck = (x, y) => x >= x0 && x <= x1 && y >= y0 && y <= y1 && deck[(y - y0) * bw + (x - x0)];
+        int side1 = Nearest(Mul(PathC[0], 0.6));
+        // the deck takes the colour of the road it carries, so the two meet seamlessly: the most common colour of the open
+        // road around the bridge (no shade, no object), first found on a tie
+        int roadCol = PathC[1], best = 0; var seen = new Dictionary<int, int>();
+        for (int y = y0 - 6; y <= y1 + 6; y++) for (int x = x0 - 6; x <= x1 + 6; x++)
+        {
+            if (x < 0 || y < 0 || x >= W || y >= H) continue;
+            int i = y * W + x; if (kind[i] != 3 || stamped[i] || sunShadow[i]) continue;
+            int n; seen.TryGetValue(px[i], out n); seen[px[i]] = ++n;
+            if (n > best) { best = n; roadCol = px[i]; }
+        }
+        for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++)
+        {
+            if (x < 0 || y < 0 || x >= W || y >= H) continue;
+            int i = y * W + x;
+            if (isDeck(x, y) && kind[i] != 1 && objId[i] > 0) continue;   // ground level: a tree or house already drawn stays
+            if (isDeck(x, y))
+            {
+                px[i] = roadCol; stamped[i] = true; roadEdge[i] = true; bridgePx[i] = true;   // one flat road colour
+            }
+            else if (kind[i] == 1 && isDeck(x, y - 1))
+            {
+                px[i] = side1; stamped[i] = true; roadEdge[i] = false; bridgePx[i] = true;   // the deck's side face
+            }
+        }
+        // the reflection: a thin deck just above the water shows its mirror image twice its height lower, so the deck's
+        // shape 3-4 px down, in one flat light water colour like a building's reflection (plain water pixels, not
+        // stamped: no outline), also 1 px to the right so a steep bridge (whose mirror hides under it) still shows one
+        for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++)
+        {
+            if (x < 0 || y < 0 || x >= W || y >= H) continue;
+            int i = y * W + x;
+            if (stamped[i] || kind[i] != 1) continue;
+            if (isDeck(x, y - 3) || isDeck(x, y - 4) || isDeck(x - 1, y - 3) || isDeck(x - 1, y - 4)) { px[i] = Water[3]; bridgeRefl.Add(i); }   // 1 px right too: shows beside a steep bridge
         }
     }
 

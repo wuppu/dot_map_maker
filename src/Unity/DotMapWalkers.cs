@@ -21,14 +21,15 @@ using UnityEngine;
 public class DotMapWalkers : MonoBehaviour
 {
     public enum FigureSize { Tiny, Small }
-    public enum Pattern { Wanderer, Commuter, Visitor, Homebody, NightOwl }
+    public enum Pattern { Wanderer, Commuter, Visitor, Homebody, NightOwl, Fisher, Woodcutter, Miner }   // new ones at the end
     [Tooltip("Tiny: 1×3 픽셀(머리·옷·바지, 걸을 때 1픽셀 들썩), Small: 3×6 픽셀")] public FigureSize size = FigureSize.Tiny;
     [Tooltip("집마다 한 명씩 (영주 저택 제외). 끄면 아래 count만큼")] public bool everyHouse = true;
     [Tooltip("everyHouse를 끈 때의 사람 수. 영주 저택을 뺀 집 수보다 많을 수 없어요")] [Range(0, 200)] public int count = 0;
     [Tooltip("걷는 속도 (맵 픽셀/초)")] public float speed = 6f;
     [Tooltip("사람이 창문 불빛을 가리게 해요 (DotMapLightOccluder; 움직일 때마다 불빛을 다시 계산해서 무거워요)")] public bool blockLight = false;
-    [Tooltip("행동 패턴 비율: 산책꾼, 출퇴근, 이웃 방문, 집돌이, 밤 산책꾼")] public float[] patternWeights = { 25, 25, 20, 20, 10 };
+    [Tooltip("행동 패턴 비율: 산책꾼, 출퇴근, 이웃 방문, 집돌이, 밤 산책꾼, 낚시꾼, 나무꾼, 광부")] public float[] patternWeights = { 25, 25, 20, 20, 10, 8, 8, 8 };
     [Tooltip("밤(사람들이 집에 들어가는 시간): 시작 시각과 끝 시각")] public Vector2 nightHours = new Vector2(20f, 5.5f);
+    [Tooltip("해가 떠 있는 동안만 다녀요 (해가 지면 집으로, 해가 뜨면 밖으로). 끄면 nightHours")] public bool followSun = true;
     public Material material;   // DotMap/Atmosphere, so walkers follow day and night (null: plain sprites)
 
     // road graph in map-local units
@@ -51,6 +52,11 @@ public class DotMapWalkers : MonoBehaviour
     {
         material = mat;
         BuildGraph(roads);
+        // the castle's ground (user choice): nobody walks around or through it; the road ends at its gate
+        castleRects.Clear();
+        foreach (var o in objects)
+            if (o.spriteName != null && o.spriteName.StartsWith("buildings/castle_", System.StringComparison.Ordinal))
+            { var lp = (Vector2)o.transform.localPosition; castleRects.Add(new Vector4(lp.x - 1, lp.y - 1, lp.x + o.boxSize.x + 1, lp.y + o.boxSize.y + 1)); }
         LinkPieces(waterMask);
         var objs = new List<DotMapObject>(objects); objs.Sort((a, b) => a.order.CompareTo(b.order));
         // every object's foot in draw order, the merged trees (DotMapTrees) included
@@ -61,19 +67,22 @@ public class DotMapWalkers : MonoBehaviour
         footY = new float[feet.Count]; footRow = new int[feet.Count];
         for (int i = 0; i < feet.Count; i++) { footY[i] = feet[i].y; footRow[i] = feet[i].row; }
         // homes: every building that isn't the manor's; work: the manor gate (below its keep) and the busiest crossings
-        doors.Clear(); works.Clear(); Vector2 manorSum = Vector2.zero; int manorN = 0; float manorLow = float.MaxValue;
+        doors.Clear(); works.Clear(); mines.Clear(); homeIndex.Clear(); Vector2 manorSum = Vector2.zero; int manorN = 0; float manorLow = float.MaxValue;
         foreach (var o in objs)
         {
             if (o.kind != "building") continue;
             if (o.group == "manor") { manorSum += o.foot; manorN++; manorLow = Mathf.Min(manorLow, o.foot.y); continue; }
+            if (o.group == "mine") { mines.Add(o.foot + new Vector2(0, -1)); continue; }   // the miners' work, nobody's home
             if (o.group == "special") { works.Add(o.foot + new Vector2(0, -1)); continue; }   // the inn, smithy, chapel, boathouse: places to go, not homes
-            doors.Add(o.foot + new Vector2(0, -1));
+            homeIndex[o] = doors.Count; doors.Add(o.foot + new Vector2(0, -1));
         }
+        away = new bool[doors.Count];
         if (manorN > 0) works.Add(new Vector2(manorSum.x / manorN, manorLow - 3));
         for (int i = 0; i < nodes.Count; i++) if (adj[i].Count >= 3) works.Add(nodes[i]);
         if (works.Count == 0 && nodes.Count > 0) works.Add(nodes[0]);
         pathCache.Clear();
         atmosphere = GetComponent<DotMapAtmosphere>();
+        BuildSpots(objs, fixedTrees);
     }
 
     // ---- graph: segments split where another segment's end touches them, ends closer than 3 px merged ----
@@ -116,18 +125,34 @@ public class DotMapWalkers : MonoBehaviour
     // gap across the plaza. Join the pieces where they come closest, walking straight over land (never over water,
     // at most `maxLink` px), nearest pair first, until one piece is left or nothing more can be joined.
     [Tooltip("길 조각을 땅 위로 이어 걸을 수 있는 최대 거리 (맵 픽셀)")] public float maxLink = 160f;
+    // the water mask (red = open water), kept for the whole walk: nobody ever crosses water except on a bridge
+    // (one flag per map pixel: the mask itself is the 1x map, 2 px per map pixel, about 50 MB as colours on a 4x map)
+    bool[] wetMap; int mapW = 440, mapH = 450;
+    readonly List<Vector4> castleRects = new List<Vector4>();   // x0, y0, x1, y1 (local): no walking there, like water
+    bool wet(Vector2 p)
+    {
+        foreach (var c in castleRects) if (p.x >= c.x && p.x <= c.z && p.y >= c.y && p.y <= c.w) return true;
+        if (wetMap == null) return false;
+        int mx = Mathf.FloorToInt(p.x + mapW / 2f), my = Mathf.FloorToInt(mapH / 2f - p.y);
+        if (mx < 0 || my < 0 || mx >= mapW || my >= mapH) return true;
+        return wetMap[my * mapW + mx];
+    }
+    // a straight walk from a to b stays on land (checked every map pixel)
+    bool DryLine(Vector2 a, Vector2 b)
+    {
+        int n = Mathf.CeilToInt(Vector2.Distance(a, b));
+        for (int k = 1; k < n; k++) if (wet(Vector2.Lerp(a, b, k / (float)n))) return false;
+        return true;
+    }
     void LinkPieces(Texture2D water)
     {
-        Color32[] wp = null; int ww = 0, wh = 0;
-        if (water != null && water.isReadable) { wp = water.GetPixels32(); ww = water.width; wh = water.height; }
-        float mapW = ww > 0 ? ww / 2f : 440, mapH = wh > 0 ? wh / 2f : 450;   // the mask is the 1x map (2 px per map pixel)
-        System.Func<Vector2, bool> wet = p =>
+        wetMap = null; mapW = 440; mapH = 450;
+        if (water != null && water.isReadable)
         {
-            if (wp == null) return false;
-            int mx = Mathf.FloorToInt(p.x + mapW / 2f), my = Mathf.FloorToInt(mapH / 2f - p.y);
-            if (mx < 0 || my < 0 || mx >= mapW || my >= mapH) return true;
-            return wp[(wh - 1 - my * 2) * ww + mx * 2].r > 128;
-        };
+            var wp = water.GetPixels32(); int ww = water.width, wh = water.height;
+            mapW = ww / 2; mapH = wh / 2; wetMap = new bool[mapW * mapH];
+            for (int my = 0; my < mapH; my++) for (int mx = 0; mx < mapW; mx++) wetMap[my * mapW + mx] = wp[(wh - 1 - my * 2) * ww + mx * 2].r > 128;
+        }
         // node pairs closer than maxLink come from neighbouring cells of a maxLink grid; the pick is the same as over all
         // pairs: the shortest dry link, ties to the first pair in (i, j) order
         float lc = Mathf.Max(1f, maxLink); var grid = new Dictionary<long, List<int>>();
@@ -241,6 +266,29 @@ public class DotMapWalkers : MonoBehaviour
         }
         far = Mathf.Sqrt(far);
     }
+    // the nearest road point reachable from p in a straight line over land (a house by the river must not step onto
+    // the far bank's road): the nearest one if that walk is dry, else the next nearest that is; -1 when none is
+    readonly List<KeyValuePair<float, int>> nearCand = new List<KeyValuePair<float, int>>();
+    void NearestDry(Vector2 p, out int edge, out float t, out Vector2 at)
+    {
+        Nearest(p, out edge, out t, out at, out _);
+        if (edge < 0 || DryLine(p, at)) return;
+        nearCand.Clear();
+        for (int e = 0; e < edges.Count; e++)
+        {
+            Vector2 a = nodes[edges[e][0]], b = nodes[edges[e][1]], d = b - a; float l2 = d.sqrMagnitude;
+            float u = l2 > 0 ? Mathf.Clamp01(Vector2.Dot(p - a, d) / l2) : 0;
+            nearCand.Add(new KeyValuePair<float, int>((p - (a + d * u)).sqrMagnitude, e));
+        }
+        nearCand.Sort((x, y) => x.Key != y.Key ? x.Key.CompareTo(y.Key) : x.Value.CompareTo(y.Value));
+        for (int k = 0; k < nearCand.Count && k < 64; k++)
+        {
+            int e = nearCand[k].Value; Vector2 a = nodes[edges[e][0]], b = nodes[edges[e][1]], d = b - a; float l2 = d.sqrMagnitude;
+            float u = l2 > 0 ? Mathf.Clamp01(Vector2.Dot(p - a, d) / l2) : 0; Vector2 q = a + d * u;
+            if (DryLine(p, q)) { edge = e; t = u; at = q; return; }
+        }
+        edge = -1; t = 0; at = p;
+    }
 
     // ---- 3x6 px figures, two frames (legs apart / together) ----
     static readonly Color32 Skin = new Color32(224, 180, 140, 255), Hair = new Color32(58, 42, 34, 255), Pants = new Color32(47, 53, 64, 255);
@@ -261,15 +309,17 @@ public class DotMapWalkers : MonoBehaviour
             {
                 new[] { ".h.", ".s.", "ccc", ".c.", "p.p", "p.p" },   // step: legs apart
                 new[] { ".h.", ".s.", "ccc", ".c.", ".p.", ".p." },   // legs together
+                new[] { "...", "...", ".h.", ".s.", "ccc", "cpp" },   // sitting: two rows lower, legs out in front
             }
             : new[]
             {
                 new[] { ".", "s", "c", "p" },   // head, shirt, legs, standing on the road
                 new[] { "s", "c", "p", "." },   // the step: the whole body one pixel up
+                new[] { ".", ".", "s", "c" },   // sitting: one pixel lower, the legs hidden
             };
         int w = rows[0][0].Length, h = rows[0].Length;
-        f = new Sprite[2];
-        for (int k = 0; k < 2; k++)
+        f = new Sprite[rows.Length];
+        for (int k = 0; k < rows.Length; k++)
         {
             var tex = new Texture2D(w, h, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave };
             var px = new Color32[w * h];
@@ -334,7 +384,7 @@ public class DotMapWalkers : MonoBehaviour
     }
 
     // ---- walkers ----
-    enum State { Inside, Walking, Standing }
+    enum State { Inside, Walking, Standing, Resting, Working }   // Resting: sitting beside the road on a stroll (the walk goes on after); Working: fishing or chopping at the spot
     enum Goal { Home, Work, Visit, Stroll }
     class Walker
     {
@@ -343,15 +393,30 @@ public class DotMapWalkers : MonoBehaviour
         public State state; public float timer; public Goal goal; public int visit = -1;
         public readonly List<Vector2> route = new List<Vector2>(); public readonly List<byte> bridge = new List<byte>();   // reused every walk
         public int seg; public float segDist; public Vector2 pos; public float anim; public bool left;
+        public int restAt = -1;   // the route point beside the road where it sits down (-1: none planned)
+        public bool inMine;   // a miner at work underground (out of sight, its home empty)
+        public Vector2 spot; public bool spotLeft; public SpriteRenderer tool;   // fishers and woodcutters: their place and tool
+        public SpriteRenderer bobber, ripple; public int castK; public float castTimer, rippleAt;   // the fisher's float and rings
+        public float dusk, dawn; public bool wasNight;   // its own hours: home this long after sunset (less than 0: before), out this long after sunrise
     }
     readonly List<Walker> walkers = new List<Walker>();
     bool wasPlaying; FigureSize builtSize; bool builtShadows, builtLanterns, builtLeak;
 
-    bool Night()
+    // each walker's own night: everyone keeps their own hours around sunset and sunrise (user choice: they don't all go
+    // home at once) - home from `duskBefore` hours before sunset to `duskAfter` after, out again up to `dawnSpread` hours
+    // after sunrise
+    [Tooltip("해 지기 몇 시간 전부터 사람들이 하나둘 집에 가요")] [Range(0, 3)] public float duskBefore = 1f;
+    [Tooltip("해 진 뒤 몇 시간까지 모두 집에 가요")] [Range(0, 3)] public float duskAfter = 0.5f;
+    [Tooltip("해 뜬 뒤 몇 시간에 걸쳐 사람들이 하나둘 나와요")] [Range(0, 3)] public float dawnSpread = 1f;
+    bool Night(Walker w)
     {
         if (atmosphere == null) return false;
-        float h = atmosphere.timeOfDay;
-        return nightHours.x > nightHours.y ? (h >= nightHours.x || h < nightHours.y) : (h >= nightHours.x && h < nightHours.y);
+        float h = atmosphere.SunHour;   // the light's hour: follows the real sunset when the atmosphere does
+        float a, b;
+        // out while the sun is up (user choice): night from sunset to sunrise, the real ones with the real sun
+        if (followSun) { a = DotMapAtmosphere.ModelSunset; b = DotMapAtmosphere.ModelSunrise; } else { a = nightHours.x; b = nightHours.y; }
+        a = Mathf.Repeat(a + w.dusk, 24f); b = Mathf.Repeat(b + w.dawn, 24f);
+        return a > b ? (h >= a || h < b) : (h >= a && h < b);
     }
 
     void Update()
@@ -379,24 +444,38 @@ public class DotMapWalkers : MonoBehaviour
         int want = everyHouse ? doors.Count : Mathf.Min(count, doors.Count); if (edges.Count == 0) want = 0;
         while (walkers.Count > want) { var w = walkers[walkers.Count - 1]; Free(w); walkers.RemoveAt(walkers.Count - 1); }
         if (walkers.Count < want) AddWalkers(want - walkers.Count);
-        bool night = Night();
         // night falls (or day breaks for the night owls): whoever is out on an errand turns home right away, instead of
         // finishing the walk first (with a fast clock the night could be over before they got anywhere)
-        if (night != wasNight)
+        // rain or snow sets in: whoever is out for a stroll heads home (errands to work or a neighbour go on)
+        bool wetNow = Wet();
+        if (wetNow && !wasWet)
+            foreach (var w in walkers) if (w.state != State.Inside && (w.goal == Goal.Stroll || w.state == State.Working)) { HideTool(w); Walk(w, Goal.Home, doors[w.home]); }
+        wasWet = wetNow;
+        foreach (var w in walkers)   // (each at their own hour)
         {
-            foreach (var w in walkers)
-                if (w.state != State.Inside && w.goal != Goal.Home && (w.pattern == Pattern.NightOwl) != night) Walk(w, Goal.Home, doors[w.home]);
-            wasNight = night;
+            bool n = Night(w); if (n == w.wasNight) continue;
+            if ((w.state != State.Inside || w.inMine) && w.goal != Goal.Home && (w.pattern == Pattern.NightOwl) != n) Walk(w, Goal.Home, doors[w.home]);   // (a miner comes up out of the mine)
+            w.wasNight = n;
         }
         // the walkers live by the game's clock: when it runs fast their steps, rests and errands run as much faster
         float pace = Pace();
         outsideNow = 0; foreach (var w in walkers) if (w.state != State.Inside) outsideNow++;
-        foreach (var w in walkers) { bool was = w.state != State.Inside; Step(w, dt * pace, night); bool now = w.state != State.Inside; if (was != now) outsideNow += now ? 1 : -1; }
+        foreach (var w in walkers) { bool was = w.state != State.Inside; Step(w, dt * pace, w.wasNight); bool now = w.state != State.Inside; if (was != now) outsideNow += now ? 1 : -1; }
+        // whose home is empty right now (out, or inside a neighbour's): DotMapLights keeps its windows dark
+        if (away != null) { System.Array.Clear(away, 0, away.Length); foreach (var w in walkers) if (w.state != State.Inside || w.visit >= 0 || w.inMine) away[w.home] = true; }
+    }
+    readonly Dictionary<DotMapObject, int> homeIndex = new Dictionary<DotMapObject, int>();
+    bool[] away;
+    /// <summary>True while the walker who lives in this house is out (or visiting); false for a house nobody lives in,
+    /// and whenever the walkers are off.</summary>
+    public bool IsAway(DotMapObject house)
+    {
+        if (!isActiveAndEnabled || away == null || house == null || !homeIndex.TryGetValue(house, out int i)) return false;
+        return away[i];
     }
 
     [Tooltip("이 하루 길이(초)에서 사람들이 보통 빠르기로 걸어요. 게임 시간이 이보다 빨리 흐르면 그만큼 빨리 움직여요")] public float naturalDayLength = 1200f;
     [Tooltip("시간이 빨리 흐를 때 사람들이 빨라지는 최대 배수")] [Range(1, 20)] public float maxPace = 8f;
-    bool wasNight;
     /// <summary>How much faster than normal the walkers live right now (1 unless the game's clock runs fast).</summary>
     public float Pace()
     {
@@ -404,7 +483,7 @@ public class DotMapWalkers : MonoBehaviour
         return Mathf.Clamp(naturalDayLength / Mathf.Max(1f, atmosphere.dayLengthSeconds), 1f, maxPace);
     }
 
-    void RemoveAll() { foreach (var w in walkers) Free(w); walkers.Clear(); }
+    void RemoveAll() { foreach (var w in walkers) Free(w); walkers.Clear(); if (away != null) System.Array.Clear(away, 0, away.Length); }
     void Free(Walker w) { if (w.go != null) { if (Application.isPlaying) Destroy(w.go); else DestroyImmediate(w.go); } }
 
     void AddWalkers(int n)
@@ -421,8 +500,9 @@ public class DotMapWalkers : MonoBehaviour
             w.home = free[k]; w.pos = doors[w.home];
             float u = Random.value * wsum; int p = 0;
             for (; p < patternWeights.Length - 1; p++) { u -= Mathf.Max(0, patternWeights[p]); if (u < 0) break; }
-            w.pattern = (Pattern)Mathf.Clamp(p, 0, 4);
+            w.pattern = (Pattern)Mathf.Clamp(p, 0, 7);
             w.work = works[Random.Range(0, works.Count)];
+
             w.state = State.Inside; w.timer = Random.Range(0f, 12f);   // they come out one by one
             w.go.SetActive(false);
             walkers.Add(w);
@@ -433,7 +513,9 @@ public class DotMapWalkers : MonoBehaviour
     {
         var go = new GameObject("walker_" + index.ToString("000")) { hideFlags = HideFlags.DontSave };
         go.transform.SetParent(transform, false);
-        var w = new Walker { go = go, t = go.transform, sr = go.AddComponent<SpriteRenderer>(), frames = Figure(Random.Range(0, Shirts.Length)), anim = Random.value };
+        var w = new Walker { go = go, t = go.transform, sr = go.AddComponent<SpriteRenderer>(), frames = Figure(Random.Range(0, Shirts.Length)), anim = Random.value,
+                             dusk = Random.Range(-duskBefore, duskAfter), dawn = Random.Range(0f, dawnSpread) };
+        w.wasNight = Night(w);
         if (material != null) w.sr.sharedMaterial = material;
         if (blockLight) go.AddComponent<DotMapLightOccluder>();
         if (shadows && ShaderMat(ref shadowMat, "DotMap/Shadow") != null)
@@ -474,6 +556,8 @@ public class DotMapWalkers : MonoBehaviour
         if (w.state == State.Inside && w.visit >= 0) { w.visit = -1; w.go.SetActive(true); Walk(w, Goal.Home, doors[w.home]); return; }   // leaving the neighbour's
         if (!atHome)
         {
+            if (w.goal == Goal.Work && w.state == State.Walking && w.pattern == Pattern.Miner) { GoIn(w, Random.Range(mineSeconds.x, mineSeconds.y)); w.inMine = true; return; }   // into the mine
+            if (w.goal == Goal.Work && w.state == State.Walking && (w.pattern == Pattern.Fisher || w.pattern == Pattern.Woodcutter)) { StartWork(w); return; }
             if (w.goal == Goal.Work && w.state == State.Walking) { Stand(w, Random.Range(10f, 25f)); return; }   // at work: stay a while
             if (w.goal == Goal.Visit && w.state == State.Walking) { GoIn(w, Random.Range(6f, 15f), true); return; }
             Walk(w, Goal.Home, doors[w.home]); return;
@@ -481,24 +565,44 @@ public class DotMapWalkers : MonoBehaviour
         if (w.state == State.Walking) { GoIn(w, RestTime(w.pattern)); return; }   // just came home
         // a crowd already out: the stay-at-home kinds give up their walk first (they look out again later)
         if (Crowded(w.pattern)) { GoIn(w, RestTime(w.pattern) * 0.5f + Random.Range(5f, 15f)); return; }
+        // rain or snow: most stay in and look out again later
+        bool wet = Wet();
+        if (wet && w.pattern != Pattern.Miner && (w.pattern == Pattern.Homebody || w.pattern == Pattern.Visitor || Random.value >= wetGoOut)) { GoIn(w, RestTime(w.pattern) * 1.5f + Random.Range(5f, 15f)); return; }
         // at home and rested: out for the pattern's errand
         switch (w.pattern)
         {
             case Pattern.Commuter: Walk(w, Goal.Work, w.work); break;
+            case Pattern.Miner:
+                if (mines.Count == 0) { Stroll(w, Random.Range(3, 8)); break; }
+                Walk(w, Goal.Work, mines[Random.Range(0, mines.Count)]); break;
+            case Pattern.Fisher: case Pattern.Woodcutter:
+                if ((w.pattern == Pattern.Fisher ? fishSpots : woodSpots).Count == 0) { Stroll(w, Random.Range(3, 8)); break; }
+                GiveSpot(w); Walk(w, Goal.Work, w.spot); break;   // a new spot every trip
             case Pattern.Visitor:
                 if (doors.Count > 1) { int v; do v = Random.Range(0, doors.Count); while (v == w.home); w.visit = v; Walk(w, Goal.Visit, doors[v]); }
                 else Stroll(w, 3); break;
             case Pattern.Homebody: Stroll(w, Random.Range(1, 4)); break;
-            default: Stroll(w, Random.Range(5, 13)); break;   // Wanderer, NightOwl at night
+            default: Stroll(w, wet ? Random.Range(1, 4) : Random.Range(5, 13)); break;   // Wanderer, NightOwl at night (short in the rain)
         }
     }
     // ---- how many are out at once: a big map has a walker in every house (892 on 4x), but a street needs fewer.
     // Over `maxOutside` x the pattern's share, that pattern stays in: homebodies already at 50 %, visitors at 70 %,
     // commuters at 85 %, wanderers and night owls only at the full number. So the crowd thins the natural way. ----
     [Tooltip("한꺼번에 밖에 나와 있는 사람 수의 상한 (0 = 제한 없음). 넘으면 집돌이부터 집에 머물러요")] public int maxOutside = 120;
-    static readonly float[] CrowdShare = { 1f, 0.85f, 0.7f, 0.5f, 1f };   // Wanderer, Commuter, Visitor, Homebody, NightOwl
+    static readonly float[] CrowdShare = { 1f, 0.85f, 0.7f, 0.5f, 1f, 0.85f, 0.85f, 0.85f };   // Wanderer, Commuter, Visitor, Homebody, NightOwl, Fisher, Woodcutter, Miner
     int outsideNow;
-    bool Crowded(Pattern p) { return maxOutside > 0 && outsideNow >= maxOutside * CrowdShare[(int)p]; }
+    bool Crowded(Pattern p)
+    {
+        if (Wet()) { int cap = maxOutside > 0 ? maxOutside : doors.Count; return outsideNow >= cap * CrowdShare[(int)p] * wetShare; }
+        return maxOutside > 0 && outsideNow >= maxOutside * CrowdShare[(int)p];
+    }
+    // ---- rain and snow keep people in (user choice): strollers head home when it sets in, homebodies and visitors stay
+    // in, the others go out only now and then (`wetGoOut`) and for short walks, and at most `wetShare` of the usual crowd
+    // is out at once ----
+    [Tooltip("비·눈이 올 때 밖에 나와 있을 수 있는 사람 수 (평소 상한에 곱하는 비율)")] [Range(0, 1)] public float wetShare = 0.3f;
+    [Tooltip("비·눈이 올 때 쉬고 난 사람이 밖에 나갈 확률")] [Range(0, 1)] public float wetGoOut = 0.4f;
+    bool wasWet;
+    bool Wet() { return atmosphere != null && (atmosphere.RainNow > 0.5f || atmosphere.SnowNow > 0.5f); }
 
     static float RestTime(Pattern p)
     {
@@ -512,7 +616,7 @@ public class DotMapWalkers : MonoBehaviour
     }
     void GoIn(Walker w, float seconds, bool visiting = false)
     {
-        w.state = State.Inside; w.timer = seconds; if (!visiting) w.visit = -1;
+        w.state = State.Inside; w.timer = seconds; if (!visiting) w.visit = -1; HideTool(w);
         if (visiting && w.visit >= 0) w.pos = doors[w.visit];
         w.go.SetActive(false);
     }
@@ -522,9 +626,9 @@ public class DotMapWalkers : MonoBehaviour
     void Walk(Walker w, Goal goal, Vector2 to)
     {
         w.goal = goal; w.route.Clear(); w.bridge.Clear(); w.route.Add(w.pos);
-        Nearest(w.pos, out int ea, out float ta, out Vector2 pa, out _);
-        Nearest(to, out int eb, out float tb, out Vector2 pb, out _);
-        if (ea < 0 || eb < 0) { Add(w, to, 0); Begin(w); return; }
+        NearestDry(w.pos, out int ea, out float ta, out Vector2 pa);
+        NearestDry(to, out int eb, out float tb, out Vector2 pb);
+        if (ea < 0 || eb < 0) { Unreachable(w, goal, to); return; }
         Add(w, pa, 0);
         if (ea == eb) Add(w, pb, (byte)(edges[ea][2] == 1 ? 1 : 0));
         else
@@ -541,7 +645,7 @@ public class DotMapWalkers : MonoBehaviour
                     if (c < best) { best = c; bu = u; bv = v; }
                 }
             }
-            if (bu < 0) { Add(w, to, 0); Begin(w); return; }   // not connected: just cut across
+            if (bu < 0) { Unreachable(w, goal, to); return; }   // not connected by road
             Add(w, nodes[bu], (byte)(edges[ea][2] == 1 ? 1 : 0));
             int mark = w.route.Count; var prev = From(bu).prev;
             for (int n = bv; n != bu && n >= 0; n = prev[n]) w.route.Insert(mark, nodes[n]);   // nodes after bu, in order
@@ -551,11 +655,20 @@ public class DotMapWalkers : MonoBehaviour
         Add(w, to, 0);
         Begin(w);
     }
+    // no road leads there: straight over land if that is dry; else never over the water - home is reached out of
+    // sight (the walker goes in; it can only happen to one who was put down off the network), anything else gives way
+    // to a stroll on this side
+    void Unreachable(Walker w, Goal goal, Vector2 to)
+    {
+        if (DryLine(w.pos, to)) { w.route.Clear(); w.bridge.Clear(); w.route.Add(w.pos); w.goal = goal; Add(w, to, 0); Begin(w); return; }
+        if (goal == Goal.Home) { w.pos = to; GoIn(w, RestTime(w.pattern)); return; }
+        w.visit = -1; Stroll(w, 3);
+    }
     // a stroll: out to the road, then `hops` crossings at random (back only at a dead end), then home again later
     void Stroll(Walker w, int hops)
     {
         w.goal = Goal.Stroll; w.route.Clear(); w.bridge.Clear(); w.route.Add(w.pos);
-        Nearest(w.pos, out int e, out _, out Vector2 pa, out _);
+        NearestDry(w.pos, out int e, out _, out Vector2 pa);
         if (e < 0) { Stand(w, 5f); return; }
         Add(w, pa, 0);
         int at = edges[e][Random.value < 0.5f ? 0 : 1], came = e;
@@ -584,15 +697,228 @@ public class DotMapWalkers : MonoBehaviour
     int FindNode(Vector2 p) { for (int i = 0; i < nodes.Count; i++) if ((nodes[i] - p).sqrMagnitude < 0.25f) return i; return -1; }   // look only (Node() adds)
     void Begin(Walker w)
     {
-        w.state = State.Walking; w.seg = 0; w.segDist = 0;
+        w.state = State.Walking; w.seg = 0; w.segDist = 0; w.restAt = -1; w.inMine = false; HideTool(w);
         if (!w.go.activeSelf) w.go.SetActive(true);
         if (w.route.Count < 2) w.timer = 0;
+    }
+
+    // ---- jobs (user choice): fishers sit on a shore with a rod over the water, woodcutters chop at a tree ----
+    // Spots: shore land with open water beside it (left or right, 4 px out for the float) and trees with dry ground at
+    // their side, anywhere on the map that some road point reaches in a straight line over land (user choice: not only
+    // near home or a road), up to 400 of each spread evenly. Every trip a worker picks a spot of its own at random;
+    // with none on the map it strolls instead.
+    [Tooltip("낚시하는 시간 (초, 최소~최대)")] public Vector2 fishSeconds = new Vector2(40f, 90f);
+    [Tooltip("광부가 갱도 안에서 일하는 시간 (초, 최소~최대)")] public Vector2 mineSeconds = new Vector2(60f, 150f);
+    readonly List<Vector2> mines = new List<Vector2>();   // the mine doors (layer group mine)
+    [Tooltip("나무하는 시간 (초, 최소~최대)")] public Vector2 chopSeconds = new Vector2(30f, 60f);
+    readonly List<Vector2> fishSpots = new List<Vector2>(), woodSpots = new List<Vector2>();
+    readonly List<bool> fishLeft = new List<bool>(), woodLeft = new List<bool>();
+    bool Reachable(Vector2 p) { NearestDry(p, out int e, out _, out _); return e >= 0; }
+    // the boxes of every object drawn in front of a spot (foot lower on the screen) that could hide a worker there: a
+    // spot is used only where none covers the figure (a woodcutter deep in the forest or a fisher under a crown is
+    // never seen)
+    readonly Dictionary<long, List<Vector4>> coverGrid = new Dictionary<long, List<Vector4>>();   // x0, y0, x1, y1 (local), w = foot y in a parallel list
+    readonly Dictionary<long, List<float>> coverFoot = new Dictionary<long, List<float>>();
+    const float CoverCell = 32f;
+    void AddCover(float x0, float y0, float x1, float y1, float footY)
+    {
+        for (int gy = Mathf.FloorToInt(y0 / CoverCell); gy <= Mathf.FloorToInt(y1 / CoverCell); gy++)
+            for (int gx = Mathf.FloorToInt(x0 / CoverCell); gx <= Mathf.FloorToInt(x1 / CoverCell); gx++)
+            {
+                long k = Key(gx, gy);
+                if (!coverGrid.TryGetValue(k, out var l)) { coverGrid[k] = l = new List<Vector4>(); coverFoot[k] = new List<float>(); }
+                l.Add(new Vector4(x0, y0, x1, y1)); coverFoot[k].Add(footY);
+            }
+    }
+    bool Covered(Vector2 p)
+    {
+        long k = Key(Mathf.FloorToInt(p.x / CoverCell), Mathf.FloorToInt(p.y / CoverCell));
+        if (!coverGrid.TryGetValue(k, out var l)) return false;
+        var f = coverFoot[k];
+        for (int i = 0; i < l.Count; i++)
+        {
+            if (f[i] >= p.y) continue;   // stands behind the spot: drawn first
+            var b = l[i];
+            if (p.x + 2f > b.x && p.x - 2f < b.z && p.y + 4f > b.y && p.y < b.w) return true;   // the figure (and its rod or axe) inside the box
+        }
+        return false;
+    }
+    void BuildSpots(List<DotMapObject> objs, List<DotMapLayers.Entry> fixedTrees)
+    {
+        fishSpots.Clear(); fishLeft.Clear(); woodSpots.Clear(); woodLeft.Clear(); coverGrid.Clear(); coverFoot.Clear();
+        if (edges.Count == 0) return;
+        foreach (var o in objs) { var lp = (Vector2)o.transform.localPosition; AddCover(lp.x, lp.y, lp.x + o.boxSize.x, lp.y + o.boxSize.y, o.foot.y); }
+        if (fixedTrees != null) foreach (var e in fixedTrees) AddCover(e.x - mapW / 2f, mapH / 2f - (e.y + e.h), e.x + e.w - mapW / 2f, mapH / 2f - e.y, e.localFootY);
+        Vector2 Local(int mx, int my) => new Vector2(mx - mapW / 2f + 0.5f, mapH / 2f - my - 0.5f);
+        bool W(int mx, int my) => wetMap == null || mx < 0 || my < 0 || mx >= mapW || my >= mapH || wetMap[my * mapW + mx];
+        // shores (every 3rd map pixel), then up to 400 spread evenly over them
+        var shore = new List<Vector3>();
+        if (wetMap != null)
+            for (int my = 1; my < mapH - 1; my += 3) for (int mx = 4; mx < mapW - 4; mx += 3)
+            {
+                if (W(mx, my)) continue;
+                bool right = W(mx + 1, my) && W(mx + 4, my) && W(mx + 4, my + 1), left = W(mx - 1, my) && W(mx - 4, my) && W(mx - 4, my + 1);
+                if (right || left) { var p = Local(mx, my); shore.Add(new Vector3(p.x, p.y, right ? 0 : 1)); }
+            }
+        int sStride = Mathf.Max(1, shore.Count / 400);
+        for (int i = 0; i < shore.Count && fishSpots.Count < 400; i += sStride)
+        {
+            var p = new Vector2(shore[i].x, shore[i].y); if (Covered(p) || !Reachable(p)) continue;
+            fishSpots.Add(p); fishLeft.Add(shore[i].z > 0.5f);
+        }
+        // trees: beside the trunk, one step in front, facing it (every tree up to 3000 tried, spread over the list)
+        var feet = new List<Vector2>();
+        foreach (var o in objs) if (o.group == "tree") feet.Add(o.foot);
+        if (fixedTrees != null) foreach (var e in fixedTrees) feet.Add(new Vector2(e.footX - mapW / 2f, e.localFootY));
+        int stride = Mathf.Max(1, feet.Count / 400);
+        for (int i = 0; i < feet.Count && woodSpots.Count < 400; i += stride)
+        {
+            bool fromLeft = ((i * 7919) & 1) == 0;
+            var p = feet[i] + new Vector2(fromLeft ? -2 : 2, -1);
+            if (wet(p) || Covered(p) || !Reachable(p)) continue;
+            woodSpots.Add(p); woodLeft.Add(!fromLeft);   // standing left of the trunk it faces right
+        }
+    }
+    void GiveSpot(Walker w)
+    {
+        var list = w.pattern == Pattern.Fisher ? fishSpots : woodSpots; var sides = w.pattern == Pattern.Fisher ? fishLeft : woodLeft;
+        if (list.Count == 0) return;
+        int pick = Random.Range(0, list.Count);   // a spot of its own choosing, anywhere it can walk to
+        w.spot = list[pick]; w.spotLeft = sides[pick];
+    }
+    void StartWork(Walker w)
+    {
+        w.state = State.Working; w.pos = w.spot; w.left = w.spotLeft; w.anim = Random.value;
+        w.timer = w.pattern == Pattern.Fisher ? Random.Range(fishSeconds.x, fishSeconds.y) : Random.Range(chopSeconds.x, chopSeconds.y);
+        SpriteRenderer Part(string name)
+        {
+            var g = new GameObject(name) { hideFlags = HideFlags.DontSave }; g.transform.SetParent(w.go.transform, false);
+            var r = g.AddComponent<SpriteRenderer>(); if (material != null) r.sharedMaterial = material; return r;
+        }
+        if (w.tool == null) w.tool = Part("tool");
+        w.tool.sprite = ToolSprite(w.pattern == Pattern.Fisher ? 0 : 1); w.tool.enabled = true;
+        if (w.pattern == Pattern.Fisher)
+        {
+            if (w.bobber == null) { w.bobber = Part("float"); w.ripple = Part("ripple"); w.bobber.sprite = ToolSprite(2); }
+            w.bobber.enabled = true; w.ripple.enabled = false;
+            Cast(w);
+        }
+        PlaceWork(w);
+    }
+    void HideTool(Walker w)
+    {
+        if (w.tool != null) w.tool.enabled = false;
+        if (w.bobber != null) { w.bobber.enabled = false; w.ripple.enabled = false; }
+    }
+    // tools are drawn in half pixels (like the live rain and snow), so they stay smaller than the figure. A sprite
+    // flipped for a walker facing left mirrors around its own origin, so a part at x on the right sits at -x on the left.
+    int FigW => size == FigureSize.Small ? 3 : 1;
+    float HandY => size == FigureSize.Small ? 1f : 0.5f;
+    // the fisher casts again every 12-20 s: the float lands 1.5-4 px out from the rod tip, wherever that is open water
+    void Cast(Walker w)
+    {
+        float dir = w.left ? -1f : 1f; var ok = new List<int>();
+        for (int k = 3; k <= 8; k++) if (wet(w.pos + new Vector2(dir * (FigW + 1.5f + k * 0.5f + 0.25f), -0.25f))) ok.Add(k);
+        w.castK = ok.Count > 0 ? ok[Random.Range(0, ok.Count)] : 3;
+        w.castTimer = w.anim + Random.Range(12f, 20f);   // (anim runs on the game-paced clock)
+
+        w.rippleAt = w.anim;   // a ring where it lands
+    }
+    // the fisher sits with the rod out over the water, the float rocks and rings spread now and then; the woodcutter
+    // swings the axe up and down at the trunk
+    void PlaceWork(Walker w)
+    {
+        bool fisher = w.pattern == Pattern.Fisher;
+        bool up = !fisher && ((int)(w.anim / 0.4f) & 1) == 0;
+        Place(w, w.pos, false, 0, fisher);
+        if (!fisher) w.sr.sprite = w.frames[up ? 1 : 0];
+        if (w.tool == null) return;
+        int order = w.sr.sortingOrder; float s = w.left ? -1f : 1f;
+        w.tool.flipX = w.left; w.tool.sortingOrder = order;
+        if (!fisher) { w.tool.transform.localPosition = new Vector3(s * FigW, up ? (size == FigureSize.Small ? 4f : 2f) : 0.5f, -0.01f); return; }   // axe 1 x 1.5 px
+        if (w.bobber == null) return;
+        if (w.anim >= w.castTimer) Cast(w);
+        // rod 1.5 x 1.5 px from the hand, the float out on the water (no line: user choice)
+        w.tool.transform.localPosition = new Vector3(s * FigW, HandY, -0.01f);
+        float fx = FigW + 1.5f + w.castK * 0.5f;
+        // the float sits half under water (a muted red mixed with the water); now and then it goes under for a moment
+        w.bobber.enabled = Mathf.Repeat(w.anim, 2.4f) >= 0.4f;
+        w.bobber.flipX = w.left; w.bobber.sortingOrder = order; w.bobber.transform.localPosition = new Vector3(s * fx, 0, -0.012f);
+        // rings: a small one, then a wider one, every 2.6 s (and right after a cast)
+        float since = Mathf.Repeat(w.anim - w.rippleAt, 2.6f);
+        w.ripple.enabled = since < 0.9f;
+        if (w.ripple.enabled)
+        {
+            bool wide = since >= 0.45f;
+            w.ripple.sprite = ToolSprite(wide ? 4 : 3); w.ripple.flipX = w.left; w.ripple.sortingOrder = order;
+            float half = wide ? 1f : 0.5f;   // the ring sprite is 5 or 3 half px wide, centred on the float
+            w.ripple.transform.localPosition = new Vector3(s * (fx - half), 0, -0.011f);
+        }
+    }
+    readonly Dictionary<int, Sprite> tools = new Dictionary<int, Sprite>();
+    Sprite MakeSprite(string[] rows, int key)
+    {
+        int w = rows[0].Length, h = rows.Length;
+        var tex = new Texture2D(w, h, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave };
+        var px = new Color32[w * h];
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+        {
+            char c = rows[y][x];
+            px[(h - 1 - y) * w + x] = c == 'r' ? new Color32(107, 74, 44, 255) : c == 'l' ? new Color32(200, 204, 196, 255) : c == 'f' ? new Color32(200, 60, 48, 255)
+                                    : c == 'g' ? new Color32(150, 156, 160, 255) : c == 'w' ? new Color32(150, 170, 190, 255)
+                                    : c == 'b' ? new Color32(122, 74, 70, 255) : new Color32(0, 0, 0, 0);   // b: the float, a muted red half under the water
+        }
+        tex.SetPixels32(px); tex.Apply(false);
+        var sp = Sprite.Create(tex, new Rect(0, 0, w, h), Vector2.zero, 2f, 0, SpriteMeshType.FullRect); sp.hideFlags = HideFlags.DontSave;   // 2 texels per map pixel: half pixels
+        made.Add(tex); made.Add(sp); tools[key] = sp; return sp;
+    }
+    // 0 rod, 1 axe (grey head over a wooden handle), 2 float, 3 small ring, 4 wide ring (pale water around the float)
+    Sprite ToolSprite(int kind)
+    {
+        if (tools.TryGetValue(kind, out var sp)) return sp;
+        string[] rows = kind == 0 ? new[] { "..r", ".r.", "r.." } : kind == 1 ? new[] { "gg", ".r", ".r" } : kind == 2 ? new[] { "b" }
+                      : kind == 3 ? new[] { "w.w" } : new[] { "w...w" };
+        return MakeSprite(rows, kind);
+    }
+
+    // ---- a rest beside the road (user choice): on a stroll, anywhere along the way now and then (`restChance` per 10 s
+    // of walking, game-paced), the walker steps 2 px off the road onto dry land, sits for `restSeconds` and walks on;
+    // never on a bridge, never in rain or snow ----
+    [Tooltip("산책 중 길 옆에 앉아 쉴 확률 (걷는 10초마다)")] [Range(0, 1)] public float restChance = 0.3f;
+    [Tooltip("길 옆에서 쉬는 시간 (초, 최소~최대)")] public Vector2 restSeconds = new Vector2(8f, 25f);
+    // split the current segment where the walker is: out to a spot beside the road, back, and on
+    void TryRest(Walker w)
+    {
+        int k = w.seg; if (w.bridge[k] == 1) return;   // not on a bridge
+        Vector2 a = w.route[k], b = w.route[k + 1], d = b - a, at = w.pos;
+        if (d.sqrMagnitude < 0.01f) return;
+        d.Normalize(); var perp = new Vector2(-d.y, d.x);
+        float side = Random.value < 0.5f ? 1f : -1f;
+        for (int tryN = 0; tryN < 2; tryN++, side = -side)
+        {
+            var spot = new Vector2(Mathf.Round(at.x + perp.x * side * 2f), Mathf.Round(at.y + perp.y * side * 2f));
+            if (wet(spot) || !DryLine(at, spot)) continue;
+            w.route.Insert(k + 1, at); w.route.Insert(k + 2, spot); w.route.Insert(k + 3, at);
+            w.bridge.Insert(k + 1, 0); w.bridge.Insert(k + 1, 0); w.bridge.Insert(k + 1, 0);   // (the last part keeps segment k's flag: 0 here)
+            w.segDist = Vector2.Distance(a, at);   // still exactly where it was, now at the end of segment k
+            w.restAt = k + 2; return;
+        }
     }
 
     void Step(Walker w, float dt, bool night)
     {
         switch (w.state)
         {
+            case State.Working:
+                w.timer -= dt; w.anim += dt;
+                if (w.timer > 0) { PlaceWork(w); return; }
+                HideTool(w);
+                Decide(w, night); if (w.state != State.Walking) return;   // done: home again
+                break;
+            case State.Resting:
+                w.timer -= dt;
+                if (w.timer > 0) { Place(w, w.pos, false, 0, true); return; }
+                w.state = State.Walking; break;   // up again: on along the route
             case State.Inside:
             case State.Standing:
                 w.timer -= dt;
@@ -607,6 +933,12 @@ public class DotMapWalkers : MonoBehaviour
             float len = Vector2.Distance(w.route[w.seg], w.route[w.seg + 1]);
             if (w.segDist < len) break;
             w.segDist -= len; w.seg++;
+            if (w.seg == w.restAt && w.seg < w.route.Count - 1)   // at the spot beside the road: sit down a while
+            {
+                w.restAt = -1; w.pos = w.route[w.seg]; w.segDist = 0;
+                w.state = State.Resting; w.timer = Random.Range(restSeconds.x, restSeconds.y);
+                Place(w, w.pos, false, 0, true); return;
+            }
         }
         if (w.seg >= w.route.Count - 1)
         {
@@ -618,6 +950,7 @@ public class DotMapWalkers : MonoBehaviour
         Vector2 a = w.route[w.seg], b = w.route[w.seg + 1];
         float l = Vector2.Distance(a, b), t = l > 0 ? w.segDist / l : 0;
         w.pos = Vector2.Lerp(a, b, t);
+        if (w.goal == Goal.Stroll && w.restAt < 0 && !Wet() && Random.value < restChance * dt / 10f) TryRest(w);
         float hump = w.bridge[w.seg] == 1 ? Mathf.Sin(Mathf.PI * Mathf.Clamp01(t)) * 1.5f : 0;   // over the bridge deck's arch
         if (Mathf.Abs(b.x - a.x) > 0.01f) w.left = b.x < a.x;
         w.anim += dt * speed / (size == FigureSize.Small ? 3f : 2f);
@@ -625,11 +958,11 @@ public class DotMapWalkers : MonoBehaviour
     }
 
     // put the figure on whole map pixels, with its shadow and lantern, between the objects by its foot
-    void Place(Walker w, Vector2 p, bool walking, float hump)
+    void Place(Walker w, Vector2 p, bool walking, float hump, bool sitting = false)
     {
         int fx = Mathf.RoundToInt(p.x), fy = Mathf.RoundToInt(p.y + hump);
         w.t.localPosition = new Vector3(size == FigureSize.Small ? fx - 1 : fx, fy, 0);
-        int frame = walking ? ((int)(w.anim * 2)) & 1 : 0;
+        int frame = sitting ? 2 : walking ? ((int)(w.anim * 2)) & 1 : 0;
         w.sr.sprite = w.frames[frame];
         w.sr.flipX = w.left;
         int order = SortingFor(fy);

@@ -18,6 +18,8 @@ Names used by the generator:
   - smithy: `village_smithy`, `lvx_village_smithy_forge_wing`, `lvx_village_smithy_courtyard`, `lvx_village_smithy_high_flue`
   - chapel: `stone_bell_chapel`, `lvx_stone_bell_chapel_spire`, `lvx_stone_bell_chapel_bell_wall`, `lvx_stone_bell_chapel_apse_parapet`
   - boathouse: `lakeside_boathouse`, `lvx_lakeside_boathouse_jetty`, `lvx_lakeside_boathouse_slipway`, `lvx_lakeside_boathouse_loft_annex`
+- castle (every map, the manor's place): `castle_back` and `castle_front` (`000.png` only, 106x70 and 106x32 in 2x2 blocks; bigger than a cell, so each stands on its bottom row's middle; cut from the user's split castle)
+- mine (random layout): `mine_entrance` (`000.png` only: always drawn facing the camera; its opening `#252725` is lit at night)
 - lamps (random layout): `lvx_lamp_timber`, `lvx_lamp_stone_column`, `lvx_lamp_ornate_iron`, `lvx_lamp_twin_lantern` (each `_off` and `_on`)
 - vegetation: `tree_dark_green`, `tree_teal`, `tree_gold`, `tree_small_ochre` (`dead_tree` is no longer used)
 

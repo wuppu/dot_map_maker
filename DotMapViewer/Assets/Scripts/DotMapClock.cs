@@ -66,11 +66,59 @@ public class DotMapClock : MonoBehaviour
         if (atm == null) atm = FindAnyObjectByType<DotMapAtmosphere>(FindObjectsInactive.Include);
         if (atm == null) return;
         if (Application.isPlaying && syncScene) { SyncTime(); SyncWeather(); }
+        UpdateSun();
         // the game's own calendar: a day on when its clock wraps past midnight (and back when stepped back)
         if (timeSource != Source.Game || timeReturning) { lastHour = -1; return; }
         float h = atm.timeOfDay;
         if (lastHour >= 0) { if (h < lastHour - 12f) gameDays++; else if (h > lastHour + 12f) gameDays--; }
         lastHour = h;
+    }
+
+    // ---- the real sun: today's sunrise and sunset where the player is ----
+    // The place is the real weather's (GPS, else the internet address), kept for the next start; before one is found the
+    // last one, else Seoul. The date is the clock's: today for real time, the game's own date for game time, so the days
+    // grow and shrink with the seasons either way. Computed here (no network), once per date and place.
+    [Tooltip("빛이 지금 있는 곳의 실제 해 뜨고 지는 시각을 따라요 (끄면 고정: 6시 해돋이, 19시 노을)")] public bool realSun = true;
+    public float Sunrise { get; private set; } = DotMapAtmosphere.ModelSunrise;
+    public float Sunset { get; private set; } = DotMapAtmosphere.ModelSunset;
+    DateTime sunDate; double sunLat = double.NaN, sunLon = double.NaN; bool placeLoaded, placeSaved;
+    void UpdateSun()
+    {
+        if (!Application.isPlaying) return;   // the scene keeps its saved light in the Editor
+        double lat = 37.5665, lon = 126.978;   // Seoul until a place is known
+        if (real != null && real.HasLocation)
+        {
+            lat = real.Lat; lon = real.Lon;
+            if (!placeSaved && Application.isPlaying) { PlayerPrefs.SetFloat("dm_lat", (float)lat); PlayerPrefs.SetFloat("dm_lon", (float)lon); PlayerPrefs.Save(); placeSaved = true; }
+        }
+        else if (PlayerPrefs.HasKey("dm_lat")) { lat = PlayerPrefs.GetFloat("dm_lat"); lon = PlayerPrefs.GetFloat("dm_lon"); }
+        DateTime date = timeSource == Source.Real ? DateTime.Now.Date : gameStart.AddDays(gameDays);
+        if (date != sunDate || lat != sunLat || lon != sunLon)
+        {
+            sunDate = date; sunLat = lat; sunLon = lon;
+            SunTimes(date, lat, lon, out float rise, out float set);
+            Sunrise = rise; Sunset = set;
+            Debug.Log("[DotMap] sun " + date.ToString("yyyy-MM-dd") + " at " + lat.ToString("0.00") + "," + lon.ToString("0.00") + ": rise " + HourText(rise) + " set " + HourText(set));
+        }
+        atm.realSun = realSun; atm.sunrise = Sunrise; atm.sunset = Sunset;
+    }
+    public static string HourText(float h) { int m = Mathf.RoundToInt(Mathf.Repeat(h, 24f) * 60f) % 1440; return (m / 60).ToString("00") + ":" + (m % 60).ToString("00"); }
+
+    // NOAA's sunrise equation (about a minute off at most): sunrise and sunset in this device's clock hours on that date.
+    // In a polar night or day there is none: a 1 hour or 23 hour day around solar noon instead.
+    public static void SunTimes(DateTime date, double lat, double lon, out float rise, out float set)
+    {
+        double g = 2 * Math.PI / 365.0 * (date.DayOfYear - 1);
+        double eq = 229.18 * (0.000075 + 0.001868 * Math.Cos(g) - 0.032077 * Math.Sin(g) - 0.014615 * Math.Cos(2 * g) - 0.040849 * Math.Sin(2 * g));
+        double decl = 0.006918 - 0.399912 * Math.Cos(g) + 0.070257 * Math.Sin(g) - 0.006758 * Math.Cos(2 * g) + 0.000907 * Math.Sin(2 * g)
+                    - 0.002697 * Math.Cos(3 * g) + 0.00148 * Math.Sin(3 * g);
+        double la = lat * Math.PI / 180.0;
+        double cosH = Math.Cos(90.833 * Math.PI / 180.0) / (Math.Cos(la) * Math.Cos(decl)) - Math.Tan(la) * Math.Tan(decl);
+        double ha = cosH >= 1 ? 7.5 : cosH <= -1 ? 172.5 : Math.Acos(cosH) * 180.0 / Math.PI;   // degrees; 15 = one hour
+        double noonUtc = 720 - 4 * lon - eq;   // minutes
+        double offset = TimeZoneInfo.Local.GetUtcOffset(date.AddHours(12)).TotalMinutes;
+        rise = (float)(((noonUtc - 4 * ha + offset) / 60.0 % 24 + 24) % 24);
+        set = (float)(((noonUtc + 4 * ha + offset) / 60.0 % 24 + 24) % 24);
     }
 
     // ---- the scene follows the chosen sources; the game's own state comes back when switched back ----

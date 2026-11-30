@@ -21,6 +21,9 @@ public class DotMapRealWeather : MonoBehaviour
     public string Place { get; private set; } = "";
     public bool HasLocation { get; private set; }
     double lat, lon;
+    /// <summary>The position found this run (degrees), for the sun times (DotMapClock); only valid with HasLocation.</summary>
+    public double Lat => lat;
+    public double Lon => lon;
     Coroutine loop;
 
     void OnEnable() { if (Application.isPlaying) loop = StartCoroutine(Run()); }

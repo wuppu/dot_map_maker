@@ -474,7 +474,7 @@ public class MapViewer : MonoBehaviour
             if (a != null)
             {
                 int hh = (int)a.timeOfDay, mm = (int)((a.timeOfDay - hh) * 60);
-                text += "\n" + hh.ToString("00") + ":" + mm.ToString("00") + " " + DotMapAtmosphere.TimeName(a.timeOfDay) + " · " + DotMapAtmosphere.WeatherName(a.weather)
+                text += "\n" + hh.ToString("00") + ":" + mm.ToString("00") + " " + DotMapAtmosphere.TimeName(a.SunHour) + " · " + DotMapAtmosphere.WeatherName(a.weather)
                      + (a.timeFlows ? "   (시간 흐름)" : "   (시간 멈춤)") + (a.effectsOn ? "" : "   [효과 끔]");
                 var lt = a.GetComponent<DotMapLights>();
                 if (lt != null) text += "\n불빛: 실시간 계산, 광원 " + lt.SourceCount + "개, " + lt.Recomputes + "번 계산 (마지막 " + lt.LastMs.ToString("0") + "ms)";

@@ -5,7 +5,7 @@ using UnityEngine;
 // "_1x" files are drawn in 2x2 blocks, so they get 2 pixels per unit; native files 1. Both end up 440x450 units.
 class DotMapImport : AssetPostprocessor
 {
-    public override uint GetVersion() { return 8; }   // bump when the import rules change, so Unity reimports the maps
+    public override uint GetVersion() { return 9; }   // bump when the import rules change, so Unity reimports the maps
 
     // background music (Assets/Resources/Music, DotMapMusic): streamed from the build (a 3-4 minute track never sits whole
     // in memory), Vorbis at a modest quality (the OST is soft synth music; 60 tracks stay near 100 MB), stereo, 48 kHz kept
@@ -37,7 +37,7 @@ class DotMapImport : AssetPostprocessor
             // terrain and object atlas: exact pixels, 1 px = 1 unit (the sprites are cut at runtime by DotMapLayers)
             var li = (TextureImporter)assetImporter;
             li.textureType = TextureImporterType.Default; li.alphaIsTransparency = true;
-            li.isReadable = assetPath.EndsWith("_occ.png") || assetPath.EndsWith("layer_objects_atlas.png");   // read on the CPU by DotMapLights (cover and occluders)
+            li.isReadable = assetPath.EndsWith("_occ.png") || assetPath.EndsWith("layer_objects_atlas.png") || assetPath.EndsWith("lake_map_water_mask_1x.png");   // read on the CPU by DotMapLights (cover and occluders) and DotMapWalkers (water)
             li.filterMode = FilterMode.Point; li.mipmapEnabled = false; li.npotScale = TextureImporterNPOTScale.None;
             li.wrapMode = TextureWrapMode.Clamp; li.textureCompression = TextureImporterCompression.Uncompressed; li.maxTextureSize = 8192;   // big maps
             return;

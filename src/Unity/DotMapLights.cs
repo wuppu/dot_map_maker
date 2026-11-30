@@ -102,11 +102,12 @@ public class DotMapLights : MonoBehaviour
         {
             LightTexture = new Texture2D(w, h, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = "DotMap live lights", hideFlags = HideFlags.DontSave };
         }
-        movable.Clear(); emitting.Clear();
+        movable.Clear(); emitting.Clear(); houses.Clear(); dark.Clear(); nightCursor = 0;
         foreach (var s in srcs)
         {
             if (s.tr != null) { s.lastPos = s.tr.localPosition; s.lastActive = s.tr.gameObject.activeInHierarchy; movable.Add(s); }
             if (s.emit.Count > 0) emitting.Add(s);
+            if (s.emit.Count > 0 && s.obj != null && (s.obj.group == "house" || IsLordly(s.obj))) houses.Add(s);
         }
         // the fixed objects by cell (indices in draw order), for the local pass
         cellsW = (w + Cell - 1) / Cell; cellsH = (h + Cell - 1) / Cell; fixedCells = new List<int>[cellsW * cellsH];
@@ -122,9 +123,91 @@ public class DotMapLights : MonoBehaviour
         if (atmosphere != null && atmosphere.lightMap != null) dirty = false; else { dirty = true; Recompute(); }
     }
 
+    // ---- late at night the houses go dark one by one (user choice), but never all: `stayLitShare` keep a light on.
+    // Each house (group "house") has its own hour between `offFrom` and `offTo` (light hours: DotMapAtmosphere.SunHour,
+    // so it follows the real sunset too) and lights up again at its own hour in the last `wakeBeforeSunrise` hours
+    // before sunrise (user choice: little by little toward sunrise; ModelSunrise in light hours = the real sunrise).
+    // A house whose walker is out (DotMapWalkers.IsAway) stays dark while lights show and lights up when they come in;
+    // houses nobody lives in follow the hours alone; the manor is always on time (lit from sunset, all night).
+    // In the evening they light up one by one too, each at its own hour from `eveningBefore` hours before sunset to
+    // `eveningAfter` after (ModelSunset = the real sunset); by day (from 10:00 light hours) a house waits dark for its
+    // evening, unless rain or snow already turned the lights on.
+    // One house changes per pass (a local recompute, a few ms), so even a fast game clock never costs a full pass. ----
+    [Tooltip("저녁에 집 불이 하나씩 켜지고, 늦은 밤에 하나씩 꺼져요 (전부 꺼지진 않아요)")] public bool lateNightOff = true;
+    [Tooltip("해 지기 몇 시간 전부터 집 불이 하나씩 켜져요")] [Range(0, 4)] public float eveningBefore = 2f;
+    [Tooltip("해 진 뒤 몇 시간까지 모든 집 불이 켜져요")] [Range(0, 3)] public float eveningAfter = 1f;
+    [Tooltip("밤새 불이 켜져 있는 집의 비율")] [Range(0, 1)] public float stayLitShare = 0.2f;
+    [Tooltip("불이 꺼지기 시작하는 시각 (빛의 시간)")] [Range(18, 26)] public float offFrom = 22f;
+    [Tooltip("마지막 집이 꺼지는 시각 (빛의 시간, 24 넘으면 다음 날)")] [Range(20, 29)] public float offTo = 26f;
+    [Tooltip("해 뜨기 몇 시간 전부터 꺼진 집들이 하나씩 다시 켜져요 (해 뜰 때까지 모두)")] [Range(0, 4)] public float wakeBeforeSunrise = 1.5f;
+    readonly HashSet<int> dark = new HashSet<int>();   // object orders whose windows are dark now
+    readonly List<Src> houses = new List<Src>();
+    int nightCursor; int pendX0 = int.MaxValue, pendY0 = int.MaxValue, pendX1 = int.MinValue, pendY1 = int.MinValue;
+    public int DarkHouses => dark.Count;
+
+    // the castle (group manor) and the old manor in a huge village (group special, the manor's own buildings)
+    static bool IsLordly(DotMapObject o)
+    {
+        if (o.group == "manor") return true;
+        if (o.group != "special" || o.spriteName == null) return false;
+        return o.spriteName.EndsWith("central_keep", System.StringComparison.Ordinal) || o.spriteName.EndsWith("island_tower", System.StringComparison.Ordinal) || o.spriteName.EndsWith("/warehouse", System.StringComparison.Ordinal);
+    }
+    DotMapWalkers walkers;
+    bool WantsDark(Src s, float h)
+    {
+        if (!lateNightOff) return false;
+        bool wet = atmosphere.RainNow > 0.5f || atmosphere.SnowNow > 0.5f;
+        // the manor (user choice): always on time - lit at sunset, all night, never waiting for anyone
+        if (IsLordly(s.obj)) return h >= DotMapAtmosphere.ModelSunrise && h < DotMapAtmosphere.ModelSunset;   // the castle and the old manors: lit from sunset to sunrise, whatever the weather (user choice)
+        if (walkers == null) walkers = atmosphere.GetComponent<DotMapWalkers>();
+        // the people: a house whose walker is out stays dark until they come home (a house nobody lives in, or with the
+        // people off, follows the hours alone)
+        if (atmosphere.LampLight >= 0.01f && walkers != null && walkers.IsAway(s.obj)) return true;   // (by daylight no window shows: people ignored, no passes)
+        // evening: dark from the day until its own hour around sunset (rain and snow light every house already by day)
+        float r3 = Mathf.Repeat(Mathf.Sin(s.order * 39.346f + 2.3f) * 15731.743f, 1f);
+        float eveOn = DotMapAtmosphere.ModelSunset - eveningBefore + (eveningBefore + eveningAfter) * r3;
+        if (!wet && Mathf.Repeat(h - 10f, 24f) < Mathf.Repeat(eveOn - 10f, 24f)) return true;
+        float r = Mathf.Repeat(Mathf.Sin(s.order * 12.9898f + 4.1f) * 43758.5453f, 1f);   // the house's own number
+        if (r < stayLitShare) return false;
+        float off = offFrom + (r - stayLitShare) / Mathf.Max(0.001f, 1f - stayLitShare) * (offTo - offFrom);
+        float r2 = Mathf.Repeat(Mathf.Sin(s.order * 78.233f + 1.7f) * 24634.6345f, 1f);   // when its people get up
+        float wake = DotMapAtmosphere.ModelSunrise - wakeBeforeSunrise * (1f - r2);
+        float since = Mathf.Repeat(h - off, 24f), span = Mathf.Repeat(wake - off, 24f);
+        return since < span;   // between its bedtime and its morning
+    }
+    // switch a house's windows on or off (the light map follows on the next pass)
+    public void SetLit(DotMapObject o, bool lit)
+    {
+        foreach (var s in emitting) if (s.obj == o) { SetLit(s, lit); return; }
+    }
+    void SetLit(Src s, bool lit)
+    {
+        if (!(lit ? dark.Remove(s.order) : dark.Add(s.order))) return;
+        if (Box(s, out int bx, out int by)) { pendX0 = Mathf.Min(pendX0, bx); pendY0 = Mathf.Min(pendY0, by); pendX1 = Mathf.Max(pendX1, bx + s.w); pendY1 = Mathf.Max(pendY1, by + s.h); }
+        else extraMoved = true;
+        dirty = true;
+    }
+    void StepNight()
+    {
+        if (houses.Count == 0 || atmosphere == null) return;
+        float h = atmosphere.SunHour;
+        if (atmosphere.LampLight < 0.01f || occAll == null)   // no window light shows (daylight), or the first pass (a new map): every change at once
+        {
+            foreach (var s in houses) { bool want = WantsDark(s, h); if (want != dark.Contains(s.order)) SetLit(s, !want); }
+            return;
+        }
+        for (int n = 0; n < houses.Count; n++)
+        {
+            var s = houses[nightCursor]; nightCursor = (nightCursor + 1) % houses.Count;
+            bool want = WantsDark(s, h);
+            if (want != dark.Contains(s.order)) { SetLit(s, !want); return; }
+        }
+    }
+
     void LateUpdate()
     {
         if (!live || terrainOcc == null) return;
+        if (Application.isPlaying && !dirty) StepNight();
         foreach (var s in movable)   // merged trees never move: only objects with a transform are watched
         {
             if (s.tr == null) continue;
@@ -180,11 +263,13 @@ public class DotMapLights : MonoBehaviour
     List<double[]> Emitters()
     {
         int W = mapW, H = mapH;
-        var em = new List<double[]>(staticEmit);
+        var em = new List<double[]>();
+        foreach (var e in staticEmit) if (!dark.Contains((int)e[11])) em.Add(e);
         var placed = new List<double[]>();
         foreach (var s in emitting)
         {
             if (!Box(s, out int bx, out int by)) continue;
+            if (dark.Contains(s.order)) continue;   // its people went to bed
             double fx = bx + s.footInBox.x, fy = by + s.footInBox.y;
             foreach (var r in s.emit)
             {
@@ -206,7 +291,7 @@ public class DotMapLights : MonoBehaviour
         occAll = (byte[])terrainOcc.Clone(); topAll = new int[W * H];
         foreach (var s in srcs) if (Box(s, out int bx, out int by)) { Raster(s, bx, by, 0, 0, W, H); s.boxX = bx; s.boxY = by; s.boxOn = true; } else s.boxOn = false;
         foreach (var o in extra) if (o != null && o.isActiveAndEnabled) Rasterize(o, occAll, W, H);
-        lightAll = DotMapMaker.ComputeLightMap(W, H, Emitters(), occAll);
+        lightAll = DotMapMaker.ComputeLightMap(W, H, Emitters(), occAll, topAll);   // topAll: the castle's windows keep to their own piece
         var px = new Color32[W * H];
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
             px[(H - 1 - y) * W + x] = new Color32(255, 192, 112, (byte)(int)(lightAll[y * W + x] * 255));   // warm light, alpha = intensity (like lake_map_lights_1x)
@@ -216,7 +301,7 @@ public class DotMapLights : MonoBehaviour
     // recompute around the boxes in `changed` (x0, y0, x1, y1 half-open, already the union of old and new); false: too big
     bool Local(int cx0, int cy0, int cx1, int cy1)
     {
-        int W = mapW, H = mapH, R = (int)DotMapMaker.LightLen + 2 + 16;   // a window's light can first cross up to 16 px of its own facade
+        int W = mapW, H = mapH, R = (int)DotMapMaker.LightLen + 2 + 48;   // a window's light can first cross up to 16 px of its own facade (48 on the castle)
         cx0 = Mathf.Max(0, cx0 - 1); cy0 = Mathf.Max(0, cy0 - 1); cx1 = Mathf.Min(W, cx1 + 1); cy1 = Mathf.Min(H, cy1 + 1);
         if (cx1 <= cx0 || cy1 <= cy0) return true;
         // 1. the scene inside the changed boxes again: ground, then every object touching them in draw order, then extras
@@ -241,15 +326,15 @@ public class DotMapLights : MonoBehaviour
         int wx0 = Mathf.Max(0, ix0 - R - 2), wy0 = Mathf.Max(0, iy0 - R - 2), wx1 = Mathf.Min(W, ix1 + R + 2), wy1 = Mathf.Min(H, iy1 + R + 2);
         int ww = wx1 - wx0, wh = wy1 - wy0;
         if ((long)ww * wh > (long)W * H / 3) return false;   // most of the map: the full pass is as quick
-        var occW = new byte[ww * wh];
-        for (int y = 0; y < wh; y++) System.Array.Copy(occAll, (wy0 + y) * W + wx0, occW, y * ww, ww);
+        var occW = new byte[ww * wh]; var topW = new int[ww * wh];
+        for (int y = 0; y < wh; y++) { System.Array.Copy(occAll, (wy0 + y) * W + wx0, occW, y * ww, ww); System.Array.Copy(topAll, (wy0 + y) * W + wx0, topW, y * ww, ww); }
         var emW = new List<double[]>();
         foreach (var e in Emitters())
         {
             if (e[1] < wx0 - 1 || e[1] >= wx1 + 1 || e[2] < wy0 - 1 || e[2] >= wy1 + 1) continue;   // too far to reach the middle
             emW.Add(new[] { e[0], e[1] - wx0, e[2] - wy0, e[3], e[4], e[5], e[6], e[7] - wx0, e[8] - wy0, e[9] - wx0, e[10] - wy0, e[11] });
         }
-        var Iw = DotMapMaker.ComputeLightMap(ww, wh, emW, occW);
+        var Iw = DotMapMaker.ComputeLightMap(ww, wh, emW, occW, topW);
         int bw = ix1 - ix0, bh = iy1 - iy0; var block = new Color32[bw * bh];
         for (int y = iy0; y < iy1; y++) for (int x = ix0; x < ix1; x++)
         {
@@ -281,11 +366,12 @@ public class DotMapLights : MonoBehaviour
                 if (on) { x0 = Mathf.Min(x0, bx); y0 = Mathf.Min(y0, by); x1 = Mathf.Max(x1, bx + s.w); y1 = Mathf.Max(y1, by + s.h); }
                 s.boxOn = on; s.boxX = bx; s.boxY = by; any = true;
             }
+            if (pendX0 < pendX1) { x0 = Mathf.Min(x0, pendX0); y0 = Mathf.Min(y0, pendY0); x1 = Mathf.Max(x1, pendX1); y1 = Mathf.Max(y1, pendY1); any = true; }   // houses switched on or off
             done = !any || Local(x0, y0, x1, y1);
             LastWasLocal = done;
         }
         if (!done) Full();
-        extraMoved = false;
+        extraMoved = false; pendX0 = pendY0 = int.MaxValue; pendX1 = pendY1 = int.MinValue;
         if (atmosphere != null) { atmosphere.lightMap = LightTexture; atmosphere.Apply(); }
         dirty = false; lastTime = Time.realtimeSinceStartup; Recomputes++;
         LastMs = (float)t0.Elapsed.TotalMilliseconds;

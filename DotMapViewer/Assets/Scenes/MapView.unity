@@ -129,6 +129,7 @@ GameObject:
   m_Component:
   - component: {fileID: 912787966}
   - component: {fileID: 912787965}
+  - component: {fileID: 912787967}
   m_Layer: 0
   m_Name: Main Camera
   m_TagString: MainCamera
@@ -202,6 +203,21 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &912787967
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 912787964}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7b60a25a83134e7449741b6635e32374, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: DotMapMaker::DotMapPixelCamera
+  texelsPerMapPixel: 2
+  snapToTexels: 1
+  inEditMode: 1
 --- !u!1 &1145554395
 GameObject:
   m_ObjectHideFlags: 0
@@ -243,9 +259,12 @@ MonoBehaviour:
     staticClouds: 0
     focus: 0
     maxClump: 10
+    mapWidth: 880
+    mapHeight: 900
     toneRef: 
     packDir: D:\dot_map_maker\packs\lakeside_village_8dir
   objectsMode: 1
+  fillScreen: 1
 --- !u!212 &1145554397
 SpriteRenderer:
   serializedVersion: 3
