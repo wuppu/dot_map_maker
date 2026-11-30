@@ -124,7 +124,15 @@ public class DotMapAppUI : MonoBehaviour
 
         if (phase == Phase.Clock)
         {
-            if (e.type == EventType.MouseDown) { phase = Phase.Explore; lastInput = Time.realtimeSinceStartup; e.Use(); }   // a tap hides the clock
+            // only a tap on the clock itself (with a little margin) hides it and lets the map be moved (user choice); a tap
+            // anywhere else does nothing
+            if (e.type == EventType.MouseDown)
+            {
+                var face = clock != null ? clock.FaceArea : new Rect(0, 0, Screen.width, Screen.height);
+                float m = 6f * s;
+                if (face.width <= 0 || new Rect(face.x - m, face.y - m, face.width + 2 * m, face.height + 2 * m).Contains(e.mousePosition)) { phase = Phase.Explore; lastInput = Time.realtimeSinceStartup; }
+                e.Use();
+            }
             return;
         }
         if (e.type == EventType.MouseDown || e.type == EventType.MouseDrag || e.type == EventType.ScrollWheel || e.type == EventType.KeyDown) lastInput = Time.realtimeSinceStartup;

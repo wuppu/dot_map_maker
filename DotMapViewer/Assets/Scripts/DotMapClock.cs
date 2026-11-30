@@ -34,6 +34,8 @@ public class DotMapClock : MonoBehaviour
     DotMapAtmosphere atm; MapObjectsView view; DotMapRealWeather real;
     DateTime gameStart; int gameDays; float lastHour = -1;
     Rect area;
+    /// <summary>Where the face was drawn last (GUI coordinates): DotMapAppUI leaves the clock phase only on a tap there.</summary>
+    public Rect FaceArea => area;
 
     void OnEnable() { LoadSprites(); gameStart = DateTime.Today; gameDays = 0; lastHour = -1; }
     float nextLoad;
