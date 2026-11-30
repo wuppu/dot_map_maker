@@ -408,6 +408,8 @@ public class DotMapWalkers : MonoBehaviour
     [Tooltip("해 지기 몇 시간 전부터 사람들이 하나둘 집에 가요")] [Range(0, 3)] public float duskBefore = 1f;
     [Tooltip("해 진 뒤 몇 시간까지 모두 집에 가요")] [Range(0, 3)] public float duskAfter = 0.5f;
     [Tooltip("해 뜬 뒤 몇 시간에 걸쳐 사람들이 하나둘 나와요")] [Range(0, 3)] public float dawnSpread = 1f;
+    [Tooltip("늦게까지 일하는 일꾼(출퇴근·낚시·나무·광부)의 비율")] [Range(0, 1)] public float lateShare = 0.25f;
+    [Tooltip("늦게까지 일하는 일꾼이 해 진 뒤 일하는 시간 (빛의 시간, 최소~최대)")] public Vector2 lateHours = new Vector2(1f, 4f);
     bool Night(Walker w)
     {
         if (atmosphere == null) return false;
@@ -501,6 +503,9 @@ public class DotMapWalkers : MonoBehaviour
             float u = Random.value * wsum; int p = 0;
             for (; p < patternWeights.Length - 1; p++) { u -= Mathf.Max(0, patternWeights[p]); if (u < 0) break; }
             w.pattern = (Pattern)Mathf.Clamp(p, 0, 7);
+            // some workers stay late (user choice): they keep at their work 1-4 light hours after sunset, then go home
+            bool worker = w.pattern == Pattern.Commuter || w.pattern == Pattern.Fisher || w.pattern == Pattern.Woodcutter || w.pattern == Pattern.Miner;
+            if (worker && Random.value < lateShare) { w.dusk = Random.Range(lateHours.x, lateHours.y); w.wasNight = Night(w); }
             w.work = works[Random.Range(0, works.Count)];
 
             w.state = State.Inside; w.timer = Random.Range(0f, 12f);   // they come out one by one
