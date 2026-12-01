@@ -228,6 +228,7 @@ public static class DotMapMaker
 
     // ---------- random layout (per seed): lakes, a river, villages, a manor, paths and bridges ----------
     public static bool RandomLayout = false;
+    public static double VillageAmount = 1.0;   // how many villages, waterside and forest, as a share of the usual number (0.25..1; user choice: no more than 100 %)
     public static string VillageSize = "medium"; // per village: small / medium / large / xlarge / xxlarge / huge / mixed, or a list "xxlarge,small,small" (random layout only)
     static List<object[]> genB = new List<object[]>(); // name, angle, x, y (core coords)
     static int manorX = 85, manorY = 84;               // the castle's centre (core coords; was the manor court's)
@@ -756,6 +757,7 @@ public static class DotMapMaker
         var vc = new List<int[]>(); int nv = 3 + r.Next(2);
         if (area != 1) nv = Math.Max(1, (int)NetRound(nv * area));   // a bigger canvas holds more villages
         if (vsl.Length > 1) nv = vsl.Length;   // a list names every village in turn
+        else if (VillageAmount < 1) nv = Math.Max(1, (int)NetRound(nv * VillageAmount));   // fewer villages (settings VILLAGES)
         var vsz = new int[nv];
         for (int k = 0; k < nv; k++)
         {
@@ -792,17 +794,20 @@ public static class DotMapMaker
         // keep off it (InManorGrounds) and its road comes in at the court gate. (After the forest villages: those are
         // never huge.) A huge village whose middle is wet keeps no manor.
         villageManors.Clear();
-        // one or two forest villages (small or medium) in a clearing deep in the woods: no water within 60 px, the usual
-        // gaps to the plaza, the manor and the other villages. Their own random stream (from this map's layout), so the
-        // waterside villages and their houses stay exactly as they were.
+        // forest villages (small or medium) in clearings deep in the woods: two to four (more on a bigger canvas, fewer
+        // with VillageAmount; user choice: more of them), where the trees grow densest (the tree pass's density noise
+        // at least 0.5), no water within 60 px, the usual gaps to the plaza, the manor and the other villages. Their own
+        // random stream (from this map's layout), so the waterside villages and their houses stay as they were.
         {
             var rf = new Random(vc.Count * 7919 + manorX * 104729 + manorY * 15485863 + lakes.Count);
-            int want = 1 + rf.Next(2), got = 0;
-            for (int tries = 0; tries < (int)(600 * Math.Max(1, area)) && got < want; tries++)
+            int want = (int)NetRound((2 + rf.Next(3)) * Math.Max(1, area) * VillageAmount), got = 0;
+            want = Math.Min(want, vc.Count - 1);   // always fewer forest villages than waterside ones (user choice)
+            for (int tries = 0; tries < (int)(1500 * Math.Max(1, area)) && got < want; tries++)
             {
                 int sz = rf.Next(2);
                 int x = (cx0 + 40) + rf.Next(cx1 - cx0 - 80), y = (cy0 + 40) + rf.Next(cy1 - cy0 - 80);
                 if (PlazaD(x, y) < 1.9) continue;
+                if (Fbm(x * 0.018, y * 0.018, 21, 3) < 0.5) continue;   // deep in the woods
                 bool wet = false;
                 for (int rr = 0; rr <= 60 && !wet; rr += 15) for (int k = 0; k < 16 && !wet; k++) { double a = k * Math.PI / 8; if (WaterAt0(x + DCos(a) * rr, y + DSin(a) * rr)) wet = true; }
                 if (wet) continue;
@@ -811,7 +816,7 @@ public static class DotMapMaker
                 foreach (var v in vc) if (Math.Abs(v[0] - x) < halfGX[sz] + halfGX[v[2]] && Math.Abs(v[1] - y) < halfGY[sz] + halfGY[v[2]]) far = false;
                 if (!far) continue;
                 vc.Add(new[]{ x, y, sz }); got++;
-            }
+        }
         }
         foreach (var v in vc)
         {
@@ -1079,6 +1084,8 @@ public static class DotMapMaker
             {
                 if (v[2] > 1) continue;
                 double near = (v[0] - manorX) * (double)(v[0] - manorX) + (v[1] - manorY) * (double)(v[1] - manorY);
+                double keep = Math.Max(spX[v[2]], spY[v[2]]) * 0.8 + 50 + 120;   // never by the castle (user choice): its withered ring stays 120 px off
+                if (near < keep * keep) continue;
                 foreach (var o in vc) { if (o == v) continue; double d2 = (v[0] - o[0]) * (double)(v[0] - o[0]) + (v[1] - o[1]) * (double)(v[1] - o[1]); if (d2 < near) near = d2; }
                 if (near > far) { far = near; dead = v; }
             }

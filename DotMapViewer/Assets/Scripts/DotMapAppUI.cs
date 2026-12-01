@@ -187,9 +187,10 @@ public class DotMapAppUI : MonoBehaviour
     // =====================================================================================================
     // settings, in the clock's pixel style
     // =====================================================================================================
-    int seedValue = 7; bool randomLayout = true, plaza = true; int villageIndex = 6, mapSizeIndex; bool optionsRead;
+    int seedValue = 7; bool randomLayout = true, plaza = true; int villageIndex = 6, mapSizeIndex, amountIndex = 3; bool optionsRead;
     string lastGen = "";
     static readonly string[] VillageValues = { "small", "medium", "large", "xlarge", "xxlarge", "huge", "mixed" };
+    static readonly float[] AmountValues = { 0.25f, 0.5f, 0.75f, 1f };   // how many villages (no more than the usual number)
     static readonly int[,] MapSizes = { { 880, 900 }, { 1320, 1350 }, { 1760, 1800 }, { 2640, 2700 }, { 3520, 3600 } };
     static readonly string[] MapSizeNames = { "1X", "3/2X", "2X", "3X", "4X" };
     static readonly string[] WeatherNames = { "SUNNY", "CLOUDY", "RAIN", "MIST", "SNOW" };
@@ -202,6 +203,7 @@ public class DotMapAppUI : MonoBehaviour
         var o = viewer.runtimeOptions;
         seedValue = o.seed; randomLayout = o.randomLayout; plaza = o.plaza;
         int vi = Array.IndexOf(VillageValues, o.villageSize); villageIndex = vi < 0 ? 6 : vi;   // a list of sizes shows as "mixed"
+        amountIndex = 3; for (int i = 0; i < AmountValues.Length; i++) if (o.villageAmount >= AmountValues[i] - 0.01f) amountIndex = i;
         mapSizeIndex = 0; for (int i = 0; i < MapSizes.GetLength(0); i++) if (o.mapWidth >= MapSizes[i, 0]) mapSizeIndex = i;
         optionsRead = true;
     }
@@ -211,7 +213,7 @@ public class DotMapAppUI : MonoBehaviour
     {
         if (viewer == null) return;
         var o = viewer.runtimeOptions;
-        o.seed = seedValue; o.randomLayout = randomLayout; o.plaza = plaza; o.villageSize = VillageValues[villageIndex];
+        o.seed = seedValue; o.randomLayout = randomLayout; o.plaza = plaza; o.villageSize = VillageValues[villageIndex]; o.villageAmount = AmountValues[amountIndex];
         o.mapWidth = MapSizes[mapSizeIndex, 0]; o.mapHeight = MapSizes[mapSizeIndex, 1];
         lastGen = "";
         viewer.GenerateWith(o);   // in the background: the map, clock and people keep going; Update reports the end
@@ -255,6 +257,8 @@ public class DotMapAppUI : MonoBehaviour
                 .H("RANDOM: NEW LAKES ROADS VILLAGES   FIXED: THE HANDMADE MAP"),
             R("VILLAGE", () => VillageValues[villageIndex].ToUpperInvariant(), () => villageIndex = (villageIndex + 1) % VillageValues.Length, on: () => randomLayout)
                 .H("HOUSES PER VILLAGE: SMALL 3-5 UP TO HUGE 65-100   MIXED: EACH VILLAGE RANDOM"),
+            R("VILLAGES", () => Mathf.RoundToInt(AmountValues[amountIndex] * 100).ToString(), () => amountIndex = (amountIndex + 1) % AmountValues.Length, on: () => randomLayout)
+                .H("HOW MANY VILLAGES (OUT OF 100)  100 IS THE USUAL NUMBER  BY THE WATER AND IN THE WOODS"),
             R("PLAZA", () => OnOff(plaza), () => plaza = !plaza, on: () => randomLayout)
                 .H("STONE SQUARE IN THE MIDDLE (OFF: ROADS START AT THE MANOR)"),
             R("SIZE", () => MapSizeNames[mapSizeIndex], () => mapSizeIndex = (mapSizeIndex + 1) % MapSizeNames.Length)
