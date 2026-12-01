@@ -109,6 +109,7 @@ public class DotMapLights : MonoBehaviour
             if (s.emit.Count > 0) emitting.Add(s);
             if (s.emit.Count > 0 && s.obj != null && (s.obj.group == "house" || IsLordly(s.obj))) houses.Add(s);
         }
+        night = Random.Range(0, 1000); lastSunHour = -1f; PickNight();
         // the fixed objects by cell (indices in draw order), for the local pass
         cellsW = (w + Cell - 1) / Cell; cellsH = (h + Cell - 1) / Cell; fixedCells = new List<int>[cellsW * cellsH];
         for (int k = 0; k < srcs.Count; k++)
@@ -136,19 +137,35 @@ public class DotMapLights : MonoBehaviour
     [Tooltip("저녁에 집 불이 하나씩 켜지고, 늦은 밤에 하나씩 꺼져요 (전부 꺼지진 않아요)")] public bool lateNightOff = true;
     [Tooltip("해 지기 몇 시간 전부터 집 불이 하나씩 켜져요")] [Range(0, 4)] public float eveningBefore = 2f;
     [Tooltip("해 진 뒤 몇 시간까지 모든 집 불이 켜져요")] [Range(0, 3)] public float eveningAfter = 1f;
-    [Tooltip("밤새 불이 켜져 있는 집의 비율")] [Range(0, 1)] public float stayLitShare = 0.2f;
+    [Tooltip("밤새 불이 켜져 있는 집의 비율")] [Range(0, 1)] public float stayLitShare = 0.15f;
     [Tooltip("불이 꺼지기 시작하는 시각 (빛의 시간)")] [Range(18, 26)] public float offFrom = 22f;
     [Tooltip("마지막 집이 꺼지는 시각 (빛의 시간, 24 넘으면 다음 날)")] [Range(20, 29)] public float offTo = 26f;
     [Tooltip("해 뜨기 몇 시간 전부터 꺼진 집들이 하나씩 다시 켜져요 (해 뜰 때까지 모두)")] [Range(0, 4)] public float wakeBeforeSunrise = 1.5f;
     readonly HashSet<int> dark = new HashSet<int>();   // object orders whose windows are dark now
     readonly List<Src> houses = new List<Src>();
+    readonly HashSet<int> stayLit = new HashSet<int>();   // the orders of the houses lit all night
+    // Every night is drawn anew (user choice: not the same houses dark every night): `night` moves on each time the light
+    // hour passes noon, and with it which houses stay lit all night, each house's bedtime and its waking hour.
+    int night; float lastSunHour = -1f;
+    float Num(Src s, float a, float b, float c) { return Mathf.Repeat(Mathf.Sin(s.order * a + b + night * 7.31f) * c, 1f); }
+    float HouseNumber(Src s) { return Num(s, 12.9898f, 4.1f, 43758.5453f); }
+    // the houses that keep a light all night: exactly stayLitShare of them (the lowest numbers tonight), so the small hours
+    // look the same on every map (a per-house coin left 3 to 26 % lit on 30-house maps)
+    void PickNight()
+    {
+        stayLit.Clear();
+        var plain = new List<Src>(); foreach (var s in houses) if (s.obj.group == "house") plain.Add(s);
+        plain.Sort((a, b) => { int c = HouseNumber(a).CompareTo(HouseNumber(b)); return c != 0 ? c : a.order.CompareTo(b.order); });
+        int keep = Mathf.RoundToInt(plain.Count * stayLitShare);
+        for (int k = 0; k < keep; k++) stayLit.Add(plain[k].order);
+    }
     int nightCursor; int pendX0 = int.MaxValue, pendY0 = int.MaxValue, pendX1 = int.MinValue, pendY1 = int.MinValue;
     public int DarkHouses => dark.Count;
 
-    // the castle (group manor) and the old manor in a huge village (group special, the manor's own buildings)
+    // the castle (group manor), the mines and the old manor in a huge village (group special, the manor's own buildings)
     static bool IsLordly(DotMapObject o)
     {
-        if (o.group == "manor") return true;
+        if (o.group == "manor" || o.group == "mine") return true;   // (the mine keeps the same hours, user choice)
         if (o.group != "special" || o.spriteName == null) return false;
         return o.spriteName.EndsWith("central_keep", System.StringComparison.Ordinal) || o.spriteName.EndsWith("island_tower", System.StringComparison.Ordinal) || o.spriteName.EndsWith("/warehouse", System.StringComparison.Ordinal);
     }
@@ -158,19 +175,25 @@ public class DotMapLights : MonoBehaviour
         if (!lateNightOff) return false;
         bool wet = atmosphere.RainNow > 0.5f || atmosphere.SnowNow > 0.5f;
         // the manor (user choice): always on time - lit at sunset, all night, never waiting for anyone
-        if (IsLordly(s.obj)) return h >= DotMapAtmosphere.ModelSunrise && h < DotMapAtmosphere.ModelSunset;   // the castle and the old manors: lit from sunset to sunrise, whatever the weather (user choice)
+        // the castle and the old manors: lit from sunset to sunrise, and whenever rain or snow darkens the day (user choice)
+        if (IsLordly(s.obj)) return !wet && h >= DotMapAtmosphere.ModelSunrise && h < DotMapAtmosphere.ModelSunset;
         if (walkers == null) walkers = atmosphere.GetComponent<DotMapWalkers>();
-        // the people: a house whose walker is out stays dark until they come home (a house nobody lives in, or with the
-        // people off, follows the hours alone)
-        if (atmosphere.LampLight >= 0.01f && walkers != null && walkers.IsAway(s.obj)) return true;   // (by daylight no window shows: people ignored, no passes)
-        // evening: dark from the day until its own hour around sunset (rain and snow light every house already by day)
-        float r3 = Mathf.Repeat(Mathf.Sin(s.order * 39.346f + 2.3f) * 15731.743f, 1f);
-        float eveOn = DotMapAtmosphere.ModelSunset - eveningBefore + (eveningBefore + eveningAfter) * r3;
-        if (!wet && Mathf.Repeat(h - 10f, 24f) < Mathf.Repeat(eveOn - 10f, 24f)) return true;
-        float r = Mathf.Repeat(Mathf.Sin(s.order * 12.9898f + 4.1f) * 43758.5453f, 1f);   // the house's own number
-        if (r < stayLitShare) return false;
-        float off = offFrom + (r - stayLitShare) / Mathf.Max(0.001f, 1f - stayLitShare) * (offTo - offFrom);
-        float r2 = Mathf.Repeat(Mathf.Sin(s.order * 78.233f + 1.7f) * 24634.6345f, 1f);   // when its people get up
+        // the people (user choice): a house someone lives in is lit when they are home and dark while they are out - no
+        // evening hours of its own; a house nobody lives in, or with the people off, follows the evening hours below.
+        // (By daylight no window shows: the people are ignored then, so no passes.)
+        bool lived = atmosphere.LampLight >= 0.01f && walkers != null && walkers.HasResident(s.obj);
+        if (lived && walkers.IsAway(s.obj)) return true;
+        if (!lived)
+        {
+            // evening: dark from the day until its own hour around sunset (rain and snow light every house already by day)
+            float r3 = Num(s, 39.346f, 2.3f, 15731.743f);
+            float eveOn = DotMapAtmosphere.ModelSunset - eveningBefore + (eveningBefore + eveningAfter) * r3;
+            if (!wet && Mathf.Repeat(h - 10f, 24f) < Mathf.Repeat(eveOn - 10f, 24f)) return true;
+        }
+        float r = HouseNumber(s);   // the house's number tonight
+        if (stayLit.Contains(s.order)) return false;
+        float off = offFrom + r * (offTo - offFrom);   // its bedtime
+        float r2 = Num(s, 78.233f, 1.7f, 24634.6345f);   // when its people get up
         float wake = DotMapAtmosphere.ModelSunrise - wakeBeforeSunrise * (1f - r2);
         float since = Mathf.Repeat(h - off, 24f), span = Mathf.Repeat(wake - off, 24f);
         return since < span;   // between its bedtime and its morning
@@ -191,6 +214,8 @@ public class DotMapLights : MonoBehaviour
     {
         if (houses.Count == 0 || atmosphere == null) return;
         float h = atmosphere.SunHour;
+        if (lastSunHour >= 0f && lastSunHour < 12f && h >= 12f && h < 18f) { night++; PickNight(); }   // a new day: tonight is drawn anew
+        lastSunHour = h;
         if (atmosphere.LampLight < 0.01f || occAll == null)   // no window light shows (daylight), or the first pass (a new map): every change at once
         {
             foreach (var s in houses) { bool want = WantsDark(s, h); if (want != dark.Contains(s.order)) SetLit(s, !want); }

@@ -72,7 +72,8 @@ public class DotMapWalkers : MonoBehaviour
         {
             if (o.kind != "building") continue;
             if (o.group == "manor") { manorSum += o.foot; manorN++; manorLow = Mathf.Min(manorLow, o.foot.y); continue; }
-            if (o.group == "mine") { mines.Add(o.foot + new Vector2(0, -1)); continue; }   // the miners' work, nobody's home
+            if (o.group == "mine") { mines.Add(o.foot + new Vector2(0, -1)); continue; }
+            if (o.group == "ruin") continue;   // an abandoned house: nobody lives there   // the miners' work, nobody's home
             if (o.group == "special") { works.Add(o.foot + new Vector2(0, -1)); continue; }   // the inn, smithy, chapel, boathouse: places to go, not homes
             homeIndex[o] = doors.Count; doors.Add(o.foot + new Vector2(0, -1));
         }
@@ -464,12 +465,23 @@ public class DotMapWalkers : MonoBehaviour
         outsideNow = 0; foreach (var w in walkers) if (w.state != State.Inside) outsideNow++;
         foreach (var w in walkers) { bool was = w.state != State.Inside; Step(w, dt * pace, w.wasNight); bool now = w.state != State.Inside; if (was != now) outsideNow += now ? 1 : -1; }
         // whose home is empty right now (out, or inside a neighbour's): DotMapLights keeps its windows dark
-        if (away != null) { System.Array.Clear(away, 0, away.Length); foreach (var w in walkers) if (w.state != State.Inside || w.visit >= 0 || w.inMine) away[w.home] = true; }
+        if (away != null)
+        {
+            System.Array.Clear(away, 0, away.Length); if (resident == null || resident.Length != away.Length) resident = new bool[away.Length]; else System.Array.Clear(resident, 0, resident.Length);
+            foreach (var w in walkers) { resident[w.home] = true; if (w.state != State.Inside || w.visit >= 0 || w.inMine) away[w.home] = true; }
+        }
     }
     readonly Dictionary<DotMapObject, int> homeIndex = new Dictionary<DotMapObject, int>();
     bool[] away;
     /// <summary>True while the walker who lives in this house is out (or visiting); false for a house nobody lives in,
     /// and whenever the walkers are off.</summary>
+    bool[] resident;
+    /// <summary>True when a walker lives in this house (false with the walkers off).</summary>
+    public bool HasResident(DotMapObject house)
+    {
+        if (!isActiveAndEnabled || resident == null || house == null || !homeIndex.TryGetValue(house, out int i) || i >= resident.Length) return false;
+        return resident[i];
+    }
     public bool IsAway(DotMapObject house)
     {
         if (!isActiveAndEnabled || away == null || house == null || !homeIndex.TryGetValue(house, out int i)) return false;
@@ -485,7 +497,7 @@ public class DotMapWalkers : MonoBehaviour
         return Mathf.Clamp(naturalDayLength / Mathf.Max(1f, atmosphere.dayLengthSeconds), 1f, maxPace);
     }
 
-    void RemoveAll() { foreach (var w in walkers) Free(w); walkers.Clear(); if (away != null) System.Array.Clear(away, 0, away.Length); }
+    void RemoveAll() { foreach (var w in walkers) Free(w); walkers.Clear(); if (away != null) System.Array.Clear(away, 0, away.Length); if (resident != null) System.Array.Clear(resident, 0, resident.Length); }
     void Free(Walker w) { if (w.go != null) { if (Application.isPlaying) Destroy(w.go); else DestroyImmediate(w.go); } }
 
     void AddWalkers(int n)
@@ -506,7 +518,12 @@ public class DotMapWalkers : MonoBehaviour
             // some workers stay late (user choice): they keep at their work 1-4 light hours after sunset, then go home
             bool worker = w.pattern == Pattern.Commuter || w.pattern == Pattern.Fisher || w.pattern == Pattern.Woodcutter || w.pattern == Pattern.Miner;
             if (worker && Random.value < lateShare) { w.dusk = Random.Range(lateHours.x, lateHours.y); w.wasNight = Night(w); }
-            w.work = works[Random.Range(0, works.Count)];
+            w.work = works[NearPick(works, w.pos)];   // a work place near home
+            if (w.pattern == Pattern.Miner)   // a mine too far from home (twice workRange): a woodcutter instead (or a wanderer)
+            {
+                bool near = false; foreach (var m in mines) if ((m - w.pos).sqrMagnitude <= 4f * workRange * workRange) near = true;
+                if (!near) w.pattern = woodSpots.Count > 0 ? Pattern.Woodcutter : Pattern.Wanderer;
+            }
 
             w.state = State.Inside; w.timer = Random.Range(0f, 12f);   // they come out one by one
             w.go.SetActive(false);
@@ -563,7 +580,7 @@ public class DotMapWalkers : MonoBehaviour
         {
             if (w.goal == Goal.Work && w.state == State.Walking && w.pattern == Pattern.Miner) { GoIn(w, Random.Range(mineSeconds.x, mineSeconds.y)); w.inMine = true; return; }   // into the mine
             if (w.goal == Goal.Work && w.state == State.Walking && (w.pattern == Pattern.Fisher || w.pattern == Pattern.Woodcutter)) { StartWork(w); return; }
-            if (w.goal == Goal.Work && w.state == State.Walking) { Stand(w, Random.Range(10f, 25f)); return; }   // at work: stay a while
+            if (w.goal == Goal.Work && w.state == State.Walking) { Stand(w, Random.Range(30f, 60f)); return; }   // at work: stay a while (long enough to be worth the walk)
             if (w.goal == Goal.Visit && w.state == State.Walking) { GoIn(w, Random.Range(6f, 15f), true); return; }
             Walk(w, Goal.Home, doors[w.home]); return;
         }
@@ -579,7 +596,7 @@ public class DotMapWalkers : MonoBehaviour
             case Pattern.Commuter: Walk(w, Goal.Work, w.work); break;
             case Pattern.Miner:
                 if (mines.Count == 0) { Stroll(w, Random.Range(3, 8)); break; }
-                Walk(w, Goal.Work, mines[Random.Range(0, mines.Count)]); break;
+                { int best = 0; for (int i = 1; i < mines.Count; i++) if ((mines[i] - doors[w.home]).sqrMagnitude < (mines[best] - doors[w.home]).sqrMagnitude) best = i; Walk(w, Goal.Work, mines[best]); } break;   // the nearest mine
             case Pattern.Fisher: case Pattern.Woodcutter:
                 if ((w.pattern == Pattern.Fisher ? fishSpots : woodSpots).Count == 0) { Stroll(w, Random.Range(3, 8)); break; }
                 GiveSpot(w); Walk(w, Goal.Work, w.spot); break;   // a new spot every trip
@@ -712,10 +729,10 @@ public class DotMapWalkers : MonoBehaviour
     // their side, anywhere on the map that some road point reaches in a straight line over land (user choice: not only
     // near home or a road), up to 400 of each spread evenly. Every trip a worker picks a spot of its own at random;
     // with none on the map it strolls instead.
-    [Tooltip("낚시하는 시간 (초, 최소~최대)")] public Vector2 fishSeconds = new Vector2(40f, 90f);
-    [Tooltip("광부가 갱도 안에서 일하는 시간 (초, 최소~최대)")] public Vector2 mineSeconds = new Vector2(60f, 150f);
+    [Tooltip("낚시하는 시간 (초, 최소~최대)")] public Vector2 fishSeconds = new Vector2(80f, 160f);
+    [Tooltip("광부가 갱도 안에서 일하는 시간 (초, 최소~최대)")] public Vector2 mineSeconds = new Vector2(120f, 240f);
     readonly List<Vector2> mines = new List<Vector2>();   // the mine doors (layer group mine)
-    [Tooltip("나무하는 시간 (초, 최소~최대)")] public Vector2 chopSeconds = new Vector2(30f, 60f);
+    [Tooltip("나무하는 시간 (초, 최소~최대)")] public Vector2 chopSeconds = new Vector2(60f, 120f);
     readonly List<Vector2> fishSpots = new List<Vector2>(), woodSpots = new List<Vector2>();
     readonly List<bool> fishLeft = new List<bool>(), woodLeft = new List<bool>();
     bool Reachable(Vector2 p) { NearestDry(p, out int e, out _, out _); return e >= 0; }
@@ -788,8 +805,32 @@ public class DotMapWalkers : MonoBehaviour
     {
         var list = w.pattern == Pattern.Fisher ? fishSpots : woodSpots; var sides = w.pattern == Pattern.Fisher ? fishLeft : woodLeft;
         if (list.Count == 0) return;
-        int pick = Random.Range(0, list.Count);   // a spot of its own choosing, anywhere it can walk to
+        int pick = NearPick(list, doors[w.home]);   // a spot of its own choosing, not far from home
         w.spot = list[pick]; w.spotLeft = sides[pick];
+    }
+    // work at a fair distance (user choice: far errands left no time to work, next door was too near): one of the places
+    // between `workMin` and `workRange` map px of the door, at random; with fewer than 3 there, one of the 3 nearest
+    // beyond workMin (or of all, when nothing is that far)
+    [Tooltip("일꾼이 일하러 가는 곳의 최대 거리 (맵 픽셀, 이 안에 3곳이 안 되면 가장 가까운 3곳 중)")] public float workRange = 120f;
+    [Tooltip("일꾼이 일하러 가는 곳의 최소 거리 (맵 픽셀): 집 바로 옆에서는 일하지 않아요")] public float workMin = 40f;
+    readonly List<int> nearIdx = new List<int>();
+    int NearPick(List<Vector2> places, Vector2 home)
+    {
+        nearIdx.Clear(); float r2 = workRange * workRange, m2 = workMin * workMin;
+        for (int i = 0; i < places.Count; i++) { float d = (places[i] - home).sqrMagnitude; if (d <= r2 && d >= m2) nearIdx.Add(i); }
+        if (nearIdx.Count < 3)
+        {
+            nearIdx.Clear();
+            bool anyFar = false; for (int i = 0; i < places.Count; i++) if ((places[i] - home).sqrMagnitude >= m2) anyFar = true;
+            for (int i = 0; i < places.Count; i++)
+            {
+                if (anyFar && (places[i] - home).sqrMagnitude < m2) continue;
+                nearIdx.Add(i);
+                for (int k = nearIdx.Count - 1; k > 0 && (places[nearIdx[k]] - home).sqrMagnitude < (places[nearIdx[k - 1]] - home).sqrMagnitude; k--) { int t = nearIdx[k]; nearIdx[k] = nearIdx[k - 1]; nearIdx[k - 1] = t; }
+                if (nearIdx.Count > 3) nearIdx.RemoveAt(3);
+            }
+        }
+        return nearIdx[Random.Range(0, nearIdx.Count)];
     }
     void StartWork(Walker w)
     {

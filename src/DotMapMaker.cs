@@ -1065,6 +1065,28 @@ public static class DotMapMaker
                 }
             if (!moved) { genB.RemoveAt(i); genBsz.RemoveAt(i); genBv.RemoveAt(i); }
         }
+        // a ruined village (user choice: one whole dead village rather than ruins mixed into the living ones): on a map
+        // with 3 villages or more, the small or medium village farthest from the castle; every building of it (houses and
+        // its landmarks, not a mine) is drawn as a ruin: faded, roof holes, moss, boarded windows (no light), nobody lives
+        // there (layer group ruin), the trees grow right up to it. No Random: nothing else changes.
+        ruins.Clear(); ruinArea = null;
+        if (vc.Count >= 3)
+        {
+            // the loneliest small or medium village (the farthest from its nearest living neighbour and from the castle,
+            // user choice: a ruin lies far from the living villages)
+            int[] dead = null; double far = -1;
+            foreach (var v in vc)
+            {
+                if (v[2] > 1) continue;
+                double near = (v[0] - manorX) * (double)(v[0] - manorX) + (v[1] - manorY) * (double)(v[1] - manorY);
+                foreach (var o in vc) { if (o == v) continue; double d2 = (v[0] - o[0]) * (double)(v[0] - o[0]) + (v[1] - o[1]) * (double)(v[1] - o[1]); if (d2 < near) near = d2; }
+                if (near > far) { far = near; dead = v; }
+            }
+            if (dead != null) ruinArea = new[]{ dead[0], dead[1], (int)(Math.Max(spX[dead[2]], spY[dead[2]]) * 0.8) + 50 };
+            if (dead != null)
+                for (int i = 0; i < genB.Count; i++)
+                    if (genBv[i] == dead && (string)genB[i][0] != MineName) ruins.Add(new[]{ (int)genB[i][2], (int)genB[i][3] });
+        }
         // street lamps on the village roads only (not the long roads between places): along every road segment inside a
         // village's area (an ellipse of 60% of its spread), about every 30 px, beside the road (half its width + 6 px),
         // alternating sides, turned toward the road. Each village has one lamp design. On land, off the plaza, the manor
@@ -1175,7 +1197,7 @@ public static class DotMapMaker
         manorX = 85; manorY = 84;
         rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null; rgCost = null; rgPrev = null; rgPrevBr = null; rgDone = null;   // road grid (random layout)
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
-        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); castleCols.Clear(); specialFamilies = 0; specialFeet.Clear(); minesAt.Clear(); villageManors.Clear();
+        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); castleCols.Clear(); specialFamilies = 0; specialFeet.Clear(); minesAt.Clear(); villageManors.Clear(); ruins.Clear(); ruinFeet.Clear(); stampRuin = false; ruinArea = null;
         for (int i = 0; i < Trees.Length; i++) Array.Copy(TreesStart[i], Trees[i], Trees[i].Length);
         Array.Copy(RoofStart, Roof, Roof.Length);
         if (sprCacheDir != PackDir) { sprCache.Clear(); autoBox.Clear(); sprCacheDir = PackDir; }   // sprites only change with the pack
@@ -1191,7 +1213,7 @@ public static class DotMapMaker
         objInfos.Clear(); bridgeRefl.Clear(); lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
         rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null; rgCost = null; rgPrev = null; rgPrevBr = null; rgDone = null; waterMemo = null;
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
-        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); castleCols.Clear(); specialFamilies = 0; specialFeet.Clear(); minesAt.Clear(); villageManors.Clear();
+        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); castleCols.Clear(); specialFamilies = 0; specialFeet.Clear(); minesAt.Clear(); villageManors.Clear(); ruins.Clear(); ruinFeet.Clear(); stampRuin = false; ruinArea = null;
     }
 
     // optional: told the name of each pipeline step as it ends (a host can measure time or memory per step)
@@ -1434,6 +1456,16 @@ public static class DotMapMaker
         Stage("paint");
         Quantize(); Stage("quantize"); Downsample(); Stage("downsample"); CleanOrphans();
         BlendEdges(); CleanOrphans(); PathEdges(); Stage("edges");
+        // the ruined village's ground fades: dry through in its inner half, faded in the patches further out
+        if (ruinArea != null)
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+            {
+                int i = y * W + x; if (kind[i] == 1) continue;
+                if (!RuinNear(x * 2 - OX, y * 2 - OY)) continue;
+                double rdx = x * 2 - OX - ruinArea[0], rdy = y * 2 - OY - ruinArea[1];
+                bool core = Math.Sqrt(rdx * rdx + rdy * rdy) <= ruinArea[2] * 0.65;
+                px[i] = core ? DryGround(px[i]) : Faded(px[i]); castleCols.Add(px[i]);   // kept: the palette would turn it green again
+            }
 
         // 4. objects (y-sorted). Pack sprites keep their own colours; my own drawing uses the terrain palette.
         var objs = new List<KeyValuePair<double, Action>>();
@@ -1443,8 +1475,10 @@ public static class DotMapMaker
         foreach (var vm in villageManors) { int vx = vm[0], vy = vm[1]; objs.Add(new KeyValuePair<double, Action>(vy - 18, () => DrawCourt(vx - 29, vy - 18, vx + 29, vy + 18))); }   // the old manors' courts (the castle has its own walls)
         foreach (var bd in blds)
         {
-            var o = bd; objs.Add(new KeyValuePair<double, Action>((int)o[3], () => Stamp((string)o[0], (int)o[1], (int)o[2], (int)o[3], true)));
+            var o = bd; bool ruin = IsRuin(o);
+            objs.Add(new KeyValuePair<double, Action>((int)o[3], () => { stampRuin = ruin; Stamp((string)o[0], (int)o[1], (int)o[2], (int)o[3], true); stampRuin = false; }));
             if (o.Length > 4 && (bool)o[4]) specialFeet.Add((((int)o[3] + OY) / 2) * 100000 + ((int)o[2] + OX) / 2);   // the landmarks, by their foot (native px)
+            if (ruin) ruinFeet.Add((((int)o[3] + OY) / 2) * 100000 + ((int)o[2] + OX) / 2);
         }
         Func<double, double, bool> nearHouse = (x, y) => { foreach (var o in blds) { int bx2 = (int)o[2], by2 = (int)o[3]; if (Math.Abs(x - bx2) < 13 && y > by2 - 16 && y < by2 + 5) return true; } return false; };
         Func<double, double, bool> nearPath = (x, y) =>
@@ -1482,7 +1516,8 @@ public static class DotMapMaker
         // trees (trial 4 look): dense jittered grid with a density mask; species from the clustered autumn field
         var trees = new List<double[]>();
         // building boxes for the yard rule, worked out once (not per tree candidate)
-        int nb0 = blds.Count; var yL = new int[nb0]; var yR = new int[nb0]; var yT = new int[nb0]; var yB = new int[nb0];
+        int nb0 = blds.Count; var yL = new int[nb0]; var yR = new int[nb0]; var yT = new int[nb0]; var yB = new int[nb0]; var yRuin = new bool[nb0];
+        for (int q = 0; q < nb0; q++) yRuin[q] = IsRuin(blds[q]);   // an abandoned house keeps no yard: the trees grow right up to it
         for (int q = 0; q < nb0; q++) { int hw, up, down; HouseBox((string)blds[q][0], out hw, out up, out down); int bx = (int)blds[q][2], by = (int)blds[q][3]; yL[q] = bx - hw; yR[q] = bx + hw; yT[q] = by - up; yB[q] = by + down + ((string)blds[q][0] == MineName ? 30 : 0); }   // a mine keeps an open apron before its door (a crown in front would hide it)
         for (int gy = -OY - 8; gy < MapH - OY + 8; gy += 8) for (int gx = -OX - 8; gx < MapW - OX + 8; gx += 8)
         {
@@ -1503,7 +1538,9 @@ public static class DotMapMaker
             {
                 double dx = Math.Max(0, Math.Max(yL[q] - x, x - yR[q])), dy = Math.Max(0, Math.Max(yT[q] - y, y - yB[q]));
                 if (dx >= 18 || dy >= 18) continue;   // 18 px or more away: no effect on the chance
-                double d = Math.Sqrt(dx * dx + dy * dy); if (d < hd) hd = d;
+                double d = Math.Sqrt(dx * dx + dy * dy);
+                if (yRuin[q]) { if (d < 1) hd = 0; continue; }   // (only not on its own floor)
+                if (d < hd) hd = d;
             }
             if (hd < 3) continue;
             if (hd < 18) want *= (hd - 3) / 15;
@@ -1514,6 +1551,7 @@ public static class DotMapMaker
             int fx = (int)NetRound(t[0]), fy = (int)NetRound(t[1]);
             string nm = TreeSprite(t[0], t[1]); int ang = Angles[(int)(Hash(fx, fy, 91) * 8) & 7];
             int vr = TreeVariant(nm, t[0], t[1]);
+            if (RuinNear(t[0], t[1])) vr = 7;   // withered, by the ruined village
             objs.Add(new KeyValuePair<double, Action>(fy, () => { Variant = vr; Stamp(nm, ang, fx, fy, true); Variant = 0; }));
         }
         SortNetFx(objs, (p, q) => p.Key.CompareTo(q.Key));   // same tie order in every host (see SortNetFx)
@@ -1662,6 +1700,12 @@ public static class DotMapMaker
             case 4: { int r = R(c), g = G(c), b = B(c); int t = unchecked((int)0xFF000000) | (Math.Min(255, (int)(r * 1.08)) << 16) | (Math.Min(255, (int)(g * 0.86)) << 8) | Math.Min(255, (int)(b * 0.78)); return Mix(c, t, TintAmount(c)); }  // orange (weaker on dark shades so rims do not turn red)
             case 5: { int r = R(c), g = G(c), b = B(c); int t = unchecked((int)0xFF000000) | (Math.Min(255, (int)(r * 0.86)) << 16) | (Math.Min(255, (int)(g * 0.72)) << 8) | Math.Min(255, (int)(b * 0.64)); return Mix(c, t, TintAmount(c)); }  // warm brown, not red
             case 6: { int r = R(c), g = G(c), b = B(c); return unchecked((int)0xFF000000) | (Math.Min(255, (int)(r * 1.14)) << 16) | (Math.Min(255, (int)(g * 1.04)) << 8) | Math.Min(255, (int)(b * 0.7)); }  // olive / warmer green
+            case 7:   // withered (by the ruined village): its brightness on six dry browns (kept as drawn: castleCols)
+            {
+                int f = Faded(c); double l = R(f) * 0.3 + G(f) * 0.59 + B(f) * 0.11; int best = WitherTones[0]; double bd = 1e9;
+                foreach (int t in WitherTones) { double d = Math.Abs(R(t) * 0.3 + G(t) * 0.59 + B(t) * 0.11 - l); if (d < bd) { bd = d; best = t; } }
+                return best;
+            }
         }
         return c;
     }
@@ -1734,10 +1778,12 @@ public static class DotMapMaker
         if (name == MineName) specialFamilies |= 16;   // a mine on the map (its colours in ReducePalette)
         // a lamp's glass: the pixels its ON sprite changes (they light up at night)
         Spr lampOn = isLamp && name.EndsWith("_off", StringComparison.Ordinal) ? GetSpr(name.Substring(0, name.Length - 4) + "_on", angle) : null;
+        int ruinTop = 0; if (stampRuin) { ruinTop = s.h; for (int k = 0; k < s.w * s.h; k++) if (s.p[k] != 0) { ruinTop = k / s.w; break; } }   // its top row (the roof)
         for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
         {
             int c = s.p[sy * s.w + sx]; if (c == 0) continue;
             int tx = ox + sx, ty = oy + sy; if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
+            if (stampRuin && isBld) c = RuinColor(s, sx, sy, ruinTop, tx, ty);   // an abandoned house
             if (Variant != 0 && isVeg) c = Tint(c, Variant);
             if (isTree)
             {
@@ -1749,7 +1795,8 @@ public static class DotMapMaker
                 else if (down2) c = Lift(c, 0.8);
             }
             px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; objId[ty * W + tx] = curObj; AddSpriteCol(c);
-            if (isBld) { bldCols.Add(c); if (name.StartsWith("buildings/castle_", StringComparison.Ordinal)) castleCols.Add(c); treeMask[ty * W + tx] = false; if (s.p[sy * s.w + sx] == (name == MineName ? MineDoorCol : WindowCol)) { windows.Add(ty * W + tx); windowAng.Add(name.StartsWith("buildings/castle_", StringComparison.Ordinal) ? 0 : WindowFacing(s, sx, sy)); windowObj.Add(curObj); } }   // the castle's windows all face the front (a side facing lit the open ground between its towers)
+            if (Variant == 7 && isVeg) castleCols.Add(c);   // a withered tree keeps its dry browns
+            if (isBld) { bldCols.Add(c); if (stampRuin || name.StartsWith("buildings/castle_", StringComparison.Ordinal)) castleCols.Add(c); treeMask[ty * W + tx] = false; if (!stampRuin && s.p[sy * s.w + sx] == (name == MineName ? MineDoorCol : WindowCol)) { windows.Add(ty * W + tx); windowAng.Add(name.StartsWith("buildings/castle_", StringComparison.Ordinal) ? 0 : WindowFacing(s, sx, sy)); windowObj.Add(curObj); } }   // the castle's windows all face the front (a side facing lit the open ground between its towers)
             else if (isTree) treeMask[ty * W + tx] = true;
             else if (isLamp)
             {
@@ -1762,7 +1809,7 @@ public static class DotMapMaker
             // footprint on screen (native px) for the side/back window lights
             int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
             for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++) if (s.p[sy * s.w + sx] != 0) { x0 = Math.Min(x0, sx); x1 = Math.Max(x1, sx); y0 = Math.Min(y0, sy); y1 = Math.Max(y1, sy); }
-            if (x1 >= 0 && name != MineName) bRects.Add(new[]{ ox + x0, oy + y0, ox + x1, oy + y1, x + y * 7, curObj, name == CastleFront ? 1 : 0 });   // a mine has one opening, lit in front only; the castle's front wall has no back light (it would light its own court)
+            if (x1 >= 0 && name != MineName && !stampRuin) bRects.Add(new[]{ ox + x0, oy + y0, ox + x1, oy + y1, x + y * 7, curObj, name == CastleFront ? 1 : 0 });   // a mine has one opening, lit in front only; the castle's front wall has no back light (it would light its own court)
         }
     }
     static List<int[]> bRects = new List<int[]>(); // x0,y0,x1,y1,seed,owner object id
@@ -1791,7 +1838,53 @@ public static class DotMapMaker
     static List<object[]> lamps = new List<object[]>();
     static List<int> lampLight = new List<int>(), lampLightObj = new List<int>();
     static HashSet<int> lampCols = new HashSet<int>();   // lamp colours: reduced with the buildings' set, not the trees'
-    static HashSet<int> castleCols = new HashSet<int>();   // the castle's colours: kept as drawn (never reduced; user choice: the artist's colours)
+    static HashSet<int> castleCols = new HashSet<int>();   // colours kept as drawn (never reduced): the castle's (the artist's colours) and the ruins' (their faded look)
+    static readonly List<int[]> ruins = new List<int[]>();   // the abandoned houses (core foot x, y)
+    static HashSet<int> ruinFeet = new HashSet<int>();       // their feet (native y * 100000 + x): layer group ruin
+    static bool stampRuin;                                   // Stamp draws the current building as a ruin
+    // the ruined village's surroundings (user choice): within ruinArea (core x, y, radius) the ground fades to dry grey-brown
+    // and the trees wither, more toward its middle; the edge follows a smooth noise field, so it breaks up in patches (no
+    // speckle) and the land turns back to green naturally
+    static int[] ruinArea;
+    static bool RuinNear(double x, double y)
+    {
+        if (ruinArea == null) return false;
+        double dx = x - ruinArea[0], dy = y - ruinArea[1], t = 1 - Math.Sqrt(dx * dx + dy * dy) / ruinArea[2];
+        if (t >= 0.35) return true;   // the village itself and its near woods: all withered, not a green tree among them (user choice)
+        return t > 0 && VNoise(x * 0.045, y * 0.045, 733) < t * 2.2 - 0.1;   // further out: patches, thinning to green
+    }
+    // the ruined village's own ground: dry through and through (85 % dry grey-brown), no green left
+    static int DryGround(int c)
+    {
+        double l = R(c) * 0.3 + G(c) * 0.59 + B(c) * 0.11;
+        int dry = unchecked((int)0xFF000000) | (Math.Min(255, (int)(l * 1.08)) << 16) | (Math.Min(255, (int)(l * 0.96)) << 8) | Math.Min(255, (int)(l * 0.78));
+        return Mul(Mix(dry, c, 0.15), 0.94);
+    }
+    static int Faded(int c)
+    {
+        double l = R(c) * 0.3 + G(c) * 0.59 + B(c) * 0.11;
+        int dry = unchecked((int)0xFF000000) | (Math.Min(255, (int)(l * 1.08)) << 16) | (Math.Min(255, (int)(l * 0.96)) << 8) | Math.Min(255, (int)(l * 0.78));
+        return Mul(Mix(dry, c, 0.6), 0.94);
+    }
+    static bool IsRuin(object[] b) { foreach (var r in ruins) if (r[0] == (int)b[2] && r[1] == (int)b[3]) return true; return false; }
+    // a ruin's pixel: a window boarded up (no light), a hole in the upper roof now and then, moss along the bottom and the
+    // roof edge, the rest faded (half grey) and darker
+    static int RuinColor(Spr s, int sx, int sy, int topRow, int tx, int ty)
+    {
+        int c = s.p[sy * s.w + sx];
+        if (c == WindowCol) return C("#4a3b2c");
+        bool roofEdge = sy == 0 || s.p[(sy - 1) * s.w + sx] == 0;
+        bool upper = sy < topRow + (s.fy - topRow) * 0.45;
+        if (upper && !roofEdge && Hash(tx, ty, 611) < 0.12) return C("#2b2723");
+        if ((sy >= s.fy - 2 || roofEdge) && Hash(tx, ty, 612) < 0.18) return C("#56653f");
+        // faded: the pixel's brightness (a little darker) on the ruin's own five grey-brown steps (stepped, few colours)
+        double l = (R(c) * 0.3 + G(c) * 0.59 + B(c) * 0.11) * 0.88;
+        int best = RuinTones[0]; double bd = 1e9;
+        foreach (int t in RuinTones) { double lt = R(t) * 0.3 + G(t) * 0.59 + B(t) * 0.11, d = Math.Abs(lt - l); if (d < bd) { bd = d; best = t; } }
+        return best;
+    }
+    static readonly int[] WitherTones = { C("#2e2520"), C("#46372b"), C("#5f4a37"), C("#795f47"), C("#93785d"), C("#ac9377") };   // dry browns, no olive (it read as green)
+    static readonly int[] RuinTones = { C("#36322d"), C("#4d4740"), C("#665f55"), C("#80786b"), C("#9b9284") };
     static int specialFamilies;                          // bit per special building family stamped (inn, smithy, chapel, boathouse)
     static HashSet<int> specialFeet = new HashSet<int>();  // feet (native y * 100000 + x) of the landmark buildings: layer group special
     public const string MineName = "buildings/mine_entrance";   // the mine entrance (front view only), layer group mine
@@ -1941,7 +2034,7 @@ public static class DotMapMaker
             if (bx1[k] < 0) continue; var o = objInfos[k - 1];
             string kindName = o.name.StartsWith("buildings", StringComparison.Ordinal) ? "building" : o.name.StartsWith("vegetation", StringComparison.Ordinal) ? "tree" : o.name.StartsWith("lamps/", StringComparison.Ordinal) ? "lamp" : "object";
             int cxm = o.footX * 2 - OX, cym = o.footY * 2 - OY;   // foot in core px
-            string group = kindName != "building" ? kindName : o.name == MineName ? "mine" : (Math.Abs(cxm - manorX) <= 31 && cym >= manorY - 20 && cym <= manorY + 24) ? "manor" : specialFeet.Contains(o.footY * 100000 + o.footX) ? "special" : "house";
+            string group = kindName != "building" ? kindName : o.name == MineName ? "mine" : ruinFeet.Contains(o.footY * 100000 + o.footX) ? "ruin" : (Math.Abs(cxm - manorX) <= 31 && cym >= manorY - 20 && cym <= manorY + 24) ? "manor" : specialFeet.Contains(o.footY * 100000 + o.footX) ? "special" : "house";
             sb.Append(k).Append(',').Append(kindName).Append(',').Append(o.name).Append(',').Append(o.angle).Append(',').Append(o.variant).Append(',')
               .Append(bx0[k]).Append(',').Append(by0[k]).Append(',').Append(bx1[k] - bx0[k] + 1).Append(',').Append(by1[k] - by0[k] + 1).Append(',')
               .Append(o.footX).Append(',').Append(o.footY).Append(',').Append(ax[k]).Append(',').Append(ay[k]).Append(',').Append(group).Append('\n');
