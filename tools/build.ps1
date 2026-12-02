@@ -18,6 +18,7 @@ param(
   [ValidatePattern('^(small|medium|large|xlarge|xxlarge|huge|mixed)(,(small|medium|large|xlarge|xxlarge|huge|mixed))*$')][string[]]$VillageSize = 'medium',
   # how many villages in -RandomLayout, as a share of the usual number (0.25 .. 1)
   [ValidateRange(0.25, 1.0)][double]$VillageAmount = 1.0,
+  [int]$VillageSeed = 0,                # the villages' own random stream (0: from -Seed, as before)
   # canvas size: a scale of the default 880x900 (1, 1.5, 2 ...) or an exact WIDTHxHEIGHT in world px (even, at least 640x360)
   [ValidatePattern('^(\d+(\.\d+)?|\d+x\d+)$')][string]$MapSize = '1'
 )
@@ -36,6 +37,7 @@ if ($Tone) { [DotMapMaker]::ToneRef = [IO.Path]::GetFullPath("$PSScriptRoot\..\r
 [DotMapMaker]::Plaza = -not $NoPlaza
 [DotMapMaker]::VillageSize = ($VillageSize -join ',').ToLower()
 [DotMapMaker]::VillageAmount = $VillageAmount
+[DotMapMaker]::VillageSeed = $VillageSeed
 if ($MapSize -match '^(\d+)x(\d+)$') { [DotMapMaker]::MapW = [int]$Matches[1]; [DotMapMaker]::MapH = [int]$Matches[2] }
 else { $s = [double]::Parse($MapSize, [Globalization.CultureInfo]::InvariantCulture); [DotMapMaker]::MapW = [int]([Math]::Round(880 * $s / 2) * 2); [DotMapMaker]::MapH = [int]([Math]::Round(900 * $s / 2) * 2) }
 if ($RandomLayout) { [DotMapMaker]::NoiseSalt = $Seed * 1013 }

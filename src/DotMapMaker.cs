@@ -228,6 +228,7 @@ public static class DotMapMaker
 
     // ---------- random layout (per seed): lakes, a river, villages, a manor, paths and bridges ----------
     public static bool RandomLayout = false;
+    public static int VillageSeed = 0;          // the villages' own random stream (user choice: the app draws a new one for every map it makes, so one seed keeps its land, lakes, river and castle while the villages, their houses, roads and names change); 0 = from the map seed as before
     public static double VillageAmount = 1.0;   // how many villages, waterside and forest, as a share of the usual number (0.25..1; user choice: no more than 100 %)
     public static string VillageSize = "medium"; // per village: small / medium / large / xlarge / xxlarge / huge / mixed, or a list "xxlarge,small,small" (random layout only)
     static List<object[]> genB = new List<object[]>(); // name, angle, x, y (core coords)
@@ -754,6 +755,7 @@ public static class DotMapMaker
         double[] spX = { 60, 90, 140, 200, 260, 380 }, spY = { 40, 60, 90, 120, 160, 240 };
         string[] sizeNames = { "small", "medium", "large", "xlarge", "xxlarge", "huge" };
         string[] vsl = VillageSize.ToLower().Split(','); for (int k = 0; k < vsl.Length; k++) vsl[k] = vsl[k].Trim();
+        if (VillageSeed != 0) r = new Random(VillageSeed);   // from here on (villages, houses, roads) the villages' own stream
         var vc = new List<int[]>(); int nv = 3 + r.Next(2);
         if (area != 1) nv = Math.Max(1, (int)NetRound(nv * area));   // a bigger canvas holds more villages
         if (vsl.Length > 1) nv = vsl.Length;   // a list names every village in turn
@@ -2090,7 +2092,7 @@ public static class DotMapMaker
         // the places and their names (user choice: every map names its castle, villages and mines at random, no two alike)
         var mineFeet = new List<int[]>();
         for (int k = 1; k <= n; k++) if (bx1[k] >= 0 && objInfos[k - 1].name == MineName) mineFeet.Add(new[]{ objInfos[k - 1].footX, objInfos[k - 1].footY });
-        var names = new PlaceNamer(NoiseSalt * 29 + 3);
+        var names = new PlaceNamer(NoiseSalt * 29 + 3 + VillageSeed * 7);   // (new villages, new names)
         var vs = new System.Text.StringBuilder();
         vs.Append("# Dot Map Maker places: the castle, every village (number = layer_objects.csv column village) and every mine (in draw order).\n");
         vs.Append("# x,y = its centre (castle, village) or foot (mine), native px from the top-left; ruined = the ruined village.\n");

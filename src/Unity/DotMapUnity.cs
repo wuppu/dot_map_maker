@@ -17,6 +17,7 @@ public static class DotMapUnity
         public bool randomLayout = true;      // false: the hand-made layout
         public string villageSize = "medium"; // small / medium / large / xlarge / xxlarge / huge / mixed, or a list "xxlarge,small,small"
         public float villageAmount = 1f;      // how many villages, as a share of the usual number (0.25..1)
+        public int villageSeed;               // the villages' own random stream (0: from the seed); the app draws a new one per map
         public bool plaza = true;
         public bool paletteRule = true;
         public bool staticClouds;
@@ -180,6 +181,7 @@ public static class DotMapUnity
         DotMapMaker.RandomLayout = o.randomLayout;
         DotMapMaker.VillageSize = string.IsNullOrEmpty(o.villageSize) ? "medium" : o.villageSize.ToLowerInvariant().Replace(" ", "");
         DotMapMaker.VillageAmount = Mathf.Clamp(o.villageAmount, 0.25f, 1f);
+        DotMapMaker.VillageSeed = o.villageSeed;
         DotMapMaker.Plaza = o.plaza;
         DotMapMaker.PaletteRule = o.paletteRule;
         DotMapMaker.StaticClouds = o.staticClouds;

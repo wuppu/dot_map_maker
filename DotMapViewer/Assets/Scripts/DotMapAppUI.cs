@@ -44,7 +44,7 @@ public class DotMapAppUI : MonoBehaviour
         if (!hasPrefs) return;
         int I(string k, int d) { return PlayerPrefs.GetInt("dm_" + k, d); }
         float F(string k, float d) { return PlayerPrefs.GetFloat("dm_" + k, d); }
-        seedValue = Mathf.Clamp(I("seed", seedValue), 1, 99999); randomLayout = I("layout", 1) == 1; plaza = I("plaza", 1) == 1;
+        seedValue = Mathf.Clamp(I("seed", seedValue), 1, 99999); villageSeed = I("vseed", 0); randomLayout = I("layout", 1) == 1; plaza = I("plaza", 1) == 1;
         villageIndex = Mathf.Clamp(I("village", villageIndex), 0, VillageValues.Length - 1);
         amountIndex = Mathf.Clamp(I("amount", amountIndex), 0, AmountValues.Length - 1);
         mapSizeIndex = Mathf.Clamp(I("size", mapSizeIndex), 0, MapSizes.GetLength(0) - 1);
@@ -93,7 +93,7 @@ public class DotMapAppUI : MonoBehaviour
         {
             mapLoaded = true;
             // the map made last: read back from its saved files (MapViewer.Start); made anew only when there are none (older installs)
-            if (hasPrefs && PlayerPrefs.GetInt("dm_made", 0) == 1 && !viewer.IsGenerating && !viewer.HasSavedMap && !viewer.LoadSavedMap()) Generate();
+            if (hasPrefs && PlayerPrefs.GetInt("dm_made", 0) == 1 && !viewer.IsGenerating && !viewer.HasSavedMap && !viewer.LoadSavedMap()) Generate(false);   // (the same villages: the saved village seed)
         }
         // the people come back where they were, on the map they were on (each new map's walkers are tried once)
         var wk = atm != null ? atm.GetComponent<DotMapWalkers>() : null;
@@ -135,7 +135,7 @@ public class DotMapAppUI : MonoBehaviour
         void I(string k, int v) { PlayerPrefs.SetInt("dm_" + k, v); }
         void F(string k, float v) { PlayerPrefs.SetFloat("dm_" + k, v); }
         I("prefs", PrefsVersion);
-        I("seed", seedValue); I("layout", randomLayout ? 1 : 0); I("plaza", plaza ? 1 : 0); I("village", villageIndex); I("amount", amountIndex); I("size", mapSizeIndex);
+        I("seed", seedValue); I("vseed", villageSeed); I("layout", randomLayout ? 1 : 0); I("plaza", plaza ? 1 : 0); I("village", villageIndex); I("amount", amountIndex); I("size", mapSizeIndex);
         var atm = Atm;
         if (atm != null)
         {
@@ -572,10 +572,15 @@ public class DotMapAppUI : MonoBehaviour
     }
     void CloseSettings() { phase = Phase.Explore; lastInput = Time.realtimeSinceStartup; seedPad = false; SaveSettings(); }
 
-    void Generate()
+    // the villages' own seed (user choice: nobody sets it; every MAKE MAP draws a new one, so a seed keeps its land, lakes,
+    // river and castle while its villages change); kept so the same map can be made again
+    int villageSeed;
+    void Generate(bool newVillages = true)
     {
         if (viewer == null) return;
         var o = viewer.runtimeOptions;
+        if (newVillages) villageSeed = UnityEngine.Random.Range(1, 1000000);   // (not new: the saved one, 0 for a map made before it existed)
+        o.villageSeed = villageSeed;
         o.seed = seedValue; o.randomLayout = randomLayout; o.plaza = plaza; o.villageSize = VillageValues[villageIndex]; o.villageAmount = AmountValues[amountIndex];
         o.mapWidth = MapSizes[mapSizeIndex, 0]; o.mapHeight = MapSizes[mapSizeIndex, 1];
         lastGen = "";
