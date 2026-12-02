@@ -1540,12 +1540,17 @@ public static class DotMapMaker
         var trees = new List<double[]>();
         // building boxes for the yard rule, worked out once (not per tree candidate)
         int nb0 = blds.Count; var yL = new int[nb0]; var yR = new int[nb0]; var yT = new int[nb0]; var yB = new int[nb0]; var yRuin = new bool[nb0];
-        for (int q = 0; q < nb0; q++) yRuin[q] = IsRuin(blds[q]);   // an abandoned house keeps no yard: the trees grow right up to it
+        for (int q = 0; q < nb0; q++) yRuin[q] = IsRuin(blds[q]);   // an abandoned house keeps only a narrow yard: the trees grow close up to it
         for (int q = 0; q < nb0; q++) { int hw, up, down; HouseBox((string)blds[q][0], out hw, out up, out down); int bx = (int)blds[q][2], by = (int)blds[q][3]; yL[q] = bx - hw; yR[q] = bx + hw; yT[q] = by - up; yB[q] = by + down + ((string)blds[q][0] == MineName ? 30 : 0); }   // a mine keeps an open apron before its door (a crown in front would hide it)
+        // With a village seed (the app's maps) every cell draws from its own place (Hash, from the map seed), not from the
+        // running stream: the villages, roads and yards then only take the trees off their own ground, and every other
+        // tree of the forest stays exactly where it was (user choice). Without one, the stream as always (old maps stay).
+        bool cellRandom = VillageSeed != 0;
         for (int gy = -OY - 8; gy < MapH - OY + 8; gy += 8) for (int gx = -OX - 8; gx < MapW - OX + 8; gx += 8)
         {
-            double x = gx + rnd.NextDouble() * 8, y = gy + rnd.NextDouble() * 8;
-            int xi = ((int)x + OX) / 2, yi = ((int)y + OY) / 2; if (xi < 0 || yi < 0 || xi >= W || yi >= H) { if (rnd.NextDouble() < 0.6) trees.Add(new[]{ x, y }); continue; }
+            double x = gx + (cellRandom ? Hash(gx, gy, 301) : rnd.NextDouble()) * 8, y = gy + (cellRandom ? Hash(gx, gy, 302) : rnd.NextDouble()) * 8;
+            double chance = cellRandom ? Hash(gx, gy, 303) : -1;   // (the stream draws it only when it gets that far)
+            int xi = ((int)x + OX) / 2, yi = ((int)y + OY) / 2; if (xi < 0 || yi < 0 || xi >= W || yi >= H) { if ((cellRandom ? chance : rnd.NextDouble()) < 0.6) trees.Add(new[]{ x, y }); continue; }
             int k = kind[yi * W + xi]; if (k == 1 || k == 2 || k == 3) continue;
             if (wdist[yi * W + xi] < 2.5) continue;
             double pd = PlazaD((int)x, (int)y);
@@ -1562,12 +1567,12 @@ public static class DotMapMaker
                 double dx = Math.Max(0, Math.Max(yL[q] - x, x - yR[q])), dy = Math.Max(0, Math.Max(yT[q] - y, y - yB[q]));
                 if (dx >= 18 || dy >= 18) continue;   // 18 px or more away: no effect on the chance
                 double d = Math.Sqrt(dx * dx + dy * dy);
-                if (yRuin[q]) { if (d < 1) hd = 0; continue; }   // (only not on its own floor)
+                if (yRuin[q]) { if (d < 2) hd = 0; continue; }   // a narrow yard (user choice): none within 2 px of its box, the trees right beyond
                 if (d < hd) hd = d;
             }
             if (hd < 3) continue;
             if (hd < 18) want *= (hd - 3) / 15;
-            if (rnd.NextDouble() < want) trees.Add(new[]{ x, y });
+            if ((cellRandom ? chance : rnd.NextDouble()) < want) trees.Add(new[]{ x, y });
         }
         foreach (var t in trees)
         {
@@ -2795,7 +2800,11 @@ public static class DotMapMaker
     {
         double t = (H - y) / (double)H + (Fbm(x * 0.012, y * 0.03, 61, 3) - 0.5) * 0.35;
         int band = Math.Max(0, Math.Min(5, (int)Math.Floor(t * 6)));
-        return 0.12 + band * 0.048;
+        // patches of thick haze (user choice): big soft-edged blobs in two steps, as the Atmosphere shader draws them (it
+        // drifts them with the wind)
+        double p = Fbm(x * 0.006 + 31.7, y * 0.009 + 5.3, 67, 3);
+        double patch = p > 0.6 ? 0.22 : (p > 0.52 ? 0.11 : 0);
+        return 0.12 + band * 0.048 + patch;
     }
     static bool TreeTop(int i) { return stamped[i] && treeMask[i]; }
     static bool bldPix(int i) { return stamped[i] && !treeMask[i] && bldCols.Contains(px[i]); }

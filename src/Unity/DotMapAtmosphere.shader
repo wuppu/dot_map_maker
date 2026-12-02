@@ -51,11 +51,15 @@ Shader "DotMap/Atmosphere"
             }
             float fbm3(float2 p) { return (vnoise(p) * 0.5 + vnoise(p * 2 + 17.1) * 0.25 + vnoise(p * 4 + 41.7) * 0.125) / 0.875; }
             // stepped mist like MistAmount in DotMapMaker.cs: six steps from 0.12 to 0.36, thicker toward the top, the step
-            // edges wandering like fog banks (no straight rows across the map) and drifting slowly with the wind
+            // edges wandering like fog banks (no straight rows across the map) and drifting slowly with the wind; on top,
+            // patches of thick haze (user choice: stretches where it is all milky), big soft-edged blobs in two steps
+            // (+0.11, +0.22), drifting with the wind a little faster than the banks
             float MistAmount(float mx, float my)
             {
                 float t = (_DM_Map.w - my) / _DM_Map.w + (fbm3(float2((mx - _DM_Clouds.x * 0.5) * 0.012, my * 0.03)) - 0.5) * 0.35;
-                return 0.12 + clamp(floor(t * 6), 0, 5) * 0.048;
+                float p = fbm3(float2((mx - _DM_Clouds.x * 0.8) * 0.006 + 31.7, (my + _DM_Clouds.x * 0.15) * 0.009 + 5.3));
+                float patch = p > 0.6 ? 0.22 : (p > 0.52 ? 0.11 : 0);
+                return 0.12 + clamp(floor(t * 6), 0, 5) * 0.048 + patch;
             }
 
             // Rain that lands, drawn on a HALF-pixel grid (2x2 rain dots per map pixel: the one place that breaks the
