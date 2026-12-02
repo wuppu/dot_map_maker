@@ -51,7 +51,7 @@ public class DotMapAppUI : MonoBehaviour
         pTimeSrc = I("timeSrc", 0); pFlow = I("flow", 0) == 1; pHour = Mathf.Repeat(F("hour", 12f), 24f); dayLen = F("dayLen", 120f); pSun = I("sun", 1);
         pWeatherSrc = I("weatherSrc", 0); pSky = Mathf.Clamp(I("sky", 0), 0, 4); snowSettles = I("settle", 0) == 1;
         randomWeather = I("auto", 0) == 1; randomWeatherSeconds = F("every", randomWeatherSeconds); effects = I("effects", 1) == 1;
-        walkersOn = I("people", 1) == 1; capIndex = Mathf.Clamp(I("outside", capIndex), 0, CapSteps.Length - 1);
+        walkersOn = I("people", 1) == 1; monstersOn = I("monsters", 1) == 1; capIndex = Mathf.Clamp(I("outside", capIndex), 0, CapSteps.Length - 1);
         idleSeconds = F("idle", idleSeconds); pTexels = I("texels", 2); pMusic = I("music", 1); pVolume = Mathf.Clamp01(F("volume", 0.6f));
         fps = I("fps", 0); keepAwake = I("awake", 1) == 1;
         long.TryParse(PlayerPrefs.GetString("dm_at", "0"), out pAt); long.TryParse(PlayerPrefs.GetString("dm_gameDate", "0"), out pGameDate);
@@ -146,7 +146,7 @@ public class DotMapAppUI : MonoBehaviour
         F("dayLen", dayLen); I("effects", effects ? 1 : 0);
         if (clock != null) { I("timeSrc", clock.timeSource == DotMapClock.Source.Game ? 1 : 0); I("weatherSrc", clock.weatherSource == DotMapClock.Source.Game ? 1 : 0); I("sun", clock.realSun ? 1 : 0); }
         I("settle", snowSettles ? 1 : 0); I("auto", randomWeather ? 1 : 0); F("every", randomWeatherSeconds);
-        I("people", walkersOn ? 1 : 0); I("outside", capIndex); F("idle", idleSeconds);
+        I("people", walkersOn ? 1 : 0); I("monsters", monstersOn ? 1 : 0); I("outside", capIndex); F("idle", idleSeconds);
         if (PixelCam() != null) I("texels", PixelCam().texelsPerMapPixel);
         if (Music() != null) { I("music", Music().musicOn ? 1 : 0); F("volume", Music().volume); }
         I("fps", fps); I("awake", keepAwake ? 1 : 0);
@@ -254,11 +254,13 @@ public class DotMapAppUI : MonoBehaviour
 
     // people on/off survives a new map (its walkers component is new)
     bool walkersOn = true; DotMapWalkers appliedTo; bool appliedOn;
+    bool monstersOn = true;   // the ruin's ghosts and skeletons (settings MORE > MONSTERS), kept across new maps
     void ApplyWalkers()
     {
         var atm = Atm; var wk = atm != null ? atm.GetComponent<DotMapWalkers>() : null;
         if (wk == null) return;
         wk.maxOutside = CapSteps[capIndex];
+        wk.monsters = monstersOn;   // off: they go at once; on again: they come back to their ruins
         if (wk == appliedTo && walkersOn == appliedOn) return;
         if (walkersOn) wk.everyHouse = true; else { wk.everyHouse = false; wk.count = 0; }
         appliedTo = wk; appliedOn = walkersOn;
@@ -477,7 +479,7 @@ public class DotMapAppUI : MonoBehaviour
         }
         // the ruin's monsters by kind (user choice: purple ghosts, white skeletons)
         int monsters = -1; string ml = "";
-        if (wk != null && p.kind == DotMapVillage.Kind.Village && p.ruined)
+        if (wk != null && wk.monsters && p.kind == DotMapVillage.Kind.Village && p.ruined)
         {
             var mk = wk.MonsterKinds(); monsters = 0; foreach (int c in mk) monsters += c;
             for (int j = 0; j < mk.Length; j++) if (mk[j] > 0) ml += (ml.Length > 0 ? "  " : "") + DotMapWalkers.MonsterNames[j] + " " + mk[j];
@@ -672,6 +674,8 @@ public class DotMapAppUI : MonoBehaviour
                 .H("ONE PERSON PER HOUSE WALKS THE ROADS"),
             R("OUTSIDE", () => WalkersCap() > 0 ? WalkersCap().ToString() : "ALL", null, () => SetWalkersCap(-1), () => SetWalkersCap(1), () => walkersOn)
                 .H("MOST PEOPLE OUT AT ONCE  HOMEBODIES STAY IN FIRST"),
+            R("MONSTERS", () => OnOff(monstersOn), () => monstersOn = !monstersOn)
+                .H("GHOSTS AND SKELETONS THAT HAUNT THE RUIN AT NIGHT"),
             R("CLOCK", () => Mathf.RoundToInt(idleSeconds) + "S", null, () => idleSeconds = Step(IdleSteps, idleSeconds, -1), () => idleSeconds = Step(IdleSteps, idleSeconds, 1))
                 .H("CLOCK COMES BACK AFTER THIS LONG WITHOUT A TOUCH"),
             R("PIXELS", () => PixelCam() != null && PixelCam().texelsPerMapPixel >= 2 ? "SHARP" : "LIGHT", () => { var pc = PixelCam(); if (pc != null) pc.texelsPerMapPixel = pc.texelsPerMapPixel >= 2 ? 1 : 2; })
