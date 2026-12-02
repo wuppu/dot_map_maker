@@ -15,6 +15,7 @@ public static class DotMapLayers
     {
         public int order, angle, variant, x, y, w, h, footX, footY, atlasX, atlasY;
         public string kind, name, group;   // group: manor / house / tree ("" in tables made before it existed)
+        public int village;                // the village a building belongs to (1-based; 0 = none or an older table)
         public int row;                    // foot row, set by Build (sortingOrder = 2 * row + 2)
         public float localFootY;           // foot y in the map's local units, set by Build
     }
@@ -29,6 +30,7 @@ public static class DotMapLayers
         public string objectsCsv, roadsCsv;                                     // layer_objects.csv, layer_roads.csv
         public Texture2D cloudTile, waterMask, lightMap;                        // for DotMapAtmosphere (optional)
         public Texture2D objectsOcc, terrainOcc; public string lightsCsv;     // for DotMapLights: live lights (optional, readable)
+        public string villagesCsv;                                              // layer_villages.csv: the places' names (optional)
     }
 
     public static List<Entry> ParseCsv(string csv)
@@ -45,6 +47,7 @@ public static class DotMapLayers
                 x = int.Parse(f[5]), y = int.Parse(f[6]), w = int.Parse(f[7]), h = int.Parse(f[8]),
                 footX = int.Parse(f[9]), footY = int.Parse(f[10]), atlasX = int.Parse(f[11]), atlasY = int.Parse(f[12]),
                 group = f.Length > 13 ? f[13] : "",
+                village = f.Length > 14 ? int.Parse(f[14]) : 0,
             });
         }
         list.Sort((a, b) => a.order.CompareTo(b.order));
@@ -106,6 +109,26 @@ public static class DotMapLayers
             }
             return group;
         }
+        // places: a village's buildings go under its own object (Buildings / Village 01, ...), the castle's pieces under
+        // Castle, each mine under Mine 01, ...; a DotMapVillage on each keeps them (names from layer_villages.csv)
+        var villages = new Dictionary<string, DotMapVillage>(); var placeList = new List<DotMapVillage>(); int mines = 0;
+        DotMapVillage Place(string key, DotMapVillage.Kind kind, int number, string objName)
+        {
+            if (villages.TryGetValue(key, out var v)) return v;
+            var g = new GameObject(objName); g.transform.SetParent(Group("building"), false);
+            v = g.AddComponent<DotMapVillage>(); v.kind = kind; v.number = number; villages[key] = v; placeList.Add(v);
+            return v;
+        }
+        DotMapVillage PlaceOf(Entry e)
+        {
+            if (e.kind != "building") return null;
+            if (e.village > 0) return Place("v" + e.village, DotMapVillage.Kind.Village, e.village, "Village " + e.village.ToString("00"));
+            if (e.village < 0) return Place("castle", DotMapVillage.Kind.Castle, 0, "Castle");   // the houses outside its gate
+            if (e.group == "manor" && e.name.StartsWith("buildings/castle_", System.StringComparison.Ordinal)) return Place("castle", DotMapVillage.Kind.Castle, 0, "Castle");
+            if (e.group == "mine") { mines++; return Place("m" + mines, DotMapVillage.Kind.Mine, mines, "Mine " + mines.ToString("00")); }
+            return null;
+        }
+        Transform Parent(Entry e, out DotMapVillage place) { place = PlaceOf(e); return place != null ? place.transform : Group(e.kind); }
         bool merge = MergeTrees && material != null && L.atlas != null;
         DotMapTrees treeData = null; var run = new List<Entry>(); MaterialPropertyBlock block = null;
         // one mesh for the trees waiting in `run` (same row, consecutive in draw order)
@@ -151,17 +174,28 @@ public static class DotMapLayers
                     run.Add(e); continue;
                 }
                 Flush();   // a building ends the run: it is drawn between the trees before and after it
-                var group = Group(e.kind);
+                var group = Parent(e, out var place);
                 var sp = Sprite.Create(L.atlas, AtlasRect(e, L.atlas.height), Vector2.zero, 1f, 0, SpriteMeshType.FullRect);
                 var sr = NewSprite(group, ObjectName(e), sp, row * 2 + 2, material);
                 var pos = BoxPosition(e, mapW, mapH); pos.z = -e.order * 1e-5f;   // same row: the later object is drawn on top
                 sr.transform.localPosition = pos;
                 var info = sr.gameObject.AddComponent<DotMapObject>();
-                info.kind = e.kind; info.spriteName = e.name; info.angle = e.angle; info.order = e.order; info.row = row; info.group = e.group;
+                info.kind = e.kind; info.spriteName = e.name; info.angle = e.angle; info.order = e.order; info.row = row; info.group = e.group; info.village = e.village;
+                if (place != null) place.buildings.Add(info);
                 info.foot = new Vector2(e.footX - mapW / 2f, mapH / 2f - e.footY);
                 info.boxSize = new Vector2Int(e.w, e.h); info.footInBox = new Vector2Int(e.footX - e.x, e.footY - e.y); info.atlasPos = new Vector2Int(e.atlasX, e.atlasY);
             }
         Flush(); Mark("objects");
+        // their names (and which village is the ruin) from layer_villages.csv: kind,number,name,x,y,ruined
+        if (L.villagesCsv != null)
+            foreach (var raw in L.villagesCsv.Split('\n'))
+            {
+                string line = raw.Trim(); if (line.Length == 0 || line.StartsWith("#") || line.StartsWith("kind,")) continue;
+                var f = line.Split(','); if (f.Length < 3) continue;
+                string key = f[0] == "castle" ? "castle" : f[0] == "village" ? "v" + f[1] : f[0] == "mine" ? "m" + f[1] : null;
+                if (key != null && villages.TryGetValue(key, out var pl)) { pl.placeName = f[2]; pl.ruined = f.Length > 5 && f[5] == "1"; pl.name = pl.gameObject.name + " " + f[2]; }
+            }
+        foreach (var v in placeList) v.Refresh();
         var fixedTrees = treeData != null ? treeData.trees : null;
 
         if (L.roadsCsv != null)
@@ -201,7 +235,11 @@ public static class DotMapLayers
         // tiny people walking the roads (Play mode)
         var roadObjs = root.GetComponentsInChildren<DotMapRoad>(true);
         if (roadObjs.Length > 0)
-            root.AddComponent<DotMapWalkers>().Init(roadObjs, root.GetComponentsInChildren<DotMapObject>(true), material, L.waterMask, fixedTrees);
+        {
+            var walkersC = root.AddComponent<DotMapWalkers>();
+            foreach (var v in placeList) if (!string.IsNullOrEmpty(v.placeName)) walkersC.reservedNames.Add(v.placeName);   // people never share a place's name
+            walkersC.Init(roadObjs, root.GetComponentsInChildren<DotMapObject>(true), material, L.waterMask, fixedTrees);
+        }
         Mark("walkers"); LastBuildTimes = times.ToString();
         return root;
     }

@@ -52,7 +52,7 @@ public static class DotMapUnity
             roads = T("layer_roads_native.png"), roadsSunless = T("layer_roads_sunless_native.png"),
             atlas = T("layer_objects_atlas.png"), objectsCsv = S("layer_objects.csv"), roadsCsv = S("layer_roads.csv"),
             cloudTile = T("cloud_tile_512.png"), waterMask = T("lake_map_water_mask_1x.png"), lightMap = T("lake_map_lights_1x.png"),
-            objectsOcc = T("layer_objects_occ.png"), terrainOcc = T("layer_terrain_occ.png"), lightsCsv = S("layer_lights.csv"),
+            objectsOcc = T("layer_objects_occ.png"), terrainOcc = T("layer_terrain_occ.png"), lightsCsv = S("layer_lights.csv"), villagesCsv = S("layer_villages.csv"),
         };
     }
 
@@ -142,10 +142,10 @@ public static class DotMapUnity
         foreach (var t in textures) if (t != null && t.isReadable) t.Apply(false, true);
     }
 
-    public static Job GenerateAsync(Options o, Func<string, bool> keep, Func<string, bool> stayReadable = null)
+    public static Job GenerateAsync(Options o, Func<string, bool> keep, Func<string, bool> stayReadable = null, string keepDir = null)
     {
         if (Running != null) throw new InvalidOperationException("A map is being made in the background already");
-        var img = new DotMapImagesUnity { WriteFiles = false, KeepTexture = keep, Threaded = true, StayReadable = stayReadable };
+        var img = new DotMapImagesUnity { WriteFiles = false, KeepTexture = keep, Threaded = true, StayReadable = stayReadable, KeepDir = keepDir };   // keepDir: the kept outputs as files too
         Setup(o, null, keep, img);
         var job = new Job { img = img, t0 = DateTime.Now };
         DotMapMaker.Prepare();   // the big arrays made here, not by the worker while a frame renders (see Prepare)

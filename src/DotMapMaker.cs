@@ -1094,6 +1094,14 @@ public static class DotMapMaker
                 for (int i = 0; i < genB.Count; i++)
                     if (genBv[i] == dead && (string)genB[i][0] != MineName) ruins.Add(new[]{ (int)genB[i][2], (int)genB[i][3] });
         }
+        // which village each building belongs to (layer table column `village`, 1-based; the mines belong to none)
+        villageCentres.Clear(); foreach (var v in vc) villageCentres.Add(new[]{ v[0], v[1], v[2] });
+        for (int i = 0; i < genB.Count; i++)
+        {
+            if ((string)genB[i][0] == MineName) continue;
+            int vi = vc.IndexOf(genBv[i]); if (vi < 0) continue;
+            villageOfFoot[(((int)genB[i][3] + OY) / 2) * 100000 + ((int)genB[i][2] + OX) / 2] = vi + 1;
+        }
         // street lamps on the village roads only (not the long roads between places): along every road segment inside a
         // village's area (an ellipse of 60% of its spread), about every 30 px, beside the road (half its width + 6 px),
         // alternating sides, turned toward the road. Each village has one lamp design. On land, off the plaza, the manor
@@ -1204,7 +1212,7 @@ public static class DotMapMaker
         manorX = 85; manorY = 84;
         rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null; rgCost = null; rgPrev = null; rgPrevBr = null; rgDone = null;   // road grid (random layout)
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
-        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); castleCols.Clear(); specialFamilies = 0; specialFeet.Clear(); minesAt.Clear(); villageManors.Clear(); ruins.Clear(); ruinFeet.Clear(); stampRuin = false; ruinArea = null;
+        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); castleCols.Clear(); specialFamilies = 0; specialFeet.Clear(); minesAt.Clear(); villageManors.Clear(); ruins.Clear(); ruinFeet.Clear(); stampRuin = false; ruinArea = null; villageOfFoot.Clear(); villageCentres.Clear();
         for (int i = 0; i < Trees.Length; i++) Array.Copy(TreesStart[i], Trees[i], Trees[i].Length);
         Array.Copy(RoofStart, Roof, Roof.Length);
         if (sprCacheDir != PackDir) { sprCache.Clear(); autoBox.Clear(); sprCacheDir = PackDir; }   // sprites only change with the pack
@@ -1220,7 +1228,7 @@ public static class DotMapMaker
         objInfos.Clear(); bridgeRefl.Clear(); lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
         rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null; rgCost = null; rgPrev = null; rgPrevBr = null; rgDone = null; waterMemo = null;
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
-        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); castleCols.Clear(); specialFamilies = 0; specialFeet.Clear(); minesAt.Clear(); villageManors.Clear(); ruins.Clear(); ruinFeet.Clear(); stampRuin = false; ruinArea = null;
+        windows.Clear(); windowAng.Clear(); windowObj.Clear(); lamps.Clear(); lampLight.Clear(); lampLightObj.Clear(); lampCols.Clear(); castleCols.Clear(); specialFamilies = 0; specialFeet.Clear(); minesAt.Clear(); villageManors.Clear(); ruins.Clear(); ruinFeet.Clear(); stampRuin = false; ruinArea = null; villageOfFoot.Clear(); villageCentres.Clear();
     }
 
     // optional: told the name of each pipeline step as it ends (a host can measure time or memory per step)
@@ -1295,12 +1303,18 @@ public static class DotMapMaker
             AddB("buildings/island_tower", 0, vx - 27, vy + 20); AddB("buildings/island_tower", 0, vx + 27, vy + 20);
         }
         for (int k = manorFrom; k < blds.Count; k++) blds[k] = new object[]{ blds[k][0], blds[k][1], blds[k][2], blds[k][3], true };   // landmarks (layer group special)
+        for (int k = manorFrom, m = 0; k < blds.Count; k++, m = (k - manorFrom) / 6)   // the old manor's six buildings belong to its village
+        {
+            var vm = villageManors[m]; int vi = -1;
+            for (int q = 0; q < villageCentres.Count; q++) if (villageCentres[q][0] == vm[2] && villageCentres[q][1] == vm[3]) { vi = q; break; }
+            if (vi >= 0) villageOfFoot[(((int)blds[k][3] + OY) / 2) * 100000 + ((int)blds[k][2] + OX) / 2] = vi + 1;
+        }
         int fixedCount = blds.Count;   // the castle's and the village manors': they stay, the road stops at them
         if (RandomLayout)
         {
             foreach (var g in genB) blds.Add(g);
             // the houses outside the manor gate give way to a road like the village houses
-            Action<string, int, int, int> Gate = (n, a, x, y) => { if (!SpriteNearRoad(n, a, x, y)) AddB(n, a, x, y); };
+            Action<string, int, int, int> Gate = (n, a, x, y) => { if (!SpriteNearRoad(n, a, x, y)) { AddB(n, a, x, y); villageOfFoot[((y + OY) / 2) * 100000 + (x + OX) / 2] = -1; } };   // (-1: they belong to the castle)
             Gate("buildings/cottage_front", 0, mX - 20, mY + 44); Gate("buildings/cottage_angled", 45, mX + 6, mY + 50); Gate("buildings/warehouse", 0, mX + 30, mY + 44);
             // the street lamps (GenLayout): drawn like the buildings, and the trees keep a little room around them
             for (int li = lamps.Count - 1; li >= 0; li--)   // (the gate houses came after the lamps were placed)
@@ -1894,6 +1908,29 @@ public static class DotMapMaker
     static readonly int[] RuinTones = { C("#36322d"), C("#4d4740"), C("#665f55"), C("#80786b"), C("#9b9284") };
     static int specialFamilies;                          // bit per special building family stamped (inn, smithy, chapel, boathouse)
     static HashSet<int> specialFeet = new HashSet<int>();  // feet (native y * 100000 + x) of the landmark buildings: layer group special
+    // random place names from word parts (A-Z only: the app writes them in its pixel letters), never the same twice on
+    // one map; its own Random, so nothing else changes
+    class PlaceNamer
+    {
+        static readonly string[] Head = { "ASH", "BRAM", "CRAN", "DUN", "EL", "FERN", "GLEN", "HOL", "IVY", "KIL", "LAR", "MAR", "NOR", "OAK", "PEN", "QUIL", "RAV", "SAL", "THORN", "UL",
+                                          "VAL", "WIL", "YAR", "ALD", "BEL", "COR", "DRAY", "EB", "FAL", "GRIM", "HAZ", "LIN", "MOR", "ROS", "STON", "TAL", "WEST", "EAST", "WOLF", "BIRCH" };
+        static readonly string[] Tail = { "FORD", "WICK", "DALE", "MERE", "TON", "BURY", "HOLM", "STEAD", "WOOD", "BROOK", "FIELD", "MOOR", "HAM", "LEY", "GATE", "CROFT", "HURST", "WELL", "SHAW", "COMBE" };
+        static readonly string[] Keep = { "HOLD", "SPIRE", "KEEP", "GARD", "MONT", "CREST", "WATCH", "HELM" };
+        static readonly string[] MineHead = { "IRON", "COPPER", "DEEP", "BLACK", "GREY", "SILVER", "STONE", "COAL", "TIN", "RED", "GOLD", "DARK" };
+        static readonly string[] MineTail = { "DEEP", "HOLLOW", "DELVE", "PIT", "SHAFT", "GORGE", "VEIN", "DIG" };
+        readonly Random r; readonly HashSet<string> used = new HashSet<string>();
+        public PlaceNamer(int seed) { r = new Random(seed); }
+        string Pick(string[] a, string[] b)
+        {
+            for (int t = 0; t < 200; t++) { string s = a[r.Next(a.Length)] + b[r.Next(b.Length)]; if (s.Length <= 12 && used.Add(s)) return s; }
+            for (int k = 2; ; k++) { string s = a[r.Next(a.Length)] + b[r.Next(b.Length)] + k; if (used.Add(s)) return s; }   // (never needed on a real map)
+        }
+        public string Castle() { return Pick(Head, Keep); }
+        public string Village() { return Pick(Head, Tail); }
+        public string Mine() { return Pick(MineHead, MineTail); }
+    }
+    static Dictionary<int, int> villageOfFoot = new Dictionary<int, int>();   // foot (native y * 100000 + x) -> village (1-based) of a village building
+    static List<int[]> villageCentres = new List<int[]>();   // each village: centre x, y (core) and size, in village order
     public const string MineName = "buildings/mine_entrance";   // the mine entrance (front view only), layer group mine
     static readonly List<int[]> minesAt = new List<int[]>();   // the mines' doors (core px), road targets
     public static double LampLen = 11, LampStrength = 0.9;
@@ -2035,18 +2072,38 @@ public static class DotMapMaker
         sb.Append("# Dot Map Maker object layer: native px, origin = top-left of the map. Draw the terrain, then the objects by order.\n");
         sb.Append("# x,y,w,h = the object's box on the map; atlasX,atlasY = the same box in layer_objects_atlas.png; footX,footY = where it stands.\n");
         sb.Append("# group: manor = a building of the manor (its court, towers, keep and hall), special = an inn, smithy, chapel or boathouse, mine = a mine entrance, house = any other building, tree, lamp.\n");
-        sb.Append("order,kind,name,angle,variant,x,y,w,h,footX,footY,atlasX,atlasY,group\n");
+        sb.Append("# village: the village (1-based, in layout order) a building belongs to; -1 = the castle's (the houses outside its gate); 0 = none (the castle, mines, trees, the hand-made map).\n");
+        sb.Append("order,kind,name,angle,variant,x,y,w,h,footX,footY,atlasX,atlasY,group,village\n");
         for (int k = 1; k <= n; k++)
         {
             if (bx1[k] < 0) continue; var o = objInfos[k - 1];
             string kindName = o.name.StartsWith("buildings", StringComparison.Ordinal) ? "building" : o.name.StartsWith("vegetation", StringComparison.Ordinal) ? "tree" : o.name.StartsWith("lamps/", StringComparison.Ordinal) ? "lamp" : "object";
             int cxm = o.footX * 2 - OX, cym = o.footY * 2 - OY;   // foot in core px
             string group = kindName != "building" ? kindName : o.name == MineName ? "mine" : ruinFeet.Contains(o.footY * 100000 + o.footX) ? "ruin" : (Math.Abs(cxm - manorX) <= 31 && cym >= manorY - 20 && cym <= manorY + 24) ? "manor" : specialFeet.Contains(o.footY * 100000 + o.footX) ? "special" : "house";
+            int village; if (kindName != "building" || !villageOfFoot.TryGetValue(o.footY * 100000 + o.footX, out village)) village = 0;
             sb.Append(k).Append(',').Append(kindName).Append(',').Append(o.name).Append(',').Append(o.angle).Append(',').Append(o.variant).Append(',')
               .Append(bx0[k]).Append(',').Append(by0[k]).Append(',').Append(bx1[k] - bx0[k] + 1).Append(',').Append(by1[k] - by0[k] + 1).Append(',')
-              .Append(o.footX).Append(',').Append(o.footY).Append(',').Append(ax[k]).Append(',').Append(ay[k]).Append(',').Append(group).Append('\n');
+              .Append(o.footX).Append(',').Append(o.footY).Append(',').Append(ax[k]).Append(',').Append(ay[k]).Append(',').Append(group).Append(',').Append(village).Append('\n');
         }
         Img.SaveText(System.IO.Path.Combine(dir, "layer_objects.csv"), sb.ToString());
+
+        // the places and their names (user choice: every map names its castle, villages and mines at random, no two alike)
+        var mineFeet = new List<int[]>();
+        for (int k = 1; k <= n; k++) if (bx1[k] >= 0 && objInfos[k - 1].name == MineName) mineFeet.Add(new[]{ objInfos[k - 1].footX, objInfos[k - 1].footY });
+        var names = new PlaceNamer(NoiseSalt * 29 + 3);
+        var vs = new System.Text.StringBuilder();
+        vs.Append("# Dot Map Maker places: the castle, every village (number = layer_objects.csv column village) and every mine (in draw order).\n");
+        vs.Append("# x,y = its centre (castle, village) or foot (mine), native px from the top-left; ruined = the ruined village.\n");
+        vs.Append("kind,number,name,x,y,ruined\n");
+        vs.Append("castle,0,").Append(names.Castle()).Append(',').Append((manorX + OX) / 2).Append(',').Append((manorY + OY) / 2).Append(",0\n");
+        for (int i = 0; i < villageCentres.Count; i++)
+        {
+            var v = villageCentres[i]; bool dead = ruinArea != null && ruinArea[0] == v[0] && ruinArea[1] == v[1];
+            vs.Append("village,").Append(i + 1).Append(',').Append(names.Village()).Append(',').Append((v[0] + OX) / 2).Append(',').Append((v[1] + OY) / 2).Append(',').Append(dead ? 1 : 0).Append('\n');
+        }
+        for (int i = 0; i < mineFeet.Count; i++)
+            vs.Append("mine,").Append(i + 1).Append(',').Append(names.Mine()).Append(',').Append(mineFeet[i][0]).Append(',').Append(mineFeet[i][1]).Append(",0\n");
+        Img.SaveText(System.IO.Path.Combine(dir, "layer_villages.csv"), vs.ToString());
     }
 
     public static void SaveCloudData(string dir)

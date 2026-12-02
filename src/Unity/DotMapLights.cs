@@ -9,6 +9,8 @@ using UnityEngine;
 [ExecuteAlways]
 public class DotMapLights : MonoBehaviour
 {
+    // where an object is on the map (the map root's local units), whatever it sits under (a village moves its buildings)
+    Vector3 MapPos(Transform t) { return t.parent == transform ? t.localPosition : transform.InverseTransformPoint(t.position); }
     public bool live = true;
     [Tooltip("다시 계산하는 최소 간격(초). 계산 한 번에 수~수십 ms가 걸려요")] public float minInterval = 0.1f;
     public DotMapAtmosphere atmosphere;
@@ -105,7 +107,7 @@ public class DotMapLights : MonoBehaviour
         movable.Clear(); emitting.Clear(); houses.Clear(); dark.Clear(); nightCursor = 0;
         foreach (var s in srcs)
         {
-            if (s.tr != null) { s.lastPos = s.tr.localPosition; s.lastActive = s.tr.gameObject.activeInHierarchy; movable.Add(s); }
+            if (s.tr != null) { s.lastPos = MapPos(s.tr); s.lastActive = s.tr.gameObject.activeInHierarchy; movable.Add(s); }
             if (s.emit.Count > 0) emitting.Add(s);
             if (s.emit.Count > 0 && s.obj != null && (s.obj.group == "house" || IsLordly(s.obj))) houses.Add(s);
         }
@@ -236,7 +238,7 @@ public class DotMapLights : MonoBehaviour
         foreach (var s in movable)   // merged trees never move: only objects with a transform are watched
         {
             if (s.tr == null) continue;
-            bool act = s.tr.gameObject.activeInHierarchy; var p = s.tr.localPosition;
+            bool act = s.tr.gameObject.activeInHierarchy; var p = MapPos(s.tr);
             if (act != s.lastActive || p != s.lastPos) { s.lastActive = act; s.lastPos = p; dirty = true; }
         }
         foreach (var o in extra)
@@ -267,7 +269,7 @@ public class DotMapLights : MonoBehaviour
         if (s.fixedBox) { bx = s.fx; by = s.fy; return true; }
         bx = by = 0;
         if (s.tr == null || !s.tr.gameObject.activeInHierarchy) return false;
-        var p = s.tr.localPosition;
+        var p = MapPos(s.tr);
         bx = Mathf.RoundToInt(p.x + mapW / 2f); by = Mathf.RoundToInt(mapH / 2f - p.y - s.h);
         return true;
     }

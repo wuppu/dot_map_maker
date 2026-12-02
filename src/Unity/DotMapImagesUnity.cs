@@ -29,9 +29,20 @@ public class DotMapImagesUnity : DotMapMaker.IImages
     class Kept { public string name; public int w, h; public int[] argb; }
     readonly List<Kept> kept = new List<Kept>();
 
+    // set: every kept output is also written here as a file (the app keeps the map it made, to show it again at the next
+    // start without making it anew); PNGs are encoded on the worker
+    public string KeepDir;
+    void WriteKept(string name, Func<byte[]> bytes)
+    {
+        if (string.IsNullOrEmpty(KeepDir)) return;
+        Directory.CreateDirectory(KeepDir);
+        File.WriteAllBytes(Path.Combine(KeepDir, name), bytes());
+    }
+
     public void SaveText(string path, string text)
     {
         string name = Path.GetFileName(path);
+        if (KeepTexture != null && KeepTexture(name)) WriteKept(name, () => new System.Text.UTF8Encoding(false).GetBytes(text));
         if (WriteFiles)
         {
             string dir = Path.GetDirectoryName(path);
@@ -95,6 +106,7 @@ public class DotMapImagesUnity : DotMapMaker.IImages
         string name = Path.GetFileName(path);
         bool keep = KeepTexture != null && KeepTexture(name);
         if (!WriteFiles && !keep) return;
+        if (keep) WriteKept(name, () => ImageConversion.EncodeArrayToPNG(ToColors(w, h, argb), UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm, (uint)w, (uint)h));
         if (keep && Threaded && !WriteFiles) { lock (kept) kept.Add(new Kept { name = name, w = w, h = h, argb = ToTextureOrder(w, h, argb) }); return; }
         var px = ToColors(w, h, argb);
         if (WriteFiles)

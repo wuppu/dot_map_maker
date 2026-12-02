@@ -34,7 +34,7 @@ public class MapObjectsView : MonoBehaviour
             atlas = Load<Texture2D>("layer_objects_atlas"),
             objectsCsv = Load<TextAsset>("layer_objects")?.text, roadsCsv = Load<TextAsset>("layer_roads")?.text,
             cloudTile = Load<Texture2D>("cloud_tile_512"), waterMask = Load<Texture2D>("lake_map_water_mask_1x"), lightMap = Load<Texture2D>("lake_map_lights_1x"),
-            objectsOcc = Load<Texture2D>("layer_objects_occ"), terrainOcc = Load<Texture2D>("layer_terrain_occ"), lightsCsv = Load<TextAsset>("layer_lights")?.text,
+            objectsOcc = Load<Texture2D>("layer_objects_occ"), terrainOcc = Load<Texture2D>("layer_terrain_occ"), lightsCsv = Load<TextAsset>("layer_lights")?.text, villagesCsv = Load<TextAsset>("layer_villages")?.text,
         };
         if (L.terrain == null || L.atlas == null || L.objectsCsv == null) { Clear(); return; }
         Use(L);

@@ -11,7 +11,7 @@ using UnityEngine;
 // Two columns on a wide screen (PC, phone on its side), one on a phone held upright; whole-number scales.
 public class DotMapAppUI : MonoBehaviour
 {
-    public enum Phase { Clock, Explore, Settings }
+    public enum Phase { Clock, Explore, Settings, Places }
     [Tooltip("아무 입력이 없을 때 시계가 다시 나타나기까지 (초)")] [Range(5, 120)] public float idleSeconds = 15f;
     [Tooltip("시계가 사라지고 나타나는 시간 (초)")] [Range(0.05f, 2f)] public float fadeSeconds = 0.4f;
     public Phase phase = Phase.Clock;
@@ -23,7 +23,160 @@ public class DotMapAppUI : MonoBehaviour
 
     DotMapAtmosphere Atm => view != null ? view.Atmosphere : null;
 
-    void Start() { lastInput = Time.realtimeSinceStartup; lastMouse = Input.mousePosition; ApplyFps(); ApplyAwake(); }
+    void Start() { lastInput = Time.realtimeSinceStartup; lastMouse = Input.mousePosition; LoadSettings(); ApplyFps(); ApplyAwake(); }
+
+    // ---- the settings are kept on the device (PlayerPrefs "dm_*"): saved when the window closes and when the app goes
+    // to the background or quits, read at start. The parts that live on other components (clock, music, pixel camera,
+    // atmosphere) are handed over once those exist; a map made with MAKE MAP is made again from its options at start. ----
+    const int PrefsVersion = 1;
+    bool hasPrefs, clockLoaded, musicLoaded, camLoaded, atmLoaded, mapLoaded;
+    DotMapAtmosphere lastAtm; float dayLen = 120f; bool effects = true;   // kept across new maps (a new map resets them)
+    int pTimeSrc, pWeatherSrc, pSun, pSky, pMusic, pTexels; float pHour, pVolume; bool pFlow;
+    // the moment the app was left (UTC) and the game clock then: on the way back the scene runs quickly up to now
+    long pAt; float pGameHour; bool pGameFlow; long pGameDate;
+    bool coldPending, walkersLoaded; DotMapWalkers triedWalkers; string walkersText;
+    long pausedAt;
+    static string WalkersFile => System.IO.Path.Combine(Application.persistentDataPath, "dotmap_walkers.txt");
+
+    void LoadSettings()
+    {
+        hasPrefs = PlayerPrefs.GetInt("dm_prefs", 0) == PrefsVersion;
+        if (!hasPrefs) return;
+        int I(string k, int d) { return PlayerPrefs.GetInt("dm_" + k, d); }
+        float F(string k, float d) { return PlayerPrefs.GetFloat("dm_" + k, d); }
+        seedValue = Mathf.Clamp(I("seed", seedValue), 1, 99999); randomLayout = I("layout", 1) == 1; plaza = I("plaza", 1) == 1;
+        villageIndex = Mathf.Clamp(I("village", villageIndex), 0, VillageValues.Length - 1);
+        amountIndex = Mathf.Clamp(I("amount", amountIndex), 0, AmountValues.Length - 1);
+        mapSizeIndex = Mathf.Clamp(I("size", mapSizeIndex), 0, MapSizes.GetLength(0) - 1);
+        pTimeSrc = I("timeSrc", 0); pFlow = I("flow", 0) == 1; pHour = Mathf.Repeat(F("hour", 12f), 24f); dayLen = F("dayLen", 120f); pSun = I("sun", 1);
+        pWeatherSrc = I("weatherSrc", 0); pSky = Mathf.Clamp(I("sky", 0), 0, 4); snowSettles = I("settle", 0) == 1;
+        randomWeather = I("auto", 0) == 1; randomWeatherSeconds = F("every", randomWeatherSeconds); effects = I("effects", 1) == 1;
+        walkersOn = I("people", 1) == 1; capIndex = Mathf.Clamp(I("outside", capIndex), 0, CapSteps.Length - 1);
+        idleSeconds = F("idle", idleSeconds); pTexels = I("texels", 2); pMusic = I("music", 1); pVolume = Mathf.Clamp01(F("volume", 0.6f));
+        fps = I("fps", 0); keepAwake = I("awake", 1) == 1;
+        long.TryParse(PlayerPrefs.GetString("dm_at", "0"), out pAt); long.TryParse(PlayerPrefs.GetString("dm_gameDate", "0"), out pGameDate);
+        pGameHour = Mathf.Repeat(F("gameHour", pHour), 24f); pGameFlow = I("gameFlow", pFlow ? 1 : 0) == 1;
+        coldPending = pAt > 0;
+        try { if (System.IO.File.Exists(WalkersFile)) walkersText = System.IO.File.ReadAllText(WalkersFile); } catch (Exception) { walkersText = null; }
+        optionsRead = true;   // the MAP rows show the saved values, not the scene's
+    }
+
+    // hand the saved values to the components as they appear (MapViewer adds clock, music and pixel camera in LateUpdate)
+    void ApplyLoaded()
+    {
+        if (hasPrefs && !clockLoaded && clock != null)
+        {
+            clock.timeSource = pTimeSrc == 1 ? DotMapClock.Source.Game : DotMapClock.Source.Real;
+            clock.weatherSource = pWeatherSrc == 1 ? DotMapClock.Source.Game : DotMapClock.Source.Real;
+            clock.realSun = pSun == 1; clockLoaded = true;
+            if (pGameDate > 0) clock.GameDate = new DateTime(pGameDate);
+            if (clock.timeSource == DotMapClock.Source.Real) clock.SetGameClock(pGameHour, pGameFlow);
+        }
+        if (hasPrefs && !musicLoaded && Music() != null) { Music().musicOn = pMusic == 1; Music().volume = pVolume; musicLoaded = true; }
+        if (hasPrefs && !camLoaded && PixelCam() != null) { PixelCam().texelsPerMapPixel = pTexels >= 2 ? 2 : 1; camLoaded = true; }
+        var atm = Atm;
+        if (atm != null && atm != lastAtm)
+        {
+            // a new atmosphere (start or a new map): the day length and effects come back; the first one also the saved hour,
+            // flow and weather (a new map keeps those itself)
+            if (hasPrefs && !atmLoaded)
+            {
+                atm.timeOfDay = pHour; atm.timeFlows = pFlow; atm.weather = (DotMapAtmosphere.Weather)pSky; atmLoaded = true;
+                if (coldPending && clock != null) clock.Hold(pHour, clock.timeSource == DotMapClock.Source.Game ? pFlow : pGameFlow);   // waits at the hour it was left
+            }
+            if (hasPrefs || lastAtm != null) { atm.dayLengthSeconds = dayLen; atm.effectsOn = effects; }
+            lastAtm = atm;
+        }
+        else if (atm != null) { dayLen = atm.dayLengthSeconds; effects = atm.effectsOn; }
+        // a map made with MAKE MAP last time is made again (in the background; the built-in map shows meanwhile)
+        if (!mapLoaded && viewer != null && view != null)
+        {
+            mapLoaded = true;
+            // the map made last: read back from its saved files (MapViewer.Start); made anew only when there are none (older installs)
+            if (hasPrefs && PlayerPrefs.GetInt("dm_made", 0) == 1 && !viewer.IsGenerating && !viewer.HasSavedMap && !viewer.LoadSavedMap()) Generate();
+        }
+        // the people come back where they were, on the map they were on (each new map's walkers are tried once)
+        var wk = atm != null ? atm.GetComponent<DotMapWalkers>() : null;
+        if (!walkersLoaded && wk != null && wk != triedWalkers && !string.IsNullOrEmpty(walkersText))   // (people and monsters; with the people off theirs go again)
+        {
+            triedWalkers = wk;
+            if (wk.HouseCount > 0 && wk.LoadState(walkersText)) { walkersLoaded = true; walkersText = null; }
+        }
+        // once the map is the one that was left (made again, if it was a MAKE MAP map), time runs on from then to now
+        if (coldPending && atmLoaded && clock != null && viewer != null && mapLoaded && !viewer.IsGenerating)
+        {
+            coldPending = false; walkersText = null;
+            StartCatchUp((DateTime.UtcNow.Ticks - pAt) / (double)TimeSpan.TicksPerSecond, pHour, clock.timeSource == DotMapClock.Source.Game ? pFlow : pGameFlow);
+        }
+        // during a catch-up the people live as fast as the clock runs (their day is naturalDayLength seconds long), at most
+        // maxPace, as when game time flows
+        if (wk != null) wk.catchUp = clock != null && clock.CatchingUp ? Mathf.Clamp(clock.CatchRate * wk.naturalDayLength / 24f, 1f, wk.maxPace) : 1f;
+    }
+
+    // from `from` (the hour when the app was left) up to now: real time goes the forward way round to the clock's hour;
+    // flowing game time moves on as far as it would have (whole days go to the calendar); stopped game time stays
+    void StartCatchUp(double awaySeconds, float from, bool flow)
+    {
+        if (clock == null) return;
+        float hours = 0;
+        if (clock.timeSource == DotMapClock.Source.Real) hours = Mathf.Repeat(DotMapClock.RealHoursNow - from, 24f);
+        else if (flow && awaySeconds > 0)
+        {
+            double h = awaySeconds / Mathf.Max(1f, dayLen) * 24.0; int days = (int)Math.Min(36500, Math.Floor(h / 24.0));
+            clock.AddGameDays(days); hours = (float)(h - days * 24.0);
+        }
+        if (hours < 1f / 120f) hours = 0;
+        clock.CatchUp(from, hours, 24f / Mathf.Max(1f, dayLen), flow);   // at most the game day's speed (DAY)
+    }
+
+    void SaveSettings()
+    {
+        if (!Application.isPlaying) return;
+        void I(string k, int v) { PlayerPrefs.SetInt("dm_" + k, v); }
+        void F(string k, float v) { PlayerPrefs.SetFloat("dm_" + k, v); }
+        I("prefs", PrefsVersion);
+        I("seed", seedValue); I("layout", randomLayout ? 1 : 0); I("plaza", plaza ? 1 : 0); I("village", villageIndex); I("amount", amountIndex); I("size", mapSizeIndex);
+        var atm = Atm;
+        if (atm != null)
+        {
+            dayLen = atm.dayLengthSeconds; effects = atm.effectsOn; I("sky", (int)atm.weather);
+            // (while it waits to catch up the scene's hour and flow are held: the saved ones stay)
+            if (!coldPending) { F("hour", atm.timeOfDay); I("flow", (clock != null && clock.timeSource == DotMapClock.Source.Game ? clock.GameFlow : atm.timeFlows) ? 1 : 0); }
+        }
+        F("dayLen", dayLen); I("effects", effects ? 1 : 0);
+        if (clock != null) { I("timeSrc", clock.timeSource == DotMapClock.Source.Game ? 1 : 0); I("weatherSrc", clock.weatherSource == DotMapClock.Source.Game ? 1 : 0); I("sun", clock.realSun ? 1 : 0); }
+        I("settle", snowSettles ? 1 : 0); I("auto", randomWeather ? 1 : 0); F("every", randomWeatherSeconds);
+        I("people", walkersOn ? 1 : 0); I("outside", capIndex); F("idle", idleSeconds);
+        if (PixelCam() != null) I("texels", PixelCam().texelsPerMapPixel);
+        if (Music() != null) { I("music", Music().musicOn ? 1 : 0); F("volume", Music().volume); }
+        I("fps", fps); I("awake", keepAwake ? 1 : 0);
+        // the moment and the game clock, for the catch-up at the next start (not while still waiting to restore one)
+        if (clock != null && atm != null && !coldPending)
+        {
+            PlayerPrefs.SetString("dm_at", DateTime.UtcNow.Ticks.ToString()); F("gameHour", clock.GameHour); I("gameFlow", clock.GameFlow ? 1 : 0);
+            PlayerPrefs.SetString("dm_gameDate", clock.GameDate.Ticks.ToString());
+            var wk = atm.GetComponent<DotMapWalkers>();
+            try
+            {
+                string state = wk != null ? wk.SaveState() : "";   // the people (if on) and the ruin's monsters
+                if (state.Length > 0) System.IO.File.WriteAllText(WalkersFile, state); else if (System.IO.File.Exists(WalkersFile)) System.IO.File.Delete(WalkersFile);
+            }
+            catch (Exception ex) { Debug.LogWarning("DotMap: people not saved: " + ex.Message); }
+        }
+        PlayerPrefs.Save();
+    }
+    // to the background: everything is saved; back again: the scene runs quickly up to now (the people too)
+    void OnApplicationPause(bool paused)
+    {
+        if (!Application.isPlaying) return;
+        if (paused) { SaveSettings(); pausedAt = DateTime.UtcNow.Ticks; return; }
+        if (pausedAt == 0 || coldPending || clock == null || Atm == null) return;
+        double away = (DateTime.UtcNow.Ticks - pausedAt) / (double)TimeSpan.TicksPerSecond; pausedAt = 0;
+        if (away < 2) return;
+        if (clock.CatchingUp) return;
+        StartCatchUp(away, Atm.timeOfDay, clock.GameFlow);
+    }
+    void OnApplicationQuit() { SaveSettings(); }
 
     // the screen stays on while the app runs (a clock on the desk, like a game); off: the phone's own screen timeout
     [Tooltip("앱이 켜져 있는 동안 화면이 꺼지지 않게")] public bool keepAwake = true;
@@ -56,6 +209,7 @@ public class DotMapAppUI : MonoBehaviour
         if (clock != null) clock.alpha = clockShown * clockShown * (3f - 2f * clockShown);   // eased
         if (viewer != null) viewer.userCanMove = phase == Phase.Explore;
 
+        ApplyLoaded();
         ApplyWalkers();
         RandomWeather(now);
         if (Atm != null) Atm.snowSettles = snowSettles;   // kept across new maps
@@ -128,6 +282,7 @@ public class DotMapAppUI : MonoBehaviour
             // anywhere else does nothing
             if (e.type == EventType.MouseDown)
             {
+                ClearPlace();
                 var face = clock != null ? clock.FaceArea : new Rect(0, 0, Screen.width, Screen.height);
                 float m = 6f * s;
                 if (face.width <= 0 || new Rect(face.x - m, face.y - m, face.width + 2 * m, face.height + 2 * m).Contains(e.mousePosition)) { phase = Phase.Explore; lastInput = Time.realtimeSinceStartup; }
@@ -136,15 +291,24 @@ public class DotMapAppUI : MonoBehaviour
             return;
         }
         if (e.type == EventType.MouseDown || e.type == EventType.MouseDrag || e.type == EventType.ScrollWheel || e.type == EventType.KeyDown) lastInput = Time.realtimeSinceStartup;
+        // a chosen place stays marked until a tap anywhere but its plate (user choice); that tap still does its own job
+        if (phase == Phase.Explore && infoPlace != null && e.type == EventType.MouseDown)
+        {
+            if (infoRect.Contains(e.mousePosition)) { e.Use(); return; }
+            ClearPlace();
+        }
 
         if (phase == Phase.Settings) Settings(e);
+        else if (phase == Phase.Places) Places(e);
+        DrawInfo(s, e);
         DrawGear(s, e);
+        DrawMenu(s, e);
     }
 
     // ---- the gear button, top right of the safe area, fading in as the clock goes ----
     void DrawGear(int s, Event e)
     {
-        if (phase == Phase.Settings) return;   // the window has its own X
+        if (phase == Phase.Settings || phase == Phase.Places) return;   // the windows have their own X
         if (gear == null) gear = MakeGear();
         var safe = Screen.safeArea; float safeTop = Screen.height - (safe.y + safe.height);
         float size = (gear.width + 6) * s;
@@ -157,6 +321,201 @@ public class DotMapAppUI : MonoBehaviour
         GUI.color = new Color(1f, 1f, 1f, a);
         GUI.DrawTexture(new Rect(gearRect.x + 3 * s, gearRect.y + 3 * s, gear.width * s, gear.height * s), gear);
         GUI.color = keep;
+    }
+
+    // =====================================================================================================
+    // the places (user choice): a menu button top left opens a list of the castle, every village and every mine, by
+    // name (random per map, layer_villages.csv). A tap on one closes the list, glides the camera there and rings its
+    // buildings (DotMapHighlight, steady); a plate at the bottom names it and counts its buildings by kind and its people
+    // by job. Both stay until a tap anywhere but the plate (user choice).
+    // =====================================================================================================
+    Texture2D menuIcon; Rect menuRect;
+    int placesPage; DotMapVillage infoPlace; Rect infoRect;
+    readonly List<DotMapVillage> places = new List<DotMapVillage>();
+
+    void DrawMenu(int s, Event e)
+    {
+        if (phase != Phase.Explore) return;
+        if (menuIcon == null) menuIcon = MakeIcon(new[]
+        {
+            "...........", "XXXXXXXXXXX", "XXXXXXXXXXX", "...........", "...........", "XXXXXXXXXXX", "XXXXXXXXXXX", "...........", "...........", "XXXXXXXXXXX", "XXXXXXXXXXX",
+        }, "DotMap menu");
+        var safe = Screen.safeArea; float safeTop = Screen.height - (safe.y + safe.height);
+        float size = (menuIcon.width + 6) * s;
+        menuRect = new Rect(safe.x + 4 * s, safeTop + 4 * s, size, size);
+        if (e.type == EventType.MouseDown && menuRect.Contains(e.mousePosition)) { OpenPlaces(); e.Use(); return; }
+        if (e.type != EventType.Repaint) return;
+        float a = 1f - (clock != null ? clock.alpha : 0f);
+        var keep = GUI.color;
+        GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.62f * a); GUI.DrawTexture(menuRect, Texture2D.whiteTexture);
+        GUI.color = new Color(1f, 1f, 1f, a);
+        GUI.DrawTexture(new Rect(menuRect.x + 3 * s, menuRect.y + 3 * s, menuIcon.width * s, menuIcon.height * s), menuIcon);
+        GUI.color = keep;
+    }
+
+    void OpenPlaces()
+    {
+        places.Clear();
+        var root = view != null ? view.transform : null;
+        if (root != null) places.AddRange(root.GetComponentsInChildren<DotMapVillage>(true));
+        // the castle first, then the villages by number, then the mines
+        places.Sort((a, b) => a.kind != b.kind ? ((int)a.kind).CompareTo((int)b.kind) : a.number.CompareTo(b.number));
+        placesPage = 0; phase = Phase.Places;
+    }
+    void ClosePlaces() { phase = Phase.Explore; lastInput = Time.realtimeSinceStartup; }
+
+    static string PlaceTitle(DotMapVillage p)
+    {
+        if (!string.IsNullOrEmpty(p.placeName)) return p.placeName;
+        return p.kind == DotMapVillage.Kind.Castle ? "CASTLE" : p.kind == DotMapVillage.Kind.Mine ? "MINE " + p.number : "VILLAGE " + p.number;
+    }
+    static string PlaceValue(DotMapVillage p)
+    {
+        return p.BuildingCount.ToString();   // every building it has (user choice: the column is BUILDINGS; the castle is one)
+    }
+
+    void SelectPlace(DotMapVillage p)
+    {
+        ClosePlaces();
+        if (p == null) return;
+        if (viewer != null) viewer.MoveTo(p.WorldCentre);
+        DotMapHighlight.Show(p);
+        infoPlace = p;
+    }
+    void ClearPlace() { if (infoPlace == null) return; infoPlace = null; infoRect = Rect.zero; DotMapHighlight.Clear(); }
+
+    const int PlacesW = 176, PlacesRows = 10;
+    void Places(Event e)
+    {
+        if (clock == null || !clock.HasLetters) return;
+        if (e.type != EventType.Repaint && e.type != EventType.MouseDown) return;
+        var safe = Screen.safeArea; float safeTop = Screen.height - (safe.y + safe.height);
+        int headH = RowH + RowGap + 4, colH = RowH + RowGap, footH = RowH + RowGap + 4;
+        int fullW = PlacesW + Pad * 2, fullH = headH + colH + PlacesRows * (RowH + RowGap) + footH + Pad * 2;
+        int sc = Mathf.Max(1, Mathf.FloorToInt(Mathf.Min(safe.width * 0.97f / fullW, safe.height * 0.94f / fullH)));
+        int w = fullW * sc, h = fullH * sc;
+        var panel = new Rect(Mathf.Round(safe.x + (safe.width - w) / 2f), Mathf.Round(safeTop + (safe.height - h) / 2f), w, h);
+        bool click = e.type == EventType.MouseDown; Vector2 mp = e.mousePosition;
+        var keep = GUI.color;
+        if (!click) { GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.84f); GUI.DrawTexture(panel, Texture2D.whiteTexture); }
+        float x0 = panel.x + Pad * sc, y = panel.y + Pad * sc, right = x0 + PlacesW * sc;
+        // header: PLACES ... X
+        var close = new Rect(panel.xMax - (Pad + 8) * sc - 3 * sc, y - 3 * sc, 14 * sc, 16 * sc);
+        if (click && close.Contains(mp)) { ClosePlaces(); e.Use(); return; }
+        if (!click) { GUI.color = Color.white; clock.PixelText("PLACES", x0, y, sc); clock.PixelText("X", close.x + 3 * sc, y, sc); }
+        y += headH * sc;
+        // the column names, dim
+        if (!click)
+        {
+            GUI.color = new Color(1f, 1f, 1f, 0.4f); clock.PixelText("NAME", x0, y, sc); clock.PixelText("BUILDINGS", right - DotMapClock.PixelTextWidth("BUILDINGS", sc), y, sc);
+            GUI.color = new Color(1f, 1f, 1f, 0.18f); GUI.DrawTexture(new Rect(x0, y + (RowH + 2) * sc, PlacesW * sc, sc), Texture2D.whiteTexture);
+        }
+        y += colH * sc;
+        int pages = Mathf.Max(1, (places.Count + PlacesRows - 1) / PlacesRows); placesPage = Mathf.Clamp(placesPage, 0, pages - 1);
+        float half = RowGap * sc / 2f, rowHit = (RowH + RowGap) * sc;
+        for (int i = placesPage * PlacesRows; i < places.Count && i < (placesPage + 1) * PlacesRows; i++)
+        {
+            var p = places[i]; if (p == null) continue;
+            var hit = new Rect(x0 - 2 * sc, y - half, (PlacesW + 4) * sc, rowHit);
+            if (click && hit.Contains(mp)) { SelectPlace(p); e.Use(); return; }
+            if (!click)
+            {
+                if (hit.Contains(mp)) { GUI.color = new Color(1f, 1f, 1f, 0.08f); GUI.DrawTexture(new Rect(hit.x, y - 2 * sc, hit.width, (RowH + 4) * sc), Texture2D.whiteTexture); }
+                bool dim = p.kind == DotMapVillage.Kind.Village && p.ruined;
+                GUI.color = new Color(1f, 1f, 1f, dim ? 0.55f : 1f); clock.PixelText(PlaceTitle(p), x0, y, sc);
+                // what it is, small and grey one space after the name (user choice), standing on the same line
+                int ts = Mathf.Max(1, sc / 2);
+                string kindWord = p.kind == DotMapVillage.Kind.Castle ? "CASTLE" : p.kind == DotMapVillage.Kind.Mine ? "MINE" : p.ruined ? "RUIN" : "VILLAGE";
+                GUI.color = new Color(1f, 1f, 1f, 0.5f); clock.PixelText(kindWord, x0 + DotMapClock.PixelTextWidth(PlaceTitle(p), sc) + sc + 8 * ts, y + clock.LetterHeight * (sc - ts), ts);
+                string v = PlaceValue(p); GUI.color = new Color(1f, 1f, 1f, 0.62f); clock.PixelText(v, right - DotMapClock.PixelTextWidth(v, sc), y, sc);
+            }
+            y += (RowH + RowGap) * sc;
+        }
+        if (places.Count == 0 && !click) { GUI.color = new Color(1f, 1f, 1f, 0.45f); clock.PixelText("NO PLACES", x0, y, sc); }
+        // pages: PREV  1/3  NEXT
+        float fy = panel.yMax - (Pad + RowH + 2) * sc;
+        if (pages > 1)
+        {
+            // each word in the middle of its plate: the same room on both sides
+            float pw = DotMapClock.PixelTextWidth("PREV", sc) + 8 * sc, nw = DotMapClock.PixelTextWidth("NEXT", sc) + 8 * sc;
+            var prev = new Rect(x0 - 2 * sc, fy - half, pw, rowHit); var next = new Rect(right + 2 * sc - nw, fy - half, nw, rowHit);
+            if (click && prev.Contains(mp)) { placesPage = (placesPage + pages - 1) % pages; e.Use(); return; }
+            if (click && next.Contains(mp)) { placesPage = (placesPage + 1) % pages; e.Use(); return; }
+            if (!click)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.1f); GUI.DrawTexture(new Rect(prev.x, fy - 2 * sc, prev.width, (RowH + 4) * sc), Texture2D.whiteTexture); GUI.DrawTexture(new Rect(next.x, fy - 2 * sc, next.width, (RowH + 4) * sc), Texture2D.whiteTexture);
+                GUI.color = Color.white; clock.PixelText("PREV", prev.x + 4 * sc, fy, sc); clock.PixelText("NEXT", next.x + 4 * sc, fy, sc);
+                string pg = (placesPage + 1) + "/" + pages; GUI.color = new Color(1f, 1f, 1f, 0.62f); clock.PixelText(pg, x0 + (PlacesW * sc - DotMapClock.PixelTextWidth(pg, sc)) / 2f, fy, sc);
+            }
+        }
+        GUI.color = keep;
+        if (click && panel.Contains(mp)) e.Use();
+        else if (click) { ClosePlaces(); e.Use(); }   // a tap outside closes it
+    }
+
+    // the chosen place's plate at the bottom: its name, what it is, its buildings by kind and its people by job
+    void DrawInfo(int s, Event e)
+    {
+        if (infoPlace == null) { infoRect = Rect.zero; return; }
+        if (phase != Phase.Explore || clock == null || !clock.HasLetters) return;
+        if (e.type != EventType.Repaint) return;
+        var safe = Screen.safeArea; float safeTop = Screen.height - (safe.y + safe.height);
+        var p = infoPlace;
+        string kind = p.kind == DotMapVillage.Kind.Castle ? "CASTLE" : p.kind == DotMapVillage.Kind.Mine ? "MINE" : p.ruined ? "RUINED VILLAGE" : "VILLAGE";
+        // buildings: the total, then each kind
+        var kinds = p.BuildingKinds(); int total = 0; foreach (var k in kinds) total += k.Value;
+        string bl = ""; foreach (var k in kinds) bl += (bl.Length > 0 ? "  " : "") + k.Key + " " + k.Value;
+        // people: the total, then each job they have
+        var wk = Atm != null ? Atm.GetComponent<DotMapWalkers>() : null;
+        int people = -1; string pl = "";
+        if (wk != null && p.kind != DotMapVillage.Kind.Mine)
+        {
+            var jobs = wk.JobsIn(p.buildings); people = 0; foreach (int c in jobs) people += c;
+            for (int j = 0; j < jobs.Length; j++) if (jobs[j] > 0) pl += (pl.Length > 0 ? "  " : "") + DotMapWalkers.JobNames[j] + " " + jobs[j];
+            if (people == 0) pl = "NOBODY LIVES HERE";
+            if (people == 0 && p.kind == DotMapVillage.Kind.Castle) people = -1;   // a castle with no houses at its gate: no people line
+        }
+        // the ruin's monsters by kind (user choice: purple ghosts, white skeletons)
+        int monsters = -1; string ml = "";
+        if (wk != null && p.kind == DotMapVillage.Kind.Village && p.ruined)
+        {
+            var mk = wk.MonsterKinds(); monsters = 0; foreach (int c in mk) monsters += c;
+            for (int j = 0; j < mk.Length; j++) if (mk[j] > 0) ml += (ml.Length > 0 ? "  " : "") + DotMapWalkers.MonsterNames[j] + " " + mk[j];
+        }
+        int sc = Mathf.Max(1, Mathf.Min(s, Mathf.FloorToInt(safe.width * 0.94f / 200f))), ts = Mathf.Max(1, sc / 2);
+        float w = Mathf.Min(safe.width * 0.94f, 220 * sc);
+        int perLine = Mathf.Max(8, Mathf.FloorToInt((w - 12 * sc + ts) / (9f * ts)));
+        // under the name, all in the small letters: what it is (grey), the totals (white), the details under each (grey)
+        // the totals white, their details grey under them; buildings, people and monsters a little apart (user choice)
+        var lines = new List<(string text, bool white, bool gap)>();
+        void Add(string text, bool white, bool gap = false) { bool first = true; foreach (var l in Wrap(text, perLine)) { lines.Add((l, white, gap && first)); first = false; } }
+        int blockGap = 5 * ts;
+        Add("BUILDINGS " + total, true); if (bl.Length > 0) Add(bl, false);
+        if (people >= 0) { Add("PEOPLE " + people, true, true); if (pl.Length > 0) Add(pl, false); }
+        if (monsters >= 0) { Add("MONSTERS " + monsters, true, true); if (ml.Length > 0) Add(ml, false); }
+        int gaps = 0; foreach (var l in lines) if (l.gap) gaps++;
+        float h = (6 + RowH + 3) * sc + lines.Count * 11 * ts + gaps * blockGap + 6 * sc;
+        infoRect = new Rect(Mathf.Round(safe.x + (safe.width - w) / 2f), Mathf.Round(safeTop + safe.height - h - 6 * sc), Mathf.Round(w), Mathf.Round(h));
+        var keep = GUI.color;
+        GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.8f); GUI.DrawTexture(infoRect, Texture2D.whiteTexture);
+        float x = infoRect.x + 6 * sc, y = infoRect.y + 6 * sc;
+        // the name, and one space after it what it is, small and grey, standing on the same line (user choice)
+        string title = PlaceTitle(p);
+        GUI.color = Color.white; clock.PixelText(title, x, y, sc);
+        GUI.color = new Color(1f, 1f, 1f, 0.6f); clock.PixelText(kind, x + DotMapClock.PixelTextWidth(title, sc) + sc + 8 * ts, y + clock.LetterHeight * (sc - ts), ts);
+        y += (RowH + 3) * sc;
+        foreach (var l in lines) { if (l.gap) y += blockGap; GUI.color = l.white ? Color.white : new Color(1f, 1f, 1f, 0.6f); clock.PixelText(l.text, x, y, ts); y += 11 * ts; }
+        GUI.color = keep;
+    }
+
+    static Texture2D MakeIcon(string[] rows, string name)
+    {
+        int n = rows.Length, wd = rows[0].Length;
+        var t = new Texture2D(wd, n, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave, name = name };
+        var px = new Color32[wd * n];
+        for (int y = 0; y < n; y++) for (int x = 0; x < wd; x++) px[(n - 1 - y) * wd + x] = rows[y][x] == 'X' ? new Color32(255, 255, 255, 255) : new Color32(0, 0, 0, 0);
+        t.SetPixels32(px); t.Apply(false);
+        return t;
     }
 
     static Texture2D MakeGear()
@@ -182,7 +541,11 @@ public class DotMapAppUI : MonoBehaviour
         t.SetPixels32(px); t.Apply(false);
         return t;
     }
-    void OnDestroy() { if (gear != null) { if (Application.isPlaying) Destroy(gear); else DestroyImmediate(gear); } }
+    void OnDestroy()
+    {
+        foreach (var t in new[] { gear, menuIcon }) if (t != null) { if (Application.isPlaying) Destroy(t); else DestroyImmediate(t); }
+        DotMapHighlight.Clear();
+    }
 
     // =====================================================================================================
     // settings, in the clock's pixel style
@@ -207,7 +570,7 @@ public class DotMapAppUI : MonoBehaviour
         mapSizeIndex = 0; for (int i = 0; i < MapSizes.GetLength(0); i++) if (o.mapWidth >= MapSizes[i, 0]) mapSizeIndex = i;
         optionsRead = true;
     }
-    void CloseSettings() { phase = Phase.Explore; lastInput = Time.realtimeSinceStartup; }
+    void CloseSettings() { phase = Phase.Explore; lastInput = Time.realtimeSinceStartup; seedPad = false; SaveSettings(); }
 
     void Generate()
     {
@@ -216,7 +579,8 @@ public class DotMapAppUI : MonoBehaviour
         o.seed = seedValue; o.randomLayout = randomLayout; o.plaza = plaza; o.villageSize = VillageValues[villageIndex]; o.villageAmount = AmountValues[amountIndex];
         o.mapWidth = MapSizes[mapSizeIndex, 0]; o.mapHeight = MapSizes[mapSizeIndex, 1];
         lastGen = "";
-        viewer.GenerateWith(o);   // in the background: the map, clock and people keep going; Update reports the end
+        if (Application.isPlaying) { PlayerPrefs.SetInt("dm_made", 1); SaveSettings(); }   // this map comes back at the next start
+        viewer.GenerateWith(o);  // in the background: the map, clock and people keep going; Update reports the end
         if (!viewer.IsGenerating) lastGen = viewer.GenerationStatus.Contains("실패") ? "FAILED" : "DONE";
     }
 
@@ -250,8 +614,8 @@ public class DotMapAppUI : MonoBehaviour
         bool GameWeather() { return clock == null || clock.weatherSource == DotMapClock.Source.Game; }
         var map = new List<Row>
         {
-            R("SEED", () => seedValue.ToString(), null, () => seedValue = Mathf.Max(1, seedValue - 1), () => seedValue = Mathf.Min(99999, seedValue + 1))
-                .H("MAP NUMBER: SAME SEED + SAME OPTIONS = SAME MAP"),
+            R("SEED", () => seedValue.ToString(), () => { seedPad = true; seedText = ""; }, () => seedValue = Mathf.Max(1, seedValue - 1), () => seedValue = Mathf.Min(99999, seedValue + 1))
+                .H("MAP NUMBER: SAME SEED + SAME OPTIONS = SAME MAP  TAP THE NUMBER TO TYPE ONE"),
             new Row { label = "RANDOM SEED", value = () => "RANDOM SEED", tap = () => seedValue = UnityEngine.Random.Range(1, 100000), action = true },
             R("LAYOUT", () => randomLayout ? "RANDOM" : "FIXED", () => randomLayout = !randomLayout)
                 .H("RANDOM: NEW LAKES ROADS VILLAGES   FIXED: THE HANDMADE MAP"),
@@ -332,9 +696,81 @@ public class DotMapAppUI : MonoBehaviour
     const int RowH = 10, RowGap = 4, Pad = 7, LabelW = 62, ValueW = 62, BtnW = 8;
     static int ColW => LabelW + 8 + ValueW + 6 + BtnW + 4 + BtnW;   // LABEL  VALUE  - +
 
+    // ---- typing a seed (user choice): a tap on the SEED number opens a number pad in the same pixel style (1-9, DEL, 0,
+    // OK; on a PC the number keys, Backspace, Enter and Escape work too); 1..99999 ----
+    bool seedPad; string seedText = "";
+    void SeedPad(Event e)
+    {
+        void Done(bool keep)
+        {
+            if (keep && int.TryParse(seedText, out int v) && v > 0) seedValue = Mathf.Clamp(v, 1, 99999);
+            seedPad = false; seedText = "";
+        }
+        void Press(string k)
+        {
+            if (k == "OK") { Done(true); return; }
+            if (k == "DEL") { if (seedText.Length > 0) seedText = seedText.Substring(0, seedText.Length - 1); return; }
+            if (seedText.Length < 5 && !(seedText.Length == 0 && k == "0")) seedText += k;
+        }
+        if (e.type == EventType.KeyDown)
+        {
+            var kc = e.keyCode;
+            if (kc >= KeyCode.Alpha0 && kc <= KeyCode.Alpha9) Press(((int)(kc - KeyCode.Alpha0)).ToString());
+            else if (kc >= KeyCode.Keypad0 && kc <= KeyCode.Keypad9) Press(((int)(kc - KeyCode.Keypad0)).ToString());
+            else if (kc == KeyCode.Backspace) Press("DEL");
+            else if (kc == KeyCode.Return || kc == KeyCode.KeypadEnter) Press("OK");
+            else if (kc == KeyCode.Escape) Done(false);
+            else return;
+            e.Use(); return;
+        }
+        if (e.type != EventType.Repaint && e.type != EventType.MouseDown) return;
+        var safe = Screen.safeArea; float safeTop = Screen.height - (safe.y + safe.height);
+        const int KeyH = RowH + 8, KeyGap = 4;
+        int headH = RowH + RowGap + 4, showH = RowH + RowGap + 8;
+        int fullW = ColW + Pad * 2, fullH = headH + showH + 4 * (KeyH + KeyGap) + Pad * 2;
+        int sc = Mathf.Max(1, Mathf.FloorToInt(Mathf.Min(safe.width * 0.97f / fullW, safe.height * 0.94f / fullH)));
+        int w = fullW * sc, h = fullH * sc;
+        var panel = new Rect(Mathf.Round(safe.x + (safe.width - w) / 2f), Mathf.Round(safeTop + (safe.height - h) / 2f), w, h);
+        bool click = e.type == EventType.MouseDown; Vector2 mp = e.mousePosition;
+        var keep = GUI.color;
+        if (!click) { GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.9f); GUI.DrawTexture(panel, Texture2D.whiteTexture); }
+        float x0 = panel.x + Pad * sc, y = panel.y + Pad * sc;
+        // header: SEED ... X (closes without changing it)
+        var close = new Rect(panel.xMax - (Pad + 8) * sc - 3 * sc, y - 3 * sc, 14 * sc, 16 * sc);
+        if (click && close.Contains(mp)) { Done(false); e.Use(); return; }
+        if (!click) { GUI.color = Color.white; clock.PixelText("SEED", x0, y, sc); clock.PixelText("X", close.x + 3 * sc, y, sc); }
+        y += headH * sc;
+        // what has been typed, on a light bar (the current seed, dim, before the first key)
+        if (!click)
+        {
+            GUI.color = new Color(1f, 1f, 1f, 0.12f); GUI.DrawTexture(new Rect(x0 - 2 * sc, y - 3 * sc, (ColW + 4) * sc, (RowH + 6) * sc), Texture2D.whiteTexture);
+            string shown = seedText.Length > 0 ? seedText : seedValue.ToString();
+            GUI.color = new Color(1f, 1f, 1f, seedText.Length > 0 ? 1f : 0.4f);
+            clock.PixelText(shown, x0 + (ColW * sc - DotMapClock.PixelTextWidth(shown, sc)) / 2f, y, sc);
+        }
+        y += showH * sc;
+        // the keys, three to a row
+        string[] keys = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "DEL", "0", "OK" };
+        float kw = (ColW + 4 - 2 * KeyGap) * sc / 3f;
+        for (int i = 0; i < keys.Length; i++)
+        {
+            var r = new Rect(Mathf.Round(x0 - 2 * sc + (i % 3) * (kw + KeyGap * sc)), Mathf.Round(y + (i / 3) * (KeyH + KeyGap) * sc), Mathf.Round(kw), KeyH * sc);
+            if (click && r.Contains(mp)) { Press(keys[i]); e.Use(); return; }
+            if (!click)
+            {
+                GUI.color = new Color(1f, 1f, 1f, keys[i] == "OK" ? 0.2f : 0.1f); GUI.DrawTexture(r, Texture2D.whiteTexture);
+                GUI.color = Color.white; clock.PixelText(keys[i], Mathf.Round(r.x + (r.width - DotMapClock.PixelTextWidth(keys[i], sc)) / 2f), r.y + 4 * sc, sc);
+            }
+        }
+        GUI.color = keep;
+        if (click && panel.Contains(mp)) e.Use();
+        else if (click) { Done(false); e.Use(); }   // a tap outside: closed, the seed unchanged
+    }
+
     void Settings(Event e)
     {
         if (clock == null || !clock.HasLetters) return;
+        if (seedPad) { SeedPad(e); return; }
         if (sections == null) BuildRows();
         if (e.type != EventType.Repaint && e.type != EventType.MouseDown) return;
         var safe = Screen.safeArea; float safeTop = Screen.height - (safe.y + safe.height);

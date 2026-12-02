@@ -46,6 +46,8 @@ public class DotMapClock : MonoBehaviour
         nextLoad = Time.realtimeSinceStartup + 2f;   // none yet (e.g. still importing): look again in a moment
     }
     Texture2D T(string n) { tex.TryGetValue(n, out var t); return t; }
+    /// <summary>The pixel letters' height in sprite pixels (from the letter A; 8 before they load), for lining text of two sizes up on one bottom.</summary>
+    public int LetterHeight { get { var t = Letter('A'); return t != null ? t.height : 8; } }
     Texture2D Letter(char c)
     {
         c = char.ToUpperInvariant(c);
@@ -67,7 +69,9 @@ public class DotMapClock : MonoBehaviour
         atm = view != null ? view.Atmosphere : null;
         if (atm == null) atm = FindAnyObjectByType<DotMapAtmosphere>(FindObjectsInactive.Include);
         if (atm == null) return;
-        if (Application.isPlaying && syncScene) { SyncTime(); SyncWeather(); }
+        if (holding || catching) CatchStep();
+        else if (Application.isPlaying && syncScene) SyncTime();
+        if (Application.isPlaying && syncScene) SyncWeather();
         UpdateSun();
         // the game's own calendar: a day on when its clock wraps past midnight (and back when stepped back)
         if (timeSource != Source.Game || timeReturning) { lastHour = -1; return; }
@@ -156,6 +160,67 @@ public class DotMapClock : MonoBehaviour
         }
         else if (weatherSynced) { atm.weather = savedWeather; weatherSynced = false; }
     }
+    // ---- after the app was closed or in the background (DotMapAppUI): the scene waits at the hour it was left
+    // (Hold, while the map is made again), then runs forward to now (CatchUp), the face and the people with it: it speeds
+    // up over `catchRamp` seconds to the game day's own speed (the DAY setting, user choice: never faster), keeps it, and
+    // slows down again to land on now; game time then flows on as before ----
+    [Tooltip("따라잡기에서 빨라지고 느려지는 데 걸리는 시간 (초)")] [Range(0.1f, 3f)] public float catchRamp = 1f;
+    bool holding, catching; float holdHour, catchFrom, catchHours, catchStart, catchDur, catchPeak, catchUp; bool flowAfter;
+    public bool CatchingUp => holding || catching;
+    /// <summary>Game hours per second the scene runs at right now in a catch-up (0 otherwise).</summary>
+    public float CatchRate
+    {
+        get
+        {
+            if (!catching || catchDur <= 0) return 0;
+            float t = Time.realtimeSinceStartup - catchStart;
+            return catchPeak * Mathf.Clamp01(Mathf.Min(t, catchDur - t) / catchUp);
+        }
+    }
+    public void Hold(float hour, bool flowLater) { holding = true; catching = false; holdHour = Mathf.Repeat(hour, 24f); flowAfter = flowLater; }
+    /// <summary>Run from `from` forward by `hours`, at most `maxRate` game hours per second.</summary>
+    public void CatchUp(float from, float hours, float maxRate, bool flowLater)
+    {
+        holding = false; flowAfter = flowLater;
+        catchFrom = Mathf.Repeat(from, 24f); catchHours = Mathf.Max(0, hours); catchStart = Time.realtimeSinceStartup;
+        // the speed profile: up in catchUp s to catchPeak, on, down in catchUp s (too short for the full speed: a triangle)
+        float R = Mathf.Max(1e-4f, maxRate), a = Mathf.Max(0.05f, catchRamp);
+        if (catchHours <= 0) catchDur = 0;
+        else if (catchHours >= R * a) { catchPeak = R; catchUp = a; catchDur = 2f * a + (catchHours - R * a) / R; }
+        else { catchUp = Mathf.Sqrt(catchHours * a / R); catchPeak = R * catchUp / a; catchDur = 2f * catchUp; }
+        catching = true;
+        if (atm != null) CatchStep();
+    }
+    void CatchStep()
+    {
+        if (atm == null) return;
+        atm.timeFlows = false;
+        if (holding) { atm.timeOfDay = holdHour; return; }
+        float t = Time.realtimeSinceStartup - catchStart;
+        if (t < catchDur)
+        {
+            // hours covered by time t under the profile (the ramps' area grows with the square of the time in them)
+            float k = catchPeak / catchUp, done;
+            if (t <= catchUp) done = 0.5f * k * t * t;
+            else if (t <= catchDur - catchUp) done = 0.5f * catchPeak * catchUp + catchPeak * (t - catchUp);
+            else { float r = catchDur - t; done = catchHours - 0.5f * k * r * r; }
+            atm.timeOfDay = Mathf.Repeat(catchFrom + Mathf.Clamp(done, 0, catchHours), 24f);
+            return;
+        }
+        atm.timeOfDay = Mathf.Repeat(catchFrom + catchHours, 24f);
+        catching = false;
+        if (timeSource == Source.Game) { atm.timeFlows = flowAfter; timeSynced = false; timeReturning = false; }
+        else { timeSynced = true; timeReturning = false; tweenStart = -10; savedFlow = flowAfter; }   // the real clock takes over without a tween
+    }
+    /// <summary>The game's own clock (its hour and flow), also while the scene shows the real time.</summary>
+    public float GameHour => atm == null ? 12f : timeSource == Source.Real && (timeSynced || timeReturning) ? savedTime : atm.timeOfDay;
+    public bool GameFlow => atm == null ? false : CatchingUp ? flowAfter : timeSource == Source.Real && (timeSynced || timeReturning) ? savedFlow : atm.timeFlows;
+    /// <summary>Set the game's clock while the scene follows the real time (it shows when switched to game time).</summary>
+    public void SetGameClock(float hour, bool flow) { savedTime = Mathf.Repeat(hour, 24f); savedFlow = flow; timeSynced = timeSource == Source.Real; timeReturning = false; }
+    public DateTime GameDate { get { return gameStart.AddDays(gameDays); } set { gameStart = value.Date; gameDays = 0; lastHour = -1; } }
+    public void AddGameDays(int days) { gameDays += days; }
+    public static float RealHoursNow => RealHours();
+
     bool Travelling => (timeSynced || timeReturning) && Time.realtimeSinceStartup - tweenStart < transitionSeconds;
     // from tweenFrom toward `target` the short way round the clock (never more than 12 hours), slow-fast-slow
     float Tween(float target, float now)
@@ -185,7 +250,7 @@ public class DotMapClock : MonoBehaviour
     // what the face shows right now
     void Reading(out int hour, out int minute, out int second, out DateTime date)
     {
-        bool sceneTime = atm != null && (timeSource == Source.Game || (Application.isPlaying && syncScene && Travelling));
+        bool sceneTime = atm != null && (timeSource == Source.Game || CatchingUp || (Application.isPlaying && syncScene && Travelling));
         if (!sceneTime)
         {
             var n = DateTime.Now; hour = n.Hour; minute = n.Minute; second = n.Second; date = n.Date;

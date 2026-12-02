@@ -118,7 +118,7 @@ static class DotMapSetup
         Directory.CreateDirectory(LayersDir);
         foreach (var name in new[] { "layer_terrain_native.png", "layer_terrain_sunless_native.png", "layer_roads_native.png", "layer_roads_sunless_native.png",
                                      "layer_objects_atlas.png", "layer_objects.csv", "layer_roads.csv",
-                                     "layer_objects_occ.png", "layer_terrain_occ.png", "layer_lights.csv",
+                                     "layer_objects_occ.png", "layer_terrain_occ.png", "layer_lights.csv", "layer_villages.csv",
                                      "lake_map_lights_1x.png", "cloud_tile_512.png", "lake_map_water_mask_1x.png" })
         {
             string f = Path.Combine(dir, name);

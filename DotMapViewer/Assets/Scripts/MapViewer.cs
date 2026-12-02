@@ -17,6 +17,10 @@ public class MapViewer : MonoBehaviour
     public int index;
     int zoomIndex = -1;          // -1 = fit to screen
     Vector2 pan;
+    Vector2 moveFrom, moveTo; float moveStart, moveDur;
+    /// <summary>Glide the camera to this world point (the status window's places); a drag stops it. It stays inside the
+    /// map's edges like any pan.</summary>
+    public void MoveTo(Vector2 world, float seconds = 0.8f) { moveFrom = pan; moveTo = world; moveStart = Time.realtimeSinceStartup; moveDur = Mathf.Max(0.01f, seconds); }
     bool showHelp = false;   // developer text (status and keys): hidden by default, H shows it
     SpriteRenderer sr;
     readonly List<Sprite> maps = new List<Sprite>();
@@ -124,7 +128,55 @@ public class MapViewer : MonoBehaviour
     public bool IsGenerating => job != null;
     /// <summary>The background build's last finished step (for a progress line), "" when none runs.</summary>
     public string GenerationStage => job != null ? job.Stage : "";
-    DotMapUnity.Job job; float jobStart; bool jobGpuOnly;
+    DotMapUnity.Job job; float jobStart; bool jobGpuOnly; string jobKeepDir;
+
+    // ---- the map the app made, kept on the device (user choice: the app opens again as it was left) ----
+    public static string SavedMapDir => System.IO.Path.Combine(Application.persistentDataPath, "saved_map");
+    /// <summary>The map on screen came from the saved files (or was just made and saved).</summary>
+    public bool HasSavedMap { get; private set; }
+    // the files of a finished build become the saved map (the old one goes)
+    void KeepSaved()
+    {
+        if (jobKeepDir == null) return;
+        try
+        {
+            if (!System.IO.File.Exists(System.IO.Path.Combine(jobKeepDir, "layer_objects.csv"))) return;
+            if (System.IO.Directory.Exists(SavedMapDir)) System.IO.Directory.Delete(SavedMapDir, true);
+            System.IO.Directory.Move(jobKeepDir, SavedMapDir); HasSavedMap = true;
+        }
+        catch (System.Exception ex) { Debug.LogWarning("DotMap: the map was not kept: " + ex.Message); }
+        jobKeepDir = null;
+    }
+    /// <summary>Show the saved map (Play mode): its pictures and tables as they were written when it was made. False
+    /// when there is none (or it can't be read).</summary>
+    public bool LoadSavedMap()
+    {
+        string dir = SavedMapDir;
+        if (job != null || !System.IO.File.Exists(System.IO.Path.Combine(dir, "layer_objects.csv"))) return false;
+        var r = new DotMapUnity.Result { textures = new Dictionary<string, Texture2D>(), texts = new Dictionary<string, string>(), summary = "saved" };
+        try
+        {
+            foreach (var f in System.IO.Directory.GetFiles(dir))
+            {
+                string name = System.IO.Path.GetFileName(f);
+                if (name.EndsWith(".csv", System.StringComparison.Ordinal)) { r.texts[name] = System.IO.File.ReadAllText(f); continue; }
+                if (!name.EndsWith(".png", System.StringComparison.Ordinal)) continue;
+                var t = new Texture2D(2, 2, TextureFormat.RGBA32, false) { name = System.IO.Path.GetFileNameWithoutExtension(name) };
+                if (!t.LoadImage(System.IO.File.ReadAllBytes(f))) { Destroy(t); throw new System.IO.IOException("cannot read " + name); }
+                t.filterMode = FilterMode.Point; t.wrapMode = TextureWrapMode.Clamp;
+                r.textures[name] = t;
+            }
+            ApplyGenerated(r);
+            DotMapUnity.DropCpuCopies(generatedObjects.OfType<Texture2D>());   // as after a build: the scene has read what it needs
+            HasSavedMap = true; genStatus = "saved map";
+            return true;
+        }
+        catch (System.Exception ex)
+        {
+            foreach (var t in r.textures.Values) if (t != null) Destroy(t);
+            Debug.LogWarning("DotMap: the saved map could not be shown: " + ex.Message); return false;
+        }
+    }
 
     public void GenerateWith(DotMapUnity.Options o)
     {
@@ -142,7 +194,11 @@ public class MapViewer : MonoBehaviour
                 // in the background: clock, camera, people and weather keep going; Update picks the result up
                 // the app's map lives on the GPU: only the pictures the scene build reads stay readable, until it is built
                 jobGpuOnly = keep == DotMapUnity.AppOutputs;
-                job = DotMapUnity.GenerateAsync(runtimeOptions, keep, jobGpuOnly ? DotMapUnity.CpuNeeded : null); jobStart = Time.realtimeSinceStartup;
+                // the app keeps the map it makes as files too (written as it is made, swapped in when it is done), so the
+                // next start shows it again at once, as it was (user choice), without making it anew
+                jobKeepDir = jobGpuOnly ? SavedMapDir + "_new" : null;
+                if (jobKeepDir != null) { try { if (System.IO.Directory.Exists(jobKeepDir)) System.IO.Directory.Delete(jobKeepDir, true); } catch (System.Exception) { jobKeepDir = null; } }
+                job = DotMapUnity.GenerateAsync(runtimeOptions, keep, jobGpuOnly ? DotMapUnity.CpuNeeded : null, jobKeepDir); jobStart = Time.realtimeSinceStartup;
                 genStatus = "만드는 중…";
                 return;
             }
@@ -157,6 +213,7 @@ public class MapViewer : MonoBehaviour
         var j = job; job = null;
         if (j.error != null) { genStatus = "생성 실패: " + j.error.Message; if (!(j.error is System.OperationCanceledException)) Debug.LogException(j.error); return; }
         lastSeconds = (float)j.result.seconds;
+        KeepSaved();
         try
         {
             ApplyGenerated(j.result);
@@ -276,6 +333,12 @@ public class MapViewer : MonoBehaviour
     }
 
     bool wasPlaying;
+    // the app opens on the map it showed last (user choice): a map made with MAKE MAP is read back from its saved files
+    // before the first frame, so the built-in map never shows in between
+    void Start()
+    {
+        if (Application.isPlaying && PlayerPrefs.GetInt("dm_prefs", 0) == 1 && PlayerPrefs.GetInt("dm_made", 0) == 1) LoadSavedMap();
+    }
     void Update()
     {
         PollJob();
@@ -400,6 +463,11 @@ public class MapViewer : MonoBehaviour
         if (Application.isPlaying && GetComponent<DotMapMusic>() == null) gameObject.AddComponent<DotMapMusic>();   // background music by weather and hour
         if (Application.isPlaying && userCanMove) Pinch();
         int z = Zoom;
+        if (moveDur > 0)   // a glide to a place (MoveTo), slow-fast-slow
+        {
+            float p = Mathf.Clamp01((Time.realtimeSinceStartup - moveStart) / moveDur), e = p * p * (3f - 2f * p);
+            pan = Vector2.Lerp(moveFrom, moveTo, e); if (p >= 1f) moveDur = 0;
+        }
         ClampPan(z);
         cam.orthographic = true;
         cam.orthographicSize = Screen.height / (2f * z);
@@ -462,7 +530,7 @@ public class MapViewer : MonoBehaviour
             else { lastPress = now; lastPressAt = e.mousePosition; }
         }
         else if (e.type == EventType.ScrollWheel && userCanMove) { StepZoom(e.delta.y < 0 ? 1 : -1); e.Use(); }
-        else if (e.type == EventType.MouseDrag && e.button == 0 && userCanMove) { int z = Zoom; pan.x -= e.delta.x / z; pan.y += e.delta.y / z; e.Use(); }
+        else if (e.type == EventType.MouseDrag && e.button == 0 && userCanMove) { moveDur = 0; int z = Zoom; pan.x -= e.delta.x / z; pan.y += e.delta.y / z; e.Use(); }
 
         if (!showHelp) return;   // the app's face is the clock; the developer text shows on H
         string name = maps.Count > 0 ? maps[index].name : "(Assets/Resources/Maps 가 비어 있어요)";

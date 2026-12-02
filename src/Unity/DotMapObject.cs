@@ -11,6 +11,7 @@ public class DotMapObject : MonoBehaviour
     public int order;          // the generator's draw order (kept by z inside a row)
     public int row;            // foot row, top to bottom (sortingOrder = row * 2 + 2; the odd numbers between are for walkers)
     public Vector2 foot;
+    public int village;        // the village it belongs to (1-based, DotMapVillage.number); -1 = the castle's (the houses outside its gate); 0 = none
 
     // box on the map as generated (native px) and where in it the object stands; atlas box of its pixels
     [HideInInspector] public Vector2Int boxSize, footInBox, atlasPos;
