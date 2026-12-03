@@ -115,15 +115,6 @@ public partial class DotMapWalkers
         vs.Sort((a, b) => (a.centre - home).sqrMagnitude.CompareTo((b.centre - home).sqrMagnitude));
         // at night only those it can reach with two hours left before sunrise (the walk over land about 1.3 times the
         // straight way, an hour's start); the button's raid by day goes anyway
-        if (NightNow())
-        {
-            float left = Mathf.Repeat(DotMapAtmosphere.ModelSunrise - atmosphere.SunHour, 24f);
-            System.Func<DotMapVillage, bool> inTime = p => 1f + Vector2.Distance(home, p.centre) * 1.3f / (monsterSpeed * 1.2f * 0.9f) * HoursPerSecond() / Mathf.Max(0.01f, Pace()) + 2f <= left;
-            bool hadVillages = vs.Count > 0;
-            vs.RemoveAll(p => !inTime(p));
-            if (hadVillages && vs.Count == 0) return false;   // (villages left but none near enough tonight: not the castle, no raid)
-            if (castle != null && !inTime(castle)) castle = null;
-        }
         var target = vs.Count > 0 ? vs[Random.Range(0, Mathf.Min(3, vs.Count))] : castle;
         if (target == null) return false;
         var band = new Band { area = group[0].area, target = target, phase = RaidPhase.March, atNight = NightNow() };
@@ -141,6 +132,13 @@ public partial class DotMapWalkers
         bands.Add(band);
         if (target.kind == DotMapVillage.Kind.Castle) BeginFight(band);   // (the last stand: all out at once, user choice)
         return true;
+    }
+    // how far a ruin's band has to go to the nearest village still standing (straight)
+    float NearestVillageWay(Vector3 area)
+    {
+        float best = float.MaxValue; var home = new Vector2(area.x, area.y);
+        foreach (var p in Places()) if (p.kind == DotMapVillage.Kind.Village && p.HouseCount > 0 && Standing(p)) best = Mathf.Min(best, Vector2.Distance(home, p.centre));
+        return best == float.MaxValue ? 0f : best;
     }
     bool NightNow() { if (atmosphere == null) return false; float h = atmosphere.SunHour; return h >= DotMapAtmosphere.ModelSunset || h < DotMapAtmosphere.ModelSunrise; }
 
@@ -362,9 +360,8 @@ public partial class DotMapWalkers
             int left = 0; foreach (var m in b.members) if (m.state == MState.Raid) left++;
             if (left == 0) { EndBand(b); return; }
         }
-        // sunrise: those still on their way give up; a fight going on is fought out, up to an hour and a half more
-        if (dawn && b.phase == RaidPhase.Fight) { b.dawnClock += hours; if (b.dawnClock > 1.5f) EndBand(b); }
-        else if (dawn || b.clock > 14f) EndBand(b);
+        // sunrise: every monster goes (user choice), those on their way and those fighting alike
+        if (dawn || b.clock > 14f) EndBand(b);   // (sunrise: they go, user choice - a fight going on ends there too)
     }
     // along its own way, forward or back; true at the end
     bool FollowPath(Monster m, float dist, bool back)
@@ -388,7 +385,8 @@ public partial class DotMapWalkers
         m.state = MState.Hidden; m.pos = m.home; m.band = null; m.timer = Random.Range(0f, 4f); m.go.SetActive(false);
         m.linger = false; m.arrived = false; m.sr.enabled = true; if (m.glow != null) m.glow.enabled = true;
     }
-    void StartLinger(Monster m) { m.linger = true; m.foe = null; m.bld = null; m.fadeDelay = Random.Range(0f, 0.5f); m.fadeT = 0; m.timer = Random.Range(0f, 2f); m.wandering = false; }
+    void StartLinger(Monster m) { m.linger = true; m.foe = null; m.bld = null; m.fadeDelay = Random.Range(0f, 0.15f);   // (at sunrise, one a little after the other: within some 10 game minutes)
+        m.fadeT = 0; m.timer = Random.Range(0f, 2f); m.wandering = false; }
     // about the village it fought in: on dry open ground within its reach, pausing now and then; never toward the castle
     void Linger(Monster m, DotMapVillage v, float dt)
     {
@@ -1024,6 +1022,8 @@ public partial class DotMapWalkers
             {
                 var groups = MonsterGroups();
                 for (int i = groups.Count - 1; i > 0; i--) { int j = Random.Range(0, i + 1); var t = groups[i]; groups[i] = groups[j]; groups[j] = t; }
+                // (the bands with the longest way to a village set out first, so a far village is reached with the night still young; user: far villages are raided too)
+                groups.Sort((x, y) => NearestVillageWay(y[0].area).CompareTo(NearestVillageWay(x[0].area)));
                 float at = Random.Range(0f, 0.5f);
                 foreach (var g in groups) if (g.Count > 0 && Random.value < raidChance) { pending.Add(new Pending { area = g[0].area, hours = at }); at += Random.Range(raidGap.x, raidGap.y); }
             }
