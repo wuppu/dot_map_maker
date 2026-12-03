@@ -51,7 +51,7 @@ public class DotMapAppUI : MonoBehaviour
         pTimeSrc = I("timeSrc", 0); pFlow = I("flow", 0) == 1; pHour = Mathf.Repeat(F("hour", 12f), 24f); dayLen = F("dayLen", 120f); pSun = I("sun", 1);
         pWeatherSrc = I("weatherSrc", 0); pSky = Mathf.Clamp(I("sky", 0), 0, 4); snowSettles = I("settle", 0) == 1;
         randomWeather = I("auto", 0) == 1; randomWeatherSeconds = F("every", randomWeatherSeconds); effects = I("effects", 1) == 1;
-        walkersOn = I("people", 1) == 1; monstersOn = I("monsters", 1) == 1; capIndex = Mathf.Clamp(I("outside", capIndex), 0, CapSteps.Length - 1);
+        walkersOn = I("people", 1) == 1; monstersOn = I("monsters", 1) == 1; attackOn = I("attack", 0) == 1; capIndex = Mathf.Clamp(I("outside", capIndex), 0, CapSteps.Length - 1);
         idleSeconds = F("idle", idleSeconds); pTexels = I("texels", 2); pMusic = I("music", 1); pVolume = Mathf.Clamp01(F("volume", 0.6f));
         fps = I("fps", 0); keepAwake = I("awake", 1) == 1;
         long.TryParse(PlayerPrefs.GetString("dm_at", "0"), out pAt); long.TryParse(PlayerPrefs.GetString("dm_gameDate", "0"), out pGameDate);
@@ -81,7 +81,8 @@ public class DotMapAppUI : MonoBehaviour
             // flow and weather (a new map keeps those itself)
             if (hasPrefs && !atmLoaded)
             {
-                atm.timeOfDay = pHour; atm.timeFlows = pFlow; atm.weather = (DotMapAtmosphere.Weather)pSky; atmLoaded = true;
+                atm.timeOfDay = pHour; atm.timeFlows = pFlow; atm.weather = (DotMapAtmosphere.Weather)pSky; atm.snowCover = PlayerPrefs.GetFloat("dm_snowCover", 0f); atmLoaded = true;
+                float wl = PlayerPrefs.GetFloat("dm_wxLeft", -1f); if (wl >= 0) nextWeather = Time.realtimeSinceStartup + wl;
                 if (coldPending && clock != null) clock.Hold(pHour, clock.timeSource == DotMapClock.Source.Game ? pFlow : pGameFlow);   // waits at the hour it was left
             }
             if (hasPrefs || lastAtm != null) { atm.dayLengthSeconds = dayLen; atm.effectsOn = effects; }
@@ -139,14 +140,14 @@ public class DotMapAppUI : MonoBehaviour
         var atm = Atm;
         if (atm != null)
         {
-            dayLen = atm.dayLengthSeconds; effects = atm.effectsOn; I("sky", (int)atm.weather);
+            dayLen = atm.dayLengthSeconds; effects = atm.effectsOn; I("sky", (int)atm.weather); F("snowCover", atm.snowCover);   // (the snow lying, too)
             // (while it waits to catch up the scene's hour and flow are held: the saved ones stay)
             if (!coldPending) { F("hour", atm.timeOfDay); I("flow", (clock != null && clock.timeSource == DotMapClock.Source.Game ? clock.GameFlow : atm.timeFlows) ? 1 : 0); }
         }
         F("dayLen", dayLen); I("effects", effects ? 1 : 0);
         if (clock != null) { I("timeSrc", clock.timeSource == DotMapClock.Source.Game ? 1 : 0); I("weatherSrc", clock.weatherSource == DotMapClock.Source.Game ? 1 : 0); I("sun", clock.realSun ? 1 : 0); }
-        I("settle", snowSettles ? 1 : 0); I("auto", randomWeather ? 1 : 0); F("every", randomWeatherSeconds);
-        I("people", walkersOn ? 1 : 0); I("monsters", monstersOn ? 1 : 0); I("outside", capIndex); F("idle", idleSeconds);
+        I("settle", snowSettles ? 1 : 0); I("auto", randomWeather ? 1 : 0); F("every", randomWeatherSeconds); F("wxLeft", nextWeather > 0 ? Mathf.Max(0f, nextWeather - Time.realtimeSinceStartup) : -1f);   // (how long till the weather changes)
+        I("people", walkersOn ? 1 : 0); I("monsters", monstersOn ? 1 : 0); I("attack", attackOn ? 1 : 0); I("outside", capIndex); F("idle", idleSeconds);
         if (PixelCam() != null) I("texels", PixelCam().texelsPerMapPixel);
         if (Music() != null) { I("music", Music().musicOn ? 1 : 0); F("volume", Music().volume); }
         I("fps", fps); I("awake", keepAwake ? 1 : 0);
@@ -255,12 +256,14 @@ public class DotMapAppUI : MonoBehaviour
     // people on/off survives a new map (its walkers component is new)
     bool walkersOn = true; DotMapWalkers appliedTo; bool appliedOn;
     bool monstersOn = true;   // the ruin's ghosts and skeletons (settings MORE > MONSTERS), kept across new maps
+    bool attackOn = false;    // raids (user choice): on, each ruin's band every night; off, one night in ten (settings MORE > ATTACK)
     void ApplyWalkers()
     {
         var atm = Atm; var wk = atm != null ? atm.GetComponent<DotMapWalkers>() : null;
         if (wk == null) return;
         wk.maxOutside = CapSteps[capIndex];
         wk.monsters = monstersOn;   // off: they go at once; on again: they come back to their ruins
+        wk.raidChance = attackOn ? 1f : 0.1f;
         if (wk == appliedTo && walkersOn == appliedOn) return;
         if (walkersOn) wk.everyHouse = true; else { wk.everyHouse = false; wk.count = 0; }
         appliedTo = wk; appliedOn = walkersOn;
@@ -303,6 +306,7 @@ public class DotMapAppUI : MonoBehaviour
         if (phase == Phase.Settings) Settings(e);
         else if (phase == Phase.Places) Places(e);
         DrawInfo(s, e);
+        DrawRaid(s, e);
         DrawGear(s, e);
         DrawMenu(s, e);
     }
@@ -455,6 +459,23 @@ public class DotMapAppUI : MonoBehaviour
         else if (click) { ClosePlaces(); e.Use(); }   // a tap outside closes it
     }
 
+    DotMapWalkers RaidWalkers() { return Atm != null ? Atm.GetComponent<DotMapWalkers>() : null; }
+    // while the monsters are on a raid: a small line at the top (MARCH ON / FIGHT AT / RETREAT FROM and the village)
+    void DrawRaid(int s, Event e)
+    {
+        if (e.type != EventType.Repaint || phase != Phase.Explore || clock == null || !clock.HasLetters) return;
+        var w = RaidWalkers(); if (w == null || !w.RaidActive) return;
+        string t = w.RaidStatus; if (t.Length == 0) return;
+        var safe = Screen.safeArea; float safeTop = Screen.height - (safe.y + safe.height);
+        int sc = Mathf.Max(1, s / 2) + 1;
+        float tw = DotMapClock.PixelTextWidth(t, sc);
+        var plate = new Rect(Mathf.Round(safe.x + (safe.width - tw) / 2f - 5 * sc), safeTop + 6 * s, Mathf.Round(tw + 10 * sc), 16 * sc);
+        var keep = GUI.color;
+        GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.8f); GUI.DrawTexture(plate, Texture2D.whiteTexture);
+        GUI.color = new Color(1f, 0.72f, 0.6f, 1f); clock.PixelText(t, plate.x + 5 * sc, plate.y + 3 * sc, sc);
+        GUI.color = keep;
+    }
+
     // the chosen place's plate at the bottom: its name, what it is, its buildings by kind and its people by job
     void DrawInfo(int s, Event e)
     {
@@ -481,7 +502,7 @@ public class DotMapAppUI : MonoBehaviour
         int monsters = -1; string ml = "";
         if (wk != null && wk.monsters && p.kind == DotMapVillage.Kind.Village && p.ruined)
         {
-            var mk = wk.MonsterKinds(); monsters = 0; foreach (int c in mk) monsters += c;
+            var mk = wk.MonsterKindsIn(p); monsters = 0; foreach (int c in mk) monsters += c;
             for (int j = 0; j < mk.Length; j++) if (mk[j] > 0) ml += (ml.Length > 0 ? "  " : "") + DotMapWalkers.MonsterNames[j] + " " + mk[j];
         }
         int sc = Mathf.Max(1, Mathf.Min(s, Mathf.FloorToInt(safe.width * 0.94f / 200f))), ts = Mathf.Max(1, sc / 2);
@@ -640,8 +661,10 @@ public class DotMapAppUI : MonoBehaviour
         {
             R("TIME", () => clock != null && clock.timeSource == DotMapClock.Source.Game ? "GAME" : "REAL", () => { if (clock != null) clock.timeSource = clock.timeSource == DotMapClock.Source.Real ? DotMapClock.Source.Game : DotMapClock.Source.Real; })
                 .H("REAL: YOUR CLOCK   GAME: MAP TIME (FLOW HOUR DAY)"),
-            R("FLOW", () => Atm != null ? OnOff(Atm.timeFlows) : "-", () => { if (Atm != null) Atm.timeFlows = !Atm.timeFlows; }, on: GameTime)
-                .H("GAME TIME RUNS OR STOPS"),
+            // (the game clock's own flow: a catch-up or the real clock holds the scene's, so it goes through the clock; user: it would not toggle)
+            R("FLOW", () => Atm == null ? "-" : OnOff(clock != null ? clock.GameFlow : Atm.timeFlows),
+              () => { if (Atm == null) return; if (clock != null) clock.SetGameFlow(!clock.GameFlow); else Atm.timeFlows = !Atm.timeFlows; })
+                .H("GAME TIME RUNS OR STOPS (WITH TIME REAL IT SHOWS IN GAME TIME)"),
             R("HOUR", () => Atm != null ? Mathf.FloorToInt(Atm.timeOfDay).ToString("00") + ":" + Mathf.FloorToInt(Atm.timeOfDay % 1f * 60f).ToString("00") : "-", null,
               () => { if (Atm != null) Atm.timeOfDay = Mathf.Repeat(Mathf.Floor(Atm.timeOfDay) - 1f, 24f); }, () => { if (Atm != null) Atm.timeOfDay = Mathf.Repeat(Mathf.Floor(Atm.timeOfDay) + 1f, 24f); }, GameTime)
                 .H("GAME HOUR (- + ONE HOUR)  EVENING: LIGHTS ON  NIGHT: PEOPLE GO HOME"),
@@ -676,6 +699,8 @@ public class DotMapAppUI : MonoBehaviour
                 .H("MOST PEOPLE OUT AT ONCE  HOMEBODIES STAY IN FIRST"),
             R("MONSTERS", () => OnOff(monstersOn), () => monstersOn = !monstersOn)
                 .H("GHOSTS AND SKELETONS THAT HAUNT THE RUIN AT NIGHT"),
+            R("ATTACK", () => OnOff(attackOn), () => attackOn = !attackOn, on: () => monstersOn)
+                .H("ON: EVERY RUIN RAIDS EVERY NIGHT  OFF: EACH RUIN ONE NIGHT IN TEN"),
             R("CLOCK", () => Mathf.RoundToInt(idleSeconds) + "S", null, () => idleSeconds = Step(IdleSteps, idleSeconds, -1), () => idleSeconds = Step(IdleSteps, idleSeconds, 1))
                 .H("CLOCK COMES BACK AFTER THIS LONG WITHOUT A TOUCH"),
             R("PIXELS", () => PixelCam() != null && PixelCam().texelsPerMapPixel >= 2 ? "SHARP" : "LIGHT", () => { var pc = PixelCam(); if (pc != null) pc.texelsPerMapPixel = pc.texelsPerMapPixel >= 2 ? 1 : 2; })
@@ -865,7 +890,8 @@ public class DotMapAppUI : MonoBehaviour
                     if (!click)
                     {
                         string v = row.value();
-                        if (helpRow == row) { GUI.color = new Color(1f, 1f, 1f, 0.1f); GUI.DrawTexture(new Rect(colX - 2 * sc, y - 2 * sc, (LabelW + 6) * sc, (RowH + 4) * sc), Texture2D.whiteTexture); }
+                        // the chosen name on a plate just around its letters (user choice: as wide as the name, the same room each side)
+                        if (helpRow == row) { GUI.color = new Color(1f, 1f, 1f, 0.1f); GUI.DrawTexture(new Rect(colX - 2 * sc, y - 2 * sc, DotMapClock.PixelTextWidth(row.label, sc) + 4 * sc, (RowH + 4) * sc), Texture2D.whiteTexture); }
                         GUI.color = new Color(1f, 1f, 1f, helpRow == row ? 1f : on ? 0.62f : 0.25f); clock.PixelText(row.label, colX, y, sc);
                         GUI.color = new Color(1f, 1f, 1f, on ? 1f : 0.3f); clock.PixelText(v, valueRight - DotMapClock.PixelTextWidth(v, sc), y, sc);
                         // - and + on small plates, so they read as buttons

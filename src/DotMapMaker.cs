@@ -888,19 +888,56 @@ public static class DotMapMaker
         var rs = new Random(NoiseSalt * 7 + 31);
         foreach (var v in vc)
         {
-            int sz = v[2], ns = sz == 0 ? (rs.NextDouble() < 0.4 ? 1 : 0) : sz == 1 ? 1 : sz == 2 ? 2 : sz == 5 ? 4 : 3;
-            int first = rs.Next(3);
-            for (int f = 0; f < ns; f++)
+            // which (user choice: every village from medium up has an inn, the bigger the more): small maybe one of the
+            // three; medium an inn; large 2 inns and a smithy or chapel; xlarge 2 inns, a smithy and a chapel; xxlarge 3
+            // inns and both; huge 4 inns and both. The inns go first, so a crowded village still gets its inn.
+            int sz = v[2];
+            var fams = new List<int>();
+            if (sz == 0) { if (rs.NextDouble() < 0.4) fams.Add(rs.Next(3)); }
+            else
             {
-                string nm = SpecialFamilies[(first + f) % 3][rs.Next(4)];
-                for (int tries = 0; tries < 300; tries++)
+                int inns = sz == 1 ? 1 : sz == 2 ? 2 : sz == 3 ? 2 : sz == 4 ? 3 : 4;
+                for (int k = 0; k < inns; k++) fams.Add(0);
+                if (sz == 2) fams.Add(1 + rs.Next(2));
+                else if (sz >= 3) { fams.Add(1); fams.Add(2); }
+            }
+            foreach (int fam in fams)
+            {
+                string nm = SpecialFamilies[fam][rs.Next(4)];
+                bool put = false;
+                for (int tries = 0; tries < 300 && !put; tries++)
                 {
-                    int x = v[0] + (int)((rs.NextDouble() - 0.5) * spX[sz] * 0.8), y = v[1] + (int)((rs.NextDouble() - 0.5) * spY[sz] * 0.8);
+                    double spread = 0.8 + tries / 300.0 * 0.6;   // (out a little further as the tries go: the middle may be full)
+                    int x = v[0] + (int)((rs.NextDouble() - 0.5) * spX[sz] * spread), y = v[1] + (int)((rs.NextDouble() - 0.5) * spY[sz] * spread);
                     if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
                     if (x < cx0 + 16 || x > cx1 - 16 || y < cy0 + 24 || y > cy1 - 8 || InManorGrounds(x, y)) continue;
                     bool clash = false; foreach (var b in genB) if (HousesOverlap(nm, x, y, (string)b[0], (int)b[2], (int)b[3])) { clash = true; break; }
                     if (clash || HouseNearWater(nm, x, y, HouseShoreGap)) continue;
-                    genB.Add(new object[]{ nm, 0, x, y, true }); genBsz.Add(sz); genBv.Add(v); break;   // true: a landmark (layer group special)
+                    genB.Add(new object[]{ nm, 0, x, y, true }); genBsz.Add(sz); genBv.Add(v); put = true;   // true: a landmark (layer group special)
+                }
+                // an inn with no room of its own: one of the village's houses becomes it (the nearest the middle where an
+                // inn design keeps every house rule), so every village from medium up has its inns
+                if (put || fam != 0) continue;
+                var order = new List<int>();
+                for (int j = 0; j < genB.Count; j++) if (genBv[j] == v && genB[j].Length == 4) order.Add(j);
+                // nearest the middle first, ties by list order (an insertion sort: no List.Sort in the core)
+                for (int a = 1; a < order.Count; a++)
+                {
+                    int j0 = order[a], dj = DistSq0(genB[j0], v), b = a - 1;
+                    while (b >= 0 && DistSq0(genB[order[b]], v) > dj) { order[b + 1] = order[b]; b--; }
+                    order[b + 1] = j0;
+                }
+                foreach (int j in order)
+                {
+                    int x = (int)genB[j][2], y = (int)genB[j][3];
+                    for (int d = 0; d < 4 && !put; d++)
+                    {
+                        string inn = SpecialFamilies[0][d];
+                        bool clash = false; for (int k = 0; k < genB.Count && !clash; k++) if (k != j && HousesOverlap(inn, x, y, (string)genB[k][0], (int)genB[k][2], (int)genB[k][3])) clash = true;
+                        if (clash || HouseNearWater(inn, x, y, HouseShoreGap)) continue;
+                        genB[j] = new object[]{ inn, 0, x, y, true }; put = true;
+                    }
+                    if (put) break;
                 }
             }
             // a boathouse where the village meets the water: dry foot, water a few px in front of it
@@ -1950,6 +1987,7 @@ public static class DotMapMaker
         new[]{ "buildings/lakeside_boathouse", "buildings/lvx_lakeside_boathouse_jetty", "buildings/lvx_lakeside_boathouse_slipway", "buildings/lvx_lakeside_boathouse_loft_annex" },
     };
     static readonly string[] LampNames = { "lamps/lvx_lamp_timber_off", "lamps/lvx_lamp_stone_column_off", "lamps/lvx_lamp_ornate_iron_off", "lamps/lvx_lamp_twin_lantern_off" };
+    static int DistSq0(object[] b, int[] v) { int dx = (int)b[2] - v[0], dy = (int)b[3] - v[1]; return dx * dx + dy * dy; }
     static int SpecialFamily(string name)   // 0 inn, 1 smithy, 2 chapel, 3 boathouse, -1 not special
     {
         if (name.IndexOf("thatched_inn", StringComparison.Ordinal) >= 0) return 0;

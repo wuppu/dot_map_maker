@@ -215,6 +215,15 @@ public class DotMapClock : MonoBehaviour
     /// <summary>The game's own clock (its hour and flow), also while the scene shows the real time.</summary>
     public float GameHour => atm == null ? 12f : timeSource == Source.Real && (timeSynced || timeReturning) ? savedTime : atm.timeOfDay;
     public bool GameFlow => atm == null ? false : CatchingUp ? flowAfter : timeSource == Source.Real && (timeSynced || timeReturning) ? savedFlow : atm.timeFlows;
+    /// <summary>Start or stop the game's own time, whatever holds it right now: a catch-up (it flows or not once it lands),
+    /// the real clock (it shows when switched to game time), or the scene itself.</summary>
+    public void SetGameFlow(bool flow)
+    {
+        if (atm == null) return;
+        if (CatchingUp) flowAfter = flow;
+        else if (timeSource == Source.Real && (timeSynced || timeReturning)) savedFlow = flow;
+        else atm.timeFlows = flow;
+    }
     /// <summary>Set the game's clock while the scene follows the real time (it shows when switched to game time).</summary>
     public void SetGameClock(float hour, bool flow) { savedTime = Mathf.Repeat(hour, 24f); savedFlow = flow; timeSynced = timeSource == Source.Real; timeReturning = false; }
     public DateTime GameDate { get { return gameStart.AddDays(gameDays); } set { gameStart = value.Date; gameDays = 0; lastHour = -1; } }

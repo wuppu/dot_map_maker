@@ -149,6 +149,8 @@ public class DotMapLights : MonoBehaviour
     // Every night is drawn anew (user choice: not the same houses dark every night): `night` moves on each time the light
     // hour passes noon, and with it which houses stay lit all night, each house's bedtime and its waking hour.
     int night; float lastSunHour = -1f;
+    /// <summary>Tonight's draw (which houses stay lit, bedtimes, waking hours): kept with the game (DotMapWalkers.SaveState).</summary>
+    public int NightNumber { get { return night; } set { night = value; PickNight(); } }
     float Num(Src s, float a, float b, float c) { return Mathf.Repeat(Mathf.Sin(s.order * a + b + night * 7.31f) * c, 1f); }
     float HouseNumber(Src s) { return Num(s, 12.9898f, 4.1f, 43758.5453f); }
     // the houses that keep a light all night: exactly stayLitShare of them (the lowest numbers tonight), so the small hours
@@ -174,6 +176,10 @@ public class DotMapLights : MonoBehaviour
     DotMapWalkers walkers;
     bool WantsDark(Src s, float h)
     {
+        // a ruin (a village fallen to the monsters) and the house of the dead stay dark for good (user choice)
+        if (s.obj != null && s.obj.group == "ruin") return true;
+        if (walkers == null) walkers = atmosphere.GetComponent<DotMapWalkers>();
+        if (walkers != null && walkers.IsClosed(s.obj)) return true;
         if (!lateNightOff) return false;
         bool wet = atmosphere.RainNow > 0.5f || atmosphere.SnowNow > 0.5f;
         // the manor (user choice): always on time - lit at sunset, all night, never waiting for anyone
@@ -214,6 +220,9 @@ public class DotMapLights : MonoBehaviour
     }
     void StepNight()
     {
+        // a ruin (a village fallen to the monsters) gives no light at all, its inn, smithy, chapel and boathouse too (user
+        // choice): one goes dark per pass, as the houses do
+        foreach (var s in emitting) if (s.obj != null && s.obj.group == "ruin" && !dark.Contains(s.order)) { SetLit(s, false); return; }
         if (houses.Count == 0 || atmosphere == null) return;
         float h = atmosphere.SunHour;
         if (lastSunHour >= 0f && lastSunHour < 12f && h >= 12f && h < 18f) { night++; PickNight(); }   // a new day: tonight is drawn anew

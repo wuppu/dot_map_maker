@@ -15,31 +15,42 @@ public partial class DotMapWalkers
 
     readonly List<Vector2> ruinDoors = new List<Vector2>();
     Vector2 ruinCentre; float ruinRadius;   // the ruined village: the middle of its buildings' feet, out past the last one
-    bool InRuin(Vector2 p) { return ruinDoors.Count > 0 && (p - ruinCentre).sqrMagnitude < ruinRadius * ruinRadius; }
+    // every ruin on the map (x, y, radius): the generator's and the villages that fell to the monsters (DotMapWalkers.Raid)
+    readonly List<Vector3> ruinAreas = new List<Vector3>();
+    bool InRuin(Vector2 p) { foreach (var a in ruinAreas) if ((p - new Vector2(a.x, a.y)).sqrMagnitude < a.z * a.z) return true; return false; }
 
     void FindRuins(List<DotMapObject> objs)
     {
         ruinDoors.Clear(); Vector2 sum = Vector2.zero;
         foreach (var o in objs) if (o.kind == "building" && o.group == "ruin") { ruinDoors.Add(o.foot + new Vector2(0, -1)); sum += o.foot; }
+        ruinAreas.Clear();
         if (ruinDoors.Count == 0) return;
         ruinCentre = sum / ruinDoors.Count; float far = 0;
         foreach (var d in ruinDoors) far = Mathf.Max(far, Vector2.Distance(d, ruinCentre));
         ruinRadius = Mathf.Max(25f, far + 15f);
+        ruinAreas.Add(new Vector3(ruinCentre.x, ruinCentre.y, ruinRadius));
     }
     // a road's cost on the people's map: its length, many times over inside the ruin
     float EdgeCost(int e)
     {
         float len = EdgeLength(e);
-        if (ruinDoors.Count == 0) return len;
+        if (DangerCosts && (InDanger(nodes[edges[e][0]]) || InDanger(nodes[edges[e][1]]))) return len * Mathf.Max(1f, dangerCost);   // (a fight, a ruin at night: DotMapWalkers.Danger)
+        if (ruinAreas.Count == 0) return len;
         return InRuin(nodes[edges[e][0]]) || InRuin(nodes[edges[e][1]]) ? len * Mathf.Max(1f, ruinAvoid) : len;
     }
 
-    enum MState { Hidden, Moving, Pausing, Returning }
+    enum MState { Hidden, Moving, Pausing, Returning, Raid, Dead }   // Raid: with the band (DotMapWalkers.Raid); Dead: gone (the base ruin's: back by day)
     class Monster
     {
         public GameObject go; public Transform t; public SpriteRenderer sr, glow; public int kind;   // 0 purple, 1 white
         public Vector2 home, pos, target; public MState state = MState.Hidden; public float timer, anim, dusk, dawn; public bool left;
+        public Vector3 area;   // the ruin it roams (x, y, radius)
+        public int hp = 3; public Walker foe; public DotMapObject bld; public float burn;   // in a raid
+        public List<Vector2> path; public int step; public float delay, pace = 1f; public Band band; public bool arrived;   // its own way there
+        public bool linger, wandering; public float fadeDelay, fadeT; public int foeSaved = -1; public Vector2 spot; public bool hasSpot, atSpot;   // its own place in the village it raids
+        public readonly List<Vector2> hop = new List<Vector2>(); public Vector2 hopGoal; public float stuckT; public readonly HashSet<DotMapObject> noReach = new HashSet<DotMapObject>();   // its way round the water; what it found it cannot reach   // the fight decided: about the village till sunrise, then fading out
     }
+    bool monstersMade, wasMonsterNight;   // the first ones made (one per ruin building); later ones come from the villages that fall
     readonly List<Monster> monsterList = new List<Monster>();
     Sprite[][] monsterFrames; FigureSize monsterSize; Material glowPurple, glowWhite;
 
@@ -52,21 +63,39 @@ public partial class DotMapWalkers
 
     void StepMonsters(float dt)
     {
-        if (!monsters || ruinDoors.Count == 0) { if (monsterList.Count > 0) RemoveMonsters(); return; }
-        if (monsterList.Count > 0 && monsterSize != size) RemoveMonsters();
-        if (monsterList.Count == 0)
-            foreach (var d in ruinDoors)
-            {
-                var m = MakeMonster(monsterList.Count, monsterList.Count % 2); m.home = d; m.pos = d;
-                m.dusk = Random.Range(0f, 1f); m.dawn = Random.Range(0f, 1f); m.timer = Random.Range(0f, 4f);
-                monsterList.Add(m);
-            }
+        if (!monsters) { if (monsterList.Count > 0) { RemoveMonsters(); monstersMade = false; } return; }
+        if (monsterList.Count > 0 && monsterSize != size) { RemoveMonsters(); monstersMade = false; }
+        if (!monstersMade)
+        {
+            monstersMade = true;
+            foreach (var d in ruinDoors) SpawnMonster(d, new Vector3(ruinCentre.x, ruinCentre.y, ruinRadius));
+        }
+        RaidNightCheck(dt * HoursPerSecond() / Mathf.Max(0.01f, Pace()));
+        // dusk: the dead of a village that fell before today rise as its monsters (user choice: the next time it grows dark)
+        bool nightNow = NightNow();
+        if (nightNow && !wasMonsterNight) RiseFallenDead();
+        wasMonsterNight = nightNow;
         foreach (var m in monsterList) StepMonster(m, dt);
+    }
+
+    void SpawnMonster(Vector2 home, Vector3 area)
+    {
+        // a home on the water (a boathouse's jetty): the nearest dry ground beside it
+        if (wet(home)) { bool found = false; for (int rr = 1; rr <= 8 && !found; rr++) for (int k = 0; k < 16 && !found; k++) { var p = home + new Vector2(Mathf.Round(Mathf.Cos(k * 0.3927f) * rr), Mathf.Round(Mathf.Sin(k * 0.3927f) * rr)); if (!wet(p)) { home = p; found = true; } } }
+        var m = MakeMonster(monsterList.Count, monsterList.Count % 2); m.home = home; m.pos = home; m.area = area;
+        m.dusk = Random.Range(0f, 1f); m.dawn = Random.Range(0f, 1f); m.timer = Random.Range(0f, 4f); m.hp = startHp;
+        monsterList.Add(m);
     }
 
     void StepMonster(Monster m, float dt)
     {
         bool night = MonsterNight(m);
+        if (m.state == MState.Raid) return;   // the band moves it (RaidTick)
+        if (m.state == MState.Dead)   // gone for good (user choice; BuryMonsters takes it away); the base ruin's rise again by day
+        {
+            if (IsBaseMonster(m) && !NightNow()) { m.state = MState.Hidden; m.hp = startHp; m.pos = m.home; m.timer = Random.Range(0f, 4f); }
+            return;
+        }
         switch (m.state)
         {
             case MState.Hidden:
@@ -93,7 +122,13 @@ public partial class DotMapWalkers
             }
             else
             {
-                m.pos += d / len * step;
+                var next = m.pos + d / len * step;
+                if (wet(next) && !wet(m.pos))   // water in the way: home out of sight (going back), or wait and try elsewhere
+                {
+                    if (m.state == MState.Returning) { m.pos = m.home; m.state = MState.Hidden; m.timer = Random.Range(0f, 4f); m.go.SetActive(false); return; }
+                    m.state = MState.Pausing; m.timer = Random.Range(1f, 3f); PlaceMonster(m, false); return;
+                }
+                m.pos = next;
                 if (Mathf.Abs(d.x) > 0.01f) m.left = d.x < 0;
                 m.anim += dt * monsterSpeed / 2f;
             }
@@ -107,10 +142,12 @@ public partial class DotMapWalkers
     {
         for (int k = 0; k < 20; k++)
         {
-            var r = Random.insideUnitCircle * ruinRadius * 0.9f;
-            var p = new Vector2(Mathf.Round(ruinCentre.x + r.x), Mathf.Round(ruinCentre.y + r.y));
+            var r = Random.insideUnitCircle * m.area.z * 0.9f;
+            var p = new Vector2(Mathf.Round(m.area.x + r.x), Mathf.Round(m.area.y + r.y));
             if (Mathf.Abs(p.x) > mapW / 2f - 6f || Mathf.Abs(p.y) > mapH / 2f - 6f) continue;   // not at the map's edge
             if ((p - m.pos).sqrMagnitude < 9f || wet(p) || Covered(p) || !DryLine(m.pos, p)) continue;
+            bool byCastle = false; if (!CastleFallen()) foreach (var c in castleRects) if (p.x > c.x - 30 && p.x < c.z + 30 && p.y > c.y - 30 && p.y < c.w + 30) byCastle = true;
+            if (byCastle) continue;   // (never by the castle: a ruin next to it is roamed only on its far side)
             m.target = p; m.state = MState.Moving; return;
         }
         m.state = MState.Pausing; m.timer = Random.Range(1f, 3f);
@@ -184,39 +221,58 @@ public partial class DotMapWalkers
 
     void RemoveMonsters()
     {
+        bands.Clear();
         foreach (var m in monsterList) if (m.go != null) { if (Application.isPlaying) Destroy(m.go); else DestroyImmediate(m.go); }
         monsterList.Clear();
     }
     // kept with the people (SaveState / LoadState): one line each, in the order of their ruins
     void SaveMonsters(System.Text.StringBuilder sb)
     {
-        if (monsterList.Count == 0) return;
+        if (!monstersMade) return;   // (an empty list is kept too: every monster dead stays so)
         sb.Append("monsters ").Append(monsterList.Count).Append('\n');
         foreach (var m in monsterList)
-            sb.Append(m.kind).Append(' ').Append((int)m.state).Append(' ').Append(Num(m.pos.x)).Append(' ').Append(Num(m.pos.y)).Append(' ')
-              .Append(Num(m.target.x)).Append(' ').Append(Num(m.target.y)).Append(' ').Append(Num(m.timer)).Append(' ').Append(Num(m.anim)).Append(' ')
-              .Append(Num(m.dusk)).Append(' ').Append(Num(m.dawn)).Append(' ').Append(m.left ? 1 : 0).Append('\n');
+        {
+            var st = m.state;
+            sb.Append(m.kind).Append(' ').Append((int)st).Append(' ').Append(Num(m.pos.x)).Append(' ').Append(Num(m.pos.y)).Append(' ')
+              .Append(Num(st == MState.Returning ? m.home.x : m.target.x)).Append(' ').Append(Num(st == MState.Returning ? m.home.y : m.target.y)).Append(' ').Append(Num(m.timer)).Append(' ').Append(Num(m.anim)).Append(' ')
+              .Append(Num(m.dusk)).Append(' ').Append(Num(m.dawn)).Append(' ').Append(m.left ? 1 : 0).Append(' ')
+              .Append(Num(m.home.x)).Append(' ').Append(Num(m.home.y)).Append(' ').Append(Num(m.area.x)).Append(' ').Append(Num(m.area.y)).Append(' ').Append(Num(m.area.z)).Append(' ').Append(m.hp);
+            SaveMonsterRaid(sb, m);   // (its band, its way, its foe, its fire: DotMapWalkers.Raid)
+            sb.Append('\n');
+        }
     }
-    bool LoadMonsters(List<string[]> rows)
+    bool LoadMonsters(List<string[]> rows, List<string[]> bandRows)
     {
-        if (!monsters || rows.Count != ruinDoors.Count) return false;
-        RemoveMonsters();
+        bool v2 = rows.Count > 0 && rows[0].Length >= 17;   // (home and area kept; older saves: one per ruin building, in order)
+        if (!monsters || (!v2 && rows.Count != ruinDoors.Count)) return false;
+        RemoveMonsters(); monstersMade = true; LoadBands(bandRows);
         for (int i = 0; i < rows.Count; i++)
         {
             var f = rows[i];
-            var m = MakeMonster(i, Mathf.Clamp(int.Parse(f[0]), 0, 1)); m.home = ruinDoors[i];
-            m.state = (MState)Mathf.Clamp(int.Parse(f[1]), 0, 3);
+            var m = MakeMonster(i, Mathf.Clamp(int.Parse(f[0]), 0, 1));
+            if (v2) { m.home = new Vector2(Flt(f[11]), Flt(f[12])); m.area = new Vector3(Flt(f[13]), Flt(f[14]), Flt(f[15])); m.hp = int.Parse(f[16]); }
+            else { m.home = ruinDoors[i]; m.area = new Vector3(ruinCentre.x, ruinCentre.y, ruinRadius); m.hp = startHp; }
+            m.state = (MState)Mathf.Clamp(int.Parse(f[1]), 0, 5);
+            if (m.state == MState.Raid && !LoadMonsterRaid(m, f)) m.state = MState.Returning;   // (an older save: it heads home)
             m.pos = new Vector2(Flt(f[2]), Flt(f[3])); m.target = new Vector2(Flt(f[4]), Flt(f[5]));
             m.timer = Flt(f[6]); m.anim = Flt(f[7]); m.dusk = Flt(f[8]); m.dawn = Flt(f[9]); m.left = f[10] == "1";
-            if (m.state != MState.Hidden) { m.go.SetActive(true); PlaceMonster(m, m.state == MState.Moving || m.state == MState.Returning); }
+            if (m.state != MState.Hidden && m.state != MState.Dead && !(m.state == MState.Raid && m.delay > 0)) { m.go.SetActive(true); PlaceMonster(m, m.state == MState.Moving || m.state == MState.Returning || m.state == MState.Raid); }
             monsterList.Add(m);
         }
         return true;
     }
-    public int MonsterCount => monsterList.Count;
+    public int MonsterCount { get { int n = 0; foreach (var m in monsterList) if (m.state != MState.Dead) n++; return n; } }
     /// <summary>The monsters' kinds (user choice): the purple ones are ghosts, the white ones skeletons.</summary>
     public static readonly string[] MonsterNames = { "GHOST", "SKELETON" };
     /// <summary>How many monsters of each kind (MonsterNames order) haunt the ruin.</summary>
-    public int[] MonsterKinds() { var c = new int[MonsterNames.Length]; foreach (var m in monsterList) c[Mathf.Clamp(m.kind, 0, c.Length - 1)]++; return c; }
-    public int MonstersOut { get { int n = 0; foreach (var m in monsterList) if (m.state != MState.Hidden) n++; return n; } }
+    public int[] MonsterKinds() { var c = new int[MonsterNames.Length]; foreach (var m in monsterList) if (m.state != MState.Dead) c[Mathf.Clamp(m.kind, 0, c.Length - 1)]++; return c; }
+    /// <summary>How many monsters of each kind call this place's ruin home (MonsterNames order).</summary>
+    public int[] MonsterKindsIn(DotMapVillage p)
+    {
+        var c = new int[MonsterNames.Length]; if (p == null) return c;
+        float r = Mathf.Max(25f, p.radius + 20f);
+        foreach (var m in monsterList) if (m.state != MState.Dead && (m.home - p.centre).sqrMagnitude <= r * r) c[Mathf.Clamp(m.kind, 0, c.Length - 1)]++;
+        return c;
+    }
+    public int MonstersOut { get { int n = 0; foreach (var m in monsterList) if (m.state != MState.Hidden && m.state != MState.Dead) n++; return n; } }
 }

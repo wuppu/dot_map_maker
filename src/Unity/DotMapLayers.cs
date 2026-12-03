@@ -33,6 +33,14 @@ public static class DotMapLayers
         public string villagesCsv;                                              // layer_villages.csv: the places' names (optional)
     }
 
+    // an object's foot and kind for the Atmosphere shader, in its vertex colour (DotMapRuins turns whole objects by their
+    // foot): r, g = the foot / the map size, b = 0.8 building, 0.4 tree, 0 else
+    public static Color32 FootColor(Entry e, int mapW, int mapH)
+    {
+        byte k = e.kind == "building" ? (byte)204 : e.kind == "tree" ? (byte)102 : (byte)0;
+        return new Color32((byte)Mathf.Clamp(Mathf.RoundToInt(e.footX * 255f / Mathf.Max(1, mapW)), 0, 255), (byte)Mathf.Clamp(Mathf.RoundToInt(e.footY * 255f / Mathf.Max(1, mapH)), 0, 255), k, 255);
+    }
+
     public static List<Entry> ParseCsv(string csv)
     {
         var list = new List<Entry>();
@@ -149,7 +157,9 @@ public static class DotMapLayers
             }
             var mesh = new Mesh { name = "trees row " + run[0].row, hideFlags = HideFlags.DontSave };
             if (v.Length > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-            mesh.vertices = v; mesh.uv = uv; mesh.triangles = tri;   // triangles draw in this order: later trees on top
+            var vc = new Color32[run.Count * 4];   // each tree's foot and kind for the Atmosphere shader (FootColor)
+            for (int i = 0; i < run.Count; i++) { var fc = FootColor(run[i], mapW, mapH); vc[i * 4] = vc[i * 4 + 1] = vc[i * 4 + 2] = vc[i * 4 + 3] = fc; }
+            mesh.vertices = v; mesh.uv = uv; mesh.colors32 = vc; mesh.triangles = tri;   // triangles draw in this order: later trees on top
             mesh.UploadMeshData(true);
             treeData.meshes.Add(mesh);
             var go = new GameObject("trees_" + run[0].order.ToString("00000") + "_x" + run.Count);
@@ -177,6 +187,7 @@ public static class DotMapLayers
                 var group = Parent(e, out var place);
                 var sp = Sprite.Create(L.atlas, AtlasRect(e, L.atlas.height), Vector2.zero, 1f, 0, SpriteMeshType.FullRect);
                 var sr = NewSprite(group, ObjectName(e), sp, row * 2 + 2, material);
+                if (material != null) sr.color = FootColor(e, mapW, mapH);   // (the Atmosphere shader reads its foot and kind from it and never shows it; plain sprites would be tinted)
                 var pos = BoxPosition(e, mapW, mapH); pos.z = -e.order * 1e-5f;   // same row: the later object is drawn on top
                 sr.transform.localPosition = pos;
                 var info = sr.gameObject.AddComponent<DotMapObject>();
@@ -223,6 +234,7 @@ public static class DotMapLayers
             var atm = root.AddComponent<DotMapAtmosphere>();
             atm.cloudTile = L.cloudTile; atm.waterMask = L.waterMask; atm.lightMap = L.lightMap;
             atm.mapSize = new Vector2(mapW, mapH);
+            root.AddComponent<DotMapRuins>();   // villages that fall to the monsters turn to ruin (the shader's Ruined)
             // live lights: recomputed in Unity when objects move (falls back to the baked light map without the data)
             if (L.lightsCsv != null && L.objectsOcc != null && L.objectsOcc.isReadable)
             {
