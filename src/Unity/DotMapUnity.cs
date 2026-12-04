@@ -158,6 +158,11 @@ public static class DotMapUnity
         t.Apply(false, true);
     }
 
+    // the worker's stack. The core has no recursion (its fills and searches keep their own stacks; a 4x map built fine
+    // with 1 MB). Mono's first collection after a thread starts stopped every thread for a time that grows fast with
+    // the stack's size (measured: 4 MB none, 16 MB 90 ms, 32 MB 300 ms, 64 MB 1-2 s): with 64 MB every MAKE MAP
+    // stopped the app for about a second just after it began
+    internal static int WorkerStack = 4 << 20;
     public static Job GenerateAsync(Options o, Func<string, bool> keep, Func<string, bool> stayReadable = null, string keepDir = null)
     {
         if (Running != null) throw new InvalidOperationException("A map is being made in the background already");
@@ -176,7 +181,7 @@ public static class DotMapUnity
                 DotMapMaker.ReleaseState(); DotMapMaker.Images = null; DotMapMaker.Previews = true; DotMapMaker.OnStage = null;
                 lock (runLock) { job.workerDone = true; if (job.cancelled && Running == job) Running = null; }
             }
-        }, 64 * 1024 * 1024) { IsBackground = true, Name = "DotMap generator" };   // a big stack: flood fills and searches on a 4x map
+        }, WorkerStack) { IsBackground = true, Name = "DotMap generator" };
         Running = job;
         job.thread.Start();
         if (Application.isPlaying)

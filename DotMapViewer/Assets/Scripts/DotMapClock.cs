@@ -391,6 +391,7 @@ public class DotMapClock : MonoBehaviour
     void UpdateUI()
     {
         bool on = show && tex.Count > 0 && alpha > 0.005f && BuildFace();
+        if (uiCanvas != null && uiNodes.Count == 0 && uiRoot != null && uiRoot.childCount > 0) { DropCanvas(); }   // (its draws forgotten: made anew)
         if (uiCanvas == null) { if (!on) return; MakeCanvas(); }
         if (uiCanvas.enabled != on) uiCanvas.enabled = on;
         if (!on) return;
@@ -422,9 +423,18 @@ public class DotMapClock : MonoBehaviour
     {
         t.anchoredPosition = new Vector2(x, -y); t.sizeDelta = new Vector2(w, h);   // (GUI coordinates: y down from the top)
     }
+    const string UIName = "DotMapClock UI";
     void MakeCanvas()
     {
-        var go = new GameObject("DotMapClock UI") { hideFlags = HideFlags.DontSave };
+        // a face left from before (a script reload in Play mode forgets the canvas but keeps it on screen, frozen: two
+        // clocks over each other) goes first
+        for (int i = transform.childCount - 1; i >= 0; i--)
+        {
+            var c = transform.GetChild(i);
+            if (c.name == UIName) { c.gameObject.SetActive(false); Destroy(c.gameObject); }
+        }
+        uiNodes.Clear(); uiImages.Clear(); uiMasks.Clear(); uiHash = 0;
+        var go = new GameObject(UIName) { hideFlags = HideFlags.DontSave };
         go.transform.SetParent(transform, false);
         uiCanvas = go.AddComponent<Canvas>(); uiCanvas.renderMode = RenderMode.ScreenSpaceOverlay; uiCanvas.pixelPerfect = true; uiCanvas.sortingOrder = 0;   // (the settings' IMGUI draws over it)
         var scaler = go.AddComponent<CanvasScaler>(); scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize; scaler.scaleFactor = 1;   // one canvas unit = one screen pixel
@@ -442,6 +452,11 @@ public class DotMapClock : MonoBehaviour
         uiNodes.Add(rt); uiImages.Add(raw); uiMasks.Add(mask);
     }
     static void TopLeft(RectTransform t) { t.anchorMin = t.anchorMax = new Vector2(0, 1); t.pivot = new Vector2(0, 1); }
+    void DropCanvas()
+    {
+        uiCanvas.gameObject.SetActive(false); Destroy(uiCanvas.gameObject); uiCanvas = null; uiGroup = null; uiRoot = null;
+        uiNodes.Clear(); uiImages.Clear(); uiMasks.Clear(); uiHash = 0;
+    }
     void OnDisable() { if (uiCanvas != null) uiCanvas.enabled = false; }
     void OnDestroy()
     {
