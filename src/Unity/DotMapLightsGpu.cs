@@ -88,7 +88,7 @@ public class DotMapLightsGpu : System.IDisposable
     }
 
     // ---- stamps: per kind of source, two texels per pixel it can reach ----
-    // texel 0: rgb = the band (3 bits) for 0..7 tree pixels in the way; a = 1 lit at all, 2 anything to pass (past1), 4 past the facade (pastK0)
+    // texel 0: rgb = the band (3 bits) for 0..7 tree pixels in the way; a = 1 lit at all, 2 anything to pass (past1), 4 past the facade (pastK0), 8 traced from the exit (fromExit)
     // texel 1: the same bands where the pixel is building (a window's own wall below it: x 0.3)
     class Stamp { public int dx0, dy0, dx1, dy1; public Color32[] px; public int ax, ay; }
     readonly Dictionary<string, Stamp> stamps = new Dictionary<string, Stamp>();
@@ -110,8 +110,8 @@ public class DotMapLightsGpu : System.IDisposable
         {
             int i = (dy - s.dy0) * sw + (dx - s.dx0) * 2;
             if (dx == 0 && dy == 0) { s.px[i] = s.px[i + 1] = new Color32(255, 255, 255, 1); continue; }   // (the window itself: the shader writes 1)
-            if (!DotMapMaker.WindowCone(dx, dy, fx, fy, k0, out double v, out bool wall, out bool past1, out bool pastK0)) continue;
-            int flags = 1 | (past1 ? 2 : 0) | (pastK0 ? 4 : 0);
+            if (!DotMapMaker.WindowCone(dx, dy, fx, fy, k0, out double v, out bool wall, out bool past1, out bool pastK0, out bool fromExit)) continue;
+            int flags = 1 | (past1 ? 2 : 0) | (pastK0 ? 4 : 0) | (fromExit ? 8 : 0);
             s.px[i] = Table(v * strength, flags);                                     // (the order of ComputeLightMap: wall, strength, pass)
             s.px[i + 1] = wall ? Table(v * 0.3 * strength, flags) : s.px[i];
         }

@@ -12,7 +12,7 @@ The generator expects a folder like `packs/lakeside_village_8dir/` with:
 
 Names used by the generator:
 
-- buildings: `central_keep`, `island_tower`, `cottage_front`, `cottage_angled`, `warehouse`, `sawmill_repaired`, `sawmill_damaged`, `coastal_outbuilding`
+- buildings: `central_keep`, `island_tower`, `cottage_front`, `cottage_angled`, `warehouse`, `sawmill_repaired`, `sawmill_damaged` (no longer used), `coastal_outbuilding`
 - special buildings (random layout), four designs per family:
   - inn: `thatched_inn`, `lvx_thatched_inn_low_eaves`, `lvx_thatched_inn_crosswing`, `lvx_thatched_inn_loft`
   - smithy: `village_smithy`, `lvx_village_smithy_forge_wing`, `lvx_village_smithy_courtyard`, `lvx_village_smithy_high_flue`

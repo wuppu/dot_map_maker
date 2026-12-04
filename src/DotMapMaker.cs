@@ -607,7 +607,6 @@ public static class DotMapMaker
         else if (name.EndsWith("cottage_angled", StringComparison.Ordinal)) { hw = 14; up = 14; down = 6; }
         else if (name.EndsWith("cottage_front", StringComparison.Ordinal)) { hw = 11; up = 12; down = 6; }
         else if (name.EndsWith("warehouse", StringComparison.Ordinal)) { hw = 16; up = 18; down = 8; }
-        else if (name.Contains("sawmill")) { hw = 15; up = 18; down = 10; }
         else if (name.EndsWith("island_tower", StringComparison.Ordinal)) { hw = 10; up = 22; down = 4; }
         else if (name.EndsWith("central_keep", StringComparison.Ordinal)) { hw = 18; up = 26; down = 12; }
         else if (SpecialFamily(name) >= 0 || name.StartsWith("lamps/", StringComparison.Ordinal) || name == MineName || name.StartsWith("buildings/castle_", StringComparison.Ordinal)) AutoBox(name, out hw, out up, out down);
@@ -839,7 +838,7 @@ public static class DotMapMaker
         }
         var genBsz = new List<int>();   // village size of each genB house (for clearing the road through big villages)
         var genBv = new List<int[]>();  // village (x, y, size) of each genB house (for facing)
-        string[] names = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/sawmill_repaired", "buildings/coastal_outbuilding" };
+        string[] names = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/warehouse", "buildings/coastal_outbuilding" };   // (the sawmills are no longer used, user choice)
         foreach (var v in vc)
         {
             int sz = v[2], n = hMin[sz] + r.Next(hRange[sz]), placed = 0;
@@ -1255,6 +1254,7 @@ public static class DotMapMaker
         for (int i = 0; i < Trees.Length; i++) Array.Copy(TreesStart[i], Trees[i], Trees[i].Length);
         Array.Copy(RoofStart, Roof, Roof.Length);
         if (sprCacheDir != PackDir) { sprCache.Clear(); autoBox.Clear(); sprCacheDir = PackDir; }   // sprites only change with the pack
+        windowTables.Clear(); windowFaceMaps.Clear(); wallWindows.Clear(); hiddenAuto.Clear(); windowFacingFix = null; hiddenFix = null;   // the window facings: the pack's file read again
     }
 
     // Let go of a build's big per-pixel arrays and lists once its files are written, so a host that builds many maps
@@ -1370,17 +1370,17 @@ public static class DotMapMaker
             AddB("buildings/cottage_front", 0, 30, 140); AddB("buildings/cottage_angled", 45, 56, 152); AddB("buildings/cottage_front", 0, 80, 158);
             // lakeside village (bottom-left): tight cluster along the path down to the shore
             int[][] vil = { new[]{ 118, 286 }, new[]{ 132, 298 }, new[]{ 150, 290 }, new[]{ 168, 300 }, new[]{ 144, 272 }, new[]{ 162, 262 }, new[]{ 180, 276 }, new[]{ 196, 292 }, new[]{ 186, 256 }, new[]{ 210, 268 }, new[]{ 104, 300 }, new[]{ 224, 290 } };
-            string[] vn = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/cottage_angled", "buildings/sawmill_repaired", "buildings/cottage_front", "buildings/cottage_front", "buildings/cottage_angled", "buildings/coastal_outbuilding", "buildings/cottage_front" };
+            string[] vn = { "buildings/cottage_front", "buildings/cottage_angled", "buildings/cottage_front", "buildings/warehouse", "buildings/cottage_front", "buildings/cottage_angled", "buildings/warehouse", "buildings/cottage_front", "buildings/cottage_front", "buildings/cottage_angled", "buildings/coastal_outbuilding", "buildings/cottage_front" };
             for (int k = 0; k < vil.Length; k++) AddB(vn[k], (k % 4 == 1) ? 315 : 0, vil[k][0], vil[k][1]);
             AddB("buildings/island_tower", 0, 578, 48); AddB("buildings/coastal_outbuilding", 0, 594, 52);
-            AddB("buildings/cottage_front", 0, 598, 262); AddB("buildings/sawmill_damaged", 45, 620, 248); AddB("buildings/cottage_angled", 0, 588, 300); AddB("buildings/cottage_front", 0, 612, 292);
+            AddB("buildings/cottage_front", 0, 598, 262); AddB("buildings/warehouse", 45, 620, 248); AddB("buildings/cottage_angled", 0, 588, 300); AddB("buildings/cottage_front", 0, 612, 292);
             // hamlets in the extended area
             int[][] north = { new[]{ 340, -110 }, new[]{ 362, -100 }, new[]{ 384, -112 }, new[]{ 318, -96 }, new[]{ 404, -96 } };
             foreach (var v in north) AddB(Hash(v[0], v[1], 3) < 0.5 ? "buildings/cottage_front" : "buildings/cottage_angled", 0, v[0], v[1]);
             AddB("buildings/island_tower", 0, 455, -120);
             int[][] southE = { new[]{ 430, 452 }, new[]{ 452, 462 }, new[]{ 476, 450 }, new[]{ 444, 476 }, new[]{ 470, 480 }, new[]{ 498, 468 } };
             foreach (var v in southE) AddB(Hash(v[0], v[1], 4) < 0.6 ? "buildings/cottage_front" : "buildings/warehouse", 0, v[0], v[1]);
-            AddB("buildings/sawmill_repaired", 0, 520, 448);
+            AddB("buildings/warehouse", 0, 520, 448);
             int[][] west = { new[]{ -70, 160 }, new[]{ -50, 172 }, new[]{ -88, 180 } };
             foreach (var v in west) AddB("buildings/cottage_front", 0, v[0], v[1]);
             AddB("buildings/coastal_outbuilding", 0, 700, 350); AddB("buildings/cottage_angled", 45, 724, 330);
@@ -1870,7 +1870,7 @@ public static class DotMapMaker
             }
             px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; objId[ty * W + tx] = curObj; AddSpriteCol(c);
             if (Variant == 7 && isVeg) castleCols.Add(c);   // a withered tree keeps its dry browns
-            if (isBld) { bldCols.Add(c); if (stampRuin || name.StartsWith("buildings/castle_", StringComparison.Ordinal)) castleCols.Add(c); treeMask[ty * W + tx] = false; if (!stampRuin && s.p[sy * s.w + sx] == (name == MineName ? MineDoorCol : WindowCol)) { windows.Add(ty * W + tx); windowAng.Add(name.StartsWith("buildings/castle_", StringComparison.Ordinal) ? 0 : WindowFacing(s, sx, sy, angle)); windowObj.Add(curObj); } }   // the castle's windows all face the front (a side facing lit the open ground between its towers)
+            if (isBld) { bldCols.Add(c); if (stampRuin || name.StartsWith("buildings/castle_", StringComparison.Ordinal)) castleCols.Add(c); treeMask[ty * W + tx] = false; if (!stampRuin && s.p[sy * s.w + sx] == (name == MineName ? MineDoorCol : WindowCol)) { windows.Add(ty * W + tx); windowAng.Add(name.StartsWith("buildings/", StringComparison.Ordinal) ? WindowFaceAt(name, angle, sx, sy) : 0); windowObj.Add(curObj); } }   // the castle's windows all face the front (a side facing lit the open ground between its towers)
             else if (isTree) treeMask[ty * W + tx] = true;
             else if (isLamp)
             {
@@ -1887,23 +1887,29 @@ public static class DotMapMaker
         }
     }
     static List<int[]> bRects = new List<int[]>(); // x0,y0,x1,y1,seed,owner object id,no back light,pack angle
-    // Which way a window pixel shines: out of the wall it sits in, not the building's overall facing (a window on a side
-    // wall used to aim its light into its own walls and roof, which swallowed it). From the window, step through the
-    // sprite down, down-right, down-left, right and left; the way that leaves the building soonest is the wall's outside
-    // (ties in that order). Returned as a pack angle: 0 down, 45 down-right, 315 down-left, 90 right, 270 left.
-    // A window lights along its own wall's facing (user choice: a building stands at one of the 8 pack angles, so its four
-    // walls face that angle, +90, +180 and +270, and so does its light). The walls the camera sees (facing down or
-    // sideways on screen, cos >= 0) are the window's candidates; it takes the one that leaves its sprite soonest from
-    // the window pixel (ties: the order below, its front first). Screen steps per pack angle: 0 = down, 90 = right.
+    // Which way a window pixel shines (returned as a pack angle: 0 down, 45 down-right, 315 down-left). A window lights
+    // along its own wall's facing (user choice: a building stands at one of the 8 pack angles, so its four walls face
+    // that angle, +90, +180 and +270, and so does its light). Only walls facing down the screen (down, down-left,
+    // down-right) are seen: one facing sideways is seen edge on, so a window pixel is never on it (user: a window near a
+    // house's right edge lit the side instead of the front). A building square to the screen therefore always lights
+    // down; on a turned one the front corner (the middle of its sprite's lowest row) parts its down-left wall from its
+    // down-right wall, so a window left of it lights down-left and one right of it down-right (user: a window right of
+    // the corner lit down-left); one right above the corner takes the wall that leaves its sprite soonest.
+    // Screen steps per pack angle: 0 = down, 90 = right.
     static readonly int[] DirDx = { 0, 1, 1, 1, 0, -1, -1, -1 }, DirDy = { 1, 1, 0, -1, -1, -1, 0, 1 };   // angle / 45
     static int WindowFacing(Spr s, int sx, int sy, int angle)
     {
         int a0 = ((angle % 360) + 360) % 360 / 45 * 45;
+        if (a0 % 90 == 0) return 0;   // square to the screen: its front
+        int low = -1; long sumX = 0, cnt = 0;   // the front corner: the lowest row of the sprite
+        for (int y = s.h - 1; y >= 0 && low < 0; y--) for (int x = 0; x < s.w; x++) if (s.p[y * s.w + x] != 0) { low = y; sumX += x; cnt++; }
+        if (cnt > 0 && sx * cnt > sumX) return 45;
+        if (cnt > 0 && sx * cnt < sumX) return 315;
         int best = a0, bestSteps = int.MaxValue;
         foreach (int turn in new[] { 0, 90, 270, 180 })
         {
             int a = (a0 + turn) % 360, d = a / 45;
-            if (DirDy[d] < 0) continue;   // a wall facing away: hidden (its light comes from LightEmitters' hidden walls)
+            if (DirDy[d] <= 0) continue;   // a wall facing sideways or away: not seen (its light comes from LightEmitters' hidden walls)
             int k = 1;
             for (; k <= 16; k++)
             {
@@ -1913,6 +1919,231 @@ public static class DotMapMaker
             if (k < bestSteps) { bestSteps = k; best = a; }
         }
         return best;
+    }
+    // Per window, not per pixel (user choice: every building's 8 views analysed, wrong ones fixed by hand): a window is a
+    // 4-connected group of window pixels in one sprite at one pack angle, numbered in scan order (top row first) by its
+    // first pixel, and all of it lights one way. Automatic: WindowFacing at its first pixel, with the window's middle in
+    // place of the pixel for the side of a turned building's front corner. The pack's window_facing.csv (written and
+    // drawn as a numbered arrow sheet by tools/window_facing.ps1) overrides it per window: building,angle,window,x,y,auto,
+    // facing (x,y = its first pixel, facing a pack angle: 0 down, 45 down-right, 315 down-left). A row whose window is
+    // gone (the sprite changed) is ignored. Read again by each Build (ResetState), so an edit shows on the next map.
+    public const string WindowFacingFile = "window_facing.csv";
+    public sealed class WindowInfo { public string Building; public int Angle, Number, X, Y, Auto, Facing, SpriteW, SpriteH; public List<int> Pixels = new List<int>(); }
+    static Dictionary<string, List<WindowInfo>> windowTables = new Dictionary<string, List<WindowInfo>>();
+    static Dictionary<string, int> windowFacingFix;   // "building|angle|x|y" -> facing, from the pack's file
+    static Dictionary<string, int[]> windowFaceMaps = new Dictionary<string, int[]>();   // "name|angle" -> facing per sprite pixel (-1 none)
+    static void LoadWindowFacingFix()
+    {
+        windowFacingFix = new Dictionary<string, int>();
+        if (PackDir == null) return;
+        string path = System.IO.Path.Combine(PackDir, WindowFacingFile); if (!System.IO.File.Exists(path)) return;
+        foreach (var raw in System.IO.File.ReadAllLines(path))
+        {
+            string line = raw.Trim(); if (line.Length == 0 || line[0] == '#' || line.StartsWith("building", StringComparison.Ordinal)) continue;
+            var f = line.Split(','); if (f.Length < 7) continue;
+            int ang, x, y, face;
+            if (!int.TryParse(f[1].Trim(), out ang) || !int.TryParse(f[3].Trim(), out x) || !int.TryParse(f[4].Trim(), out y) || !int.TryParse(f[6].Trim(), out face)) continue;
+            windowFacingFix[f[0].Trim() + "|" + ang + "|" + x + "|" + y] = ((face % 360) + 360) % 360 / 45 * 45;
+        }
+    }
+    /// <summary>Every window of a building sprite at a pack angle, numbered, with its automatic and its used facing
+    /// (building = the folder name under buildings/, e.g. cottage_front). Needs PackDir.</summary>
+    public static List<WindowInfo> WindowTable(string building, int angle)
+    {
+        string name = "buildings/" + building, key = building + "|" + angle;
+        List<WindowInfo> list;
+        if (windowTables.TryGetValue(key, out list)) return list;
+        if (windowFacingFix == null) LoadWindowFacingFix();
+        list = new List<WindowInfo>();
+        var s = GetSpr(name, angle);
+        int col = name == MineName ? MineDoorCol : WindowCol;
+        bool castle = name.StartsWith("buildings/castle_", StringComparison.Ordinal);
+        var seen = new bool[s.w * s.h]; var q = new Queue<int>();
+        int low = -1; long lowSum = 0, lowCnt = 0;   // a turned building's front corner: the middle of the sprite's lowest row
+        for (int y = s.h - 1; y >= 0 && low < 0; y--) for (int x = 0; x < s.w; x++) if (s.p[y * s.w + x] != 0) { low = y; lowSum += x; lowCnt++; }
+        for (int i0 = 0; i0 < s.w * s.h; i0++)
+        {
+            if (seen[i0] || s.p[i0] != col) continue;
+            var wi = new WindowInfo { Building = building, Angle = angle, Number = list.Count + 1, X = i0 % s.w, Y = i0 / s.w, SpriteW = s.w, SpriteH = s.h };
+            seen[i0] = true; q.Enqueue(i0);
+            while (q.Count > 0)
+            {
+                int i = q.Dequeue(); wi.Pixels.Add(i); int x = i % s.w, y = i / s.w;
+                for (int d = 0; d < 4; d++)
+                {
+                    int xx = x + (d == 0 ? 1 : d == 1 ? -1 : 0), yy = y + (d == 2 ? 1 : d == 3 ? -1 : 0);
+                    if (xx < 0 || yy < 0 || xx >= s.w || yy >= s.h) continue; int j = yy * s.w + xx;
+                    if (!seen[j] && s.p[j] == col) { seen[j] = true; q.Enqueue(j); }
+                }
+            }
+            int a0 = ((angle % 360) + 360) % 360 / 45 * 45;
+            if (castle || a0 % 90 == 0) wi.Auto = 0;   // square to the screen (and the castle's windows): the front
+            else
+            {
+                long sx2 = 0; foreach (int i in wi.Pixels) sx2 += i % s.w;   // the window's middle against the corner
+                long l = sx2 * lowCnt, r = lowSum * wi.Pixels.Count;
+                wi.Auto = lowCnt > 0 && l > r ? 45 : lowCnt > 0 && l < r ? 315 : WindowFacing(s, wi.X, wi.Y, angle);
+            }
+            int fix; wi.Facing = !castle && windowFacingFix.TryGetValue(building + "|" + angle + "|" + wi.X + "|" + wi.Y, out fix) ? fix : wi.Auto;
+            list.Add(wi);
+        }
+        windowTables[key] = list; return list;
+    }
+    // the facing of the window pixel (sx, sy) of a building sprite
+    static int WindowFaceAt(string name, int angle, int sx, int sy)
+    {
+        string key = name + "|" + angle; int[] map;
+        if (!windowFaceMaps.TryGetValue(key, out map))
+        {
+            var s = GetSpr(name, angle); map = new int[s.w * s.h]; for (int i = 0; i < map.Length; i++) map[i] = -1;
+            foreach (var wi in WindowTable(name.Substring("buildings/".Length), angle)) foreach (int i in wi.Pixels) map[i] = wi.Facing;
+            windowFaceMaps[key] = map;
+        }
+        var sp = GetSpr(name, angle); int v = map[sy * sp.w + sx]; return v < 0 ? 0 : v;
+    }
+    // The windows (and doors) of each of a building's four walls as seen while it turns (user choice: a wall hidden in
+    // one view keeps the windows it showed in the others). Wall o (0 front, 90, 180 back, 270) of a building at pack
+    // angle a faces a + o on screen; it is seen in the views where it faces down (square: all of its width, from the
+    // left x0 to the right x1 of the sprite) or down-left / down-right (turned: from the left end to the front corner,
+    // the middle of the lowest row, or from that corner to the right end). Each window: its place t along the wall,
+    // 0..1 from the wall's left end seen from outside (a turn keeps that the same). Per wall the view that shows the
+    // most windows on it, a square one on a tie. null: a picture with fewer than 8 views (the castle's pieces).
+    static Dictionary<string, List<double>[]> wallWindows = new Dictionary<string, List<double>[]>();
+    public static List<double>[] WallWindows(string building)
+    {
+        List<double>[] walls;
+        if (wallWindows.TryGetValue(building, out walls)) return walls;
+        string name = "buildings/" + building;
+        bool all = PackDir != null && name != MineName;
+        for (int a = 0; a < 360 && all; a += 45) all = System.IO.File.Exists(System.IO.Path.Combine(PackDir, name.Replace('/', System.IO.Path.DirectorySeparatorChar), a.ToString("000") + ".png"));
+        if (!all) { wallWindows[building] = null; return null; }
+        walls = new List<double>[4]; for (int k = 0; k < 4; k++) walls[k] = new List<double>();
+        foreach (int a in new[] { 0, 90, 180, 270, 45, 135, 225, 315 })   // square views first: they win a tie
+        {
+            var s = GetSpr(name, a);
+            int x0 = int.MaxValue, x1 = -1, low = -1; long lowSum = 0, lowCnt = 0;
+            for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) if (s.p[y * s.w + x] != 0) { x0 = Math.Min(x0, x); x1 = Math.Max(x1, x); }
+            for (int y = s.h - 1; y >= 0 && low < 0; y--) for (int x = 0; x < s.w; x++) if (s.p[y * s.w + x] != 0) { low = y; lowSum += x; lowCnt++; }
+            if (x1 < 0) continue;
+            double cx = lowCnt > 0 ? (double)lowSum / lowCnt : (x0 + x1) * 0.5;
+            var found = new List<double>[4]; for (int k = 0; k < 4; k++) found[k] = new List<double>();
+            foreach (var wi in WindowTable(building, a))
+            {
+                int f = wi.Facing; if ((f != 0 && f != 45 && f != 315) || ((f - a) % 90 + 90) % 90 != 0) continue;   // only walls facing down the screen are seen
+                long sum = 0; foreach (int i in wi.Pixels) sum += i % s.w;
+                double mx = (double)sum / wi.Pixels.Count, t;
+                if (f == 0) t = (mx - x0) / Math.Max(1, x1 - x0);
+                else if (f == 45) t = (mx - cx) / Math.Max(1.0, x1 - cx);
+                else t = (mx - x0) / Math.Max(1.0, cx - x0);
+                found[((f - a) % 360 + 360) % 360 / 90].Add(Math.Max(0, Math.Min(1, t)));
+            }
+            for (int k = 0; k < 4; k++) if (found[k].Count > walls[k].Count) walls[k] = found[k];
+        }
+        wallWindows[building] = walls; return walls;
+    }
+    // The lights of a building's hidden walls in one view, in sprite px: {x, y, facing} (facing a pack angle on screen:
+    // 90 right, 270 left, 180 up, 135 up-right, 225 up-left). Automatic (user choice: a wall's position and direction
+    // matter, not how many windows it has): one light per hidden wall that showed windows in the other views, at the
+    // middle of their places on it (WallWindows' t), first put on the box edge (square views: the left and right edges
+    // and the top; turned views: the upper-left and upper-right edges of the diamond in the box), then moved along its
+    // direction onto the sprite's outline (the first empty pixel outside the building), so it starts right at the wall.
+    // The pack's hidden_lights.csv (building,angle,x,y,facing; written by tools/window_editor.ps1, where they are set by
+    // hand on the pictures) replaces a view's automatic lights by its own rows (facing -1: that view has none).
+    // null: the picture has fewer than 8 views, its walls are not known.
+    public const string HiddenLightsFile = "hidden_lights.csv";
+    static Dictionary<string, List<int[]>> hiddenFix;   // "building|angle" -> rows {x, y, facing}
+    static Dictionary<string, List<int[]>> hiddenAuto = new Dictionary<string, List<int[]>>();
+    static void LoadHiddenFix()
+    {
+        hiddenFix = new Dictionary<string, List<int[]>>();
+        if (PackDir == null) return;
+        string path = System.IO.Path.Combine(PackDir, HiddenLightsFile); if (!System.IO.File.Exists(path)) return;
+        foreach (var raw in System.IO.File.ReadAllLines(path))
+        {
+            string line = raw.Trim(); if (line.Length == 0 || line[0] == '#' || line.StartsWith("building", StringComparison.Ordinal)) continue;
+            var f = line.Split(','); if (f.Length < 5) continue;
+            int ang, x, y, face;
+            if (!int.TryParse(f[1].Trim(), out ang) || !int.TryParse(f[2].Trim(), out x) || !int.TryParse(f[3].Trim(), out y) || !int.TryParse(f[4].Trim(), out face)) continue;
+            string key = f[0].Trim() + "|" + (((ang % 360) + 360) % 360 / 45 * 45);
+            List<int[]> rows; if (!hiddenFix.TryGetValue(key, out rows)) { rows = new List<int[]>(); hiddenFix[key] = rows; }
+            rows.Add(new[]{ x, y, face < 0 ? -1 : ((face % 360) + 360) % 360 / 45 * 45 });
+        }
+    }
+    /// <summary>The automatic hidden-wall lights of a building view, sprite px {x, y, facing}; null: fewer than 8 views.</summary>
+    public static List<int[]> HiddenLightsAuto(string building, int angle)
+    {
+        int a0 = ((angle % 360) + 360) % 360 / 45 * 45; string key = building + "|" + a0;
+        List<int[]> list;
+        if (hiddenAuto.TryGetValue(key, out list)) return list;
+        var walls = WallWindows(building);
+        if (walls == null) { hiddenAuto[key] = null; return null; }
+        var s = GetSpr("buildings/" + building, a0);
+        int bx0 = int.MaxValue, by0 = int.MaxValue, bx1 = -1, by1 = -1;
+        for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) if (s.p[y * s.w + x] != 0) { bx0 = Math.Min(bx0, x); bx1 = Math.Max(bx1, x); by0 = Math.Min(by0, y); by1 = Math.Max(by1, y); }
+        list = new List<int[]>();
+        if (bx1 >= 0)
+        {
+            int midY = (by0 + by1) / 2 + 1, midX = (bx0 + bx1) / 2;
+            for (int o = 0; o < 360; o += 90)
+            {
+                int f = (a0 + o) % 360;
+                if (f == 0 || f == 45 || f == 315 || walls[o / 90].Count == 0) continue;   // a wall seen in this view (its windows are pixels), or one with none
+                double t = 0; foreach (double v in walls[o / 90]) t += v; t /= walls[o / 90].Count;
+                double u = 0.2 + 0.6 * t;   // t: 0..1 from the wall's left end seen from outside; kept off the corners
+                int x, y;
+                if (f == 90) { x = bx1 + 1; y = midY + (int)NetRound((0.5 - u) * (by1 - by0) * 0.5); }   // front -> back
+                else if (f == 270) { x = bx0 - 1; y = midY + (int)NetRound((u - 0.5) * (by1 - by0) * 0.5); }   // back -> front
+                else if (f == 180) { x = midX + (int)NetRound((0.5 - u) * (bx1 - bx0) * 0.6); y = by0 - 1; }   // right -> left
+                else if (f == 225) { x = (int)NetRound(midX - 1 + (bx0 - midX) * u); y = (int)NetRound(by0 - 1 + (midY - by0) * u); }   // top corner -> left corner
+                else { x = (int)NetRound(bx1 + 1 + (midX - bx1) * u); y = (int)NetRound(midY - 1 + (by0 - midY) * u); }   // 135: right corner -> top corner
+                // onto the outline: out of the building if the point is on it, else in until the next step would be on it
+                int sdx = DirDx[f / 45], sdy = DirDy[f / 45];
+                Func<int, int, bool> on = (xx, yy) => xx >= 0 && yy >= 0 && xx < s.w && yy < s.h && s.p[yy * s.w + xx] != 0;
+                if (on(x, y)) { for (int k = 0; k < 40 && on(x, y); k++) { x += sdx; y += sdy; } }
+                else
+                {
+                    int k = 0; while (k < 40 && !on(x - sdx * (k + 1), y - sdy * (k + 1))) k++;
+                    if (k < 40) { x -= sdx * k; y -= sdy * k; }
+                }
+                list.Add(new[]{ x, y, f });
+            }
+        }
+        hiddenAuto[key] = list; return list;
+    }
+    /// <summary>The hidden-wall lights a building view uses (hand-set if the pack's file has rows for it, else
+    /// automatic), sprite px {x, y, facing}; fixedByHand tells which. null: fewer than 8 views.</summary>
+    public static List<int[]> HiddenLights(string building, int angle, out bool fixedByHand)
+    {
+        if (hiddenFix == null) LoadHiddenFix();
+        int a0 = ((angle % 360) + 360) % 360 / 45 * 45; List<int[]> rows;
+        fixedByHand = hiddenFix.TryGetValue(building + "|" + a0, out rows);
+        if (!fixedByHand) return HiddenLightsAuto(building, a0);
+        var list = new List<int[]>(); foreach (var r in rows) if (r[2] >= 0) list.Add(r);
+        return list;
+    }
+    /// <summary>Forget the window facings and hidden-wall lights read so far (the editor saved new ones).</summary>
+    public static void ReloadWindowData()
+    {
+        windowTables.Clear(); windowFaceMaps.Clear(); wallWindows.Clear(); hiddenAuto.Clear(); windowFacingFix = null; hiddenFix = null;
+    }
+    // A building's hidden-wall lights on the map: the box bx0..by1 is its sprite's opaque box on screen, so sprite px map
+    // to screen by that offset. Each {x, y, dirx, diry, strength}: sideways 0.75, up 0.55, up-left / up-right 0.6 (any
+    // other hand-set facing 0.75). noBack: none up or behind (the castle's front wall). null: fewer than 8 views.
+    public static List<double[]> HiddenWallLights(string building, int angle, int bx0, int by0, int bx1, int by1, bool noBack)
+    {
+        bool byHand; var src = HiddenLights(building, angle, out byHand); if (src == null) return null;
+        var s = GetSpr("buildings/" + building, ((angle % 360) + 360) % 360 / 45 * 45);
+        int sx0 = int.MaxValue, sy0 = int.MaxValue;
+        for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) if (s.p[y * s.w + x] != 0) { sx0 = Math.Min(sx0, x); sy0 = Math.Min(sy0, y); }
+        const double D = 0.70710678118654757;   // 1 / sqrt(2)
+        var list = new List<double[]>();
+        foreach (var r in src)
+        {
+            int f = r[2], d = f / 45; if (noBack && f != 90 && f != 270) continue;
+            double l = DirDx[d] != 0 && DirDy[d] != 0 ? D : 1;
+            list.Add(new double[]{ bx0 - sx0 + r[0], by0 - sy0 + r[1], DirDx[d] * l, DirDy[d] * l, f == 180 ? 0.55 : f == 135 || f == 225 ? 0.6 : 0.75 });
+        }
+        return list;
     }
     // street lamps (random layout): placed along the village roads by GenLayout (name, angle, x, y in core px); their
     // glass pixels (where the ON sprite differs from the OFF one) become round light sources at night
@@ -2502,7 +2733,7 @@ public static class DotMapMaker
     static readonly int MineDoorCol = unchecked((int)0xFF252725); // the mine's lit opening (its #302E29 is the threshold's shadow, which stays dark)
     // Light follows the direction the windows face: a cone thrown onto the ground in front of the wall,
     // fading with distance; the building behind the window gets only a 1px glow. Intensity is stepped (pixel art).
-    public static double LightLen = 13, LightSpread = 0.55;
+    public static double LightLen = 13, LightSpread = 0.55, LightGain = 0.8;   // LightGain: the windows' light around them (user: a little weaker), not the window pixel itself
     // ---- light sources and what blocks them (shared by the bake below and by live lights in a game engine) ----
     // emitter: { kind, x, y, a, dirx, diry, strength, rx0, ry0, rx1, ry1, owner }   (native map px)
     //   kind 0 = a window or door the camera sees: (x, y) is the window pixel, a its facing angle (pack angle, degrees)
@@ -2527,8 +2758,17 @@ public static class DotMapMaker
         {
             int bx0 = r[0], by0 = r[1], bx1 = r[2], by1 = r[3], seed = r[4], owner = r[5];
             int midY = (by0 + by1) / 2 + 1, midX = (bx0 + bx1) / 2;
-            bool turned = (((r[7] % 360) + 360) % 360 / 45) % 2 == 1;
+            int a0 = ((r[7] % 360) + 360) % 360 / 45 * 45;
+            bool turned = (a0 / 45) % 2 == 1;
             const double D = 0.70710678118654757;   // 1 / sqrt(2)
+            string bname = objInfos[owner - 1].name;
+            var hidden = bname.StartsWith("buildings/", StringComparison.Ordinal) ? HiddenWallLights(bname.Substring("buildings/".Length), a0, bx0, by0, bx1, by1, r[6] != 0) : null;
+            if (hidden != null)
+            {
+                foreach (var hl in hidden) list.Add(new double[]{ 1, hl[0], hl[1], 0, hl[2], hl[3], hl[4], bx0, by0, bx1, by1, owner });
+                continue;
+            }
+            // a picture with one view only (the castle's pieces): its hidden walls are not known, some get a light at random
             if (!turned)
             {
                 if (Hash(seed, 1, 301) < 0.75) list.Add(new double[]{ 1, bx0 - 1, midY, 0, -1, 0, 0.75, bx0, by0, bx1, by1, owner });
@@ -2594,13 +2834,13 @@ public static class DotMapMaker
                 {
                     int x = x0 + dx, y = y0 + dy; if (x < 0 || y < 0 || x >= w || y >= h) continue; int j = y * w + x;
                     if (own && occ[j] == 2 && top[j] != owner) continue;   // another object's wall (the castle's other piece): no light
-                    double v; bool wall, past1, pastK0;
-                    if (!WindowCone(dx, dy, fx, fy, k0, out v, out wall, out past1, out pastK0)) continue;
+                    double v; bool wall, past1, pastK0, fromExit;
+                    if (!WindowCone(dx, dy, fx, fy, k0, out v, out wall, out past1, out pastK0, out fromExit)) continue;
                     if (wall && occ[j] == 2) v *= 0.3;              // its own wall (the facade below the window)
                     v *= strength;
                     // something stands between the light and this pixel: past the facade, traced from where the light leaves it
                     if (e[6] > 0.5 && pastK0 && occ[j] == 2) continue;   // own-light windows (the castle's pieces): no light on any other building's wall
-                    if (past1) v *= pastK0 ? (e[6] > 0.5 ? LightPassHigh(occ, w, h, ox, oy, x, y) : LightPass(occ, w, h, ox, oy, x, y, 1)) : (occ[j] == 2 ? 1 : LightPass(occ, w, h, x0, y0, x, y, 3));
+                    if (past1) v *= fromExit ? (e[6] > 0.5 ? LightPassHigh(occ, w, h, ox, oy, x, y) : LightPass(occ, w, h, ox, oy, x, y, 1)) : (occ[j] == 2 ? 1 : LightPass(occ, w, h, x0, y0, x, y, 3));
                     I[j] = Math.Max(I[j], v); // brightest source wins (no blown-out sums)
                 }
             }
@@ -2612,9 +2852,10 @@ public static class DotMapMaker
                 for (int dy = -R0; dy <= R0; dy++) for (int dx = -R0; dx <= R0; dx++)
                 {
                     int x = ex + dx, y = ey + dy; if (x < 0 || y < 0 || x >= w || y >= h) continue;
-                    if (x >= bx0 && x <= bx1 && y >= by0 && y <= by1) continue;            // not on its own building
+                    int j0 = y * w + x; if (occ[j0] == 2 && x >= bx0 && x <= bx1 && y >= by0 && y <= by1) continue;   // not on its own building (the ground in its box is lit)
                     double v; if (!SideCone(dx, dy, fx, fy, len, e[6], out v)) continue;
-                    v *= LightPass(occ, w, h, ex, ey, x, y, 1); if (v <= 0) continue;
+                    int t = LightTrees(occ, w, h, ex, ey, x, y, 1, bx0, by0, bx1, by1); if (t < 0) continue;
+                    v *= PassOf(t); if (v <= 0) continue;
                     int j = y * w + x; I[j] = Math.Max(I[j], v);
                 }
             }
@@ -2639,7 +2880,7 @@ public static class DotMapMaker
     // where the light leaves the facade: step from the window along its facing until the first pixel that is not building
     // (a window high on a tall wall first crosses its own wall; that wall must not swallow the light meant for the ground
     // in front, so the cone is traced from here). The castle is tall (high): up to 48 px of wall; its windows (own) cross
-    // only their own object's wall (the castle's front wall is another object).
+    // only their own object's wall (the castle's front wall is another object). No window crosses another building.
     internal static void WindowExit(byte[] occ, int[] top, int w, int h, int x0, int y0, double fx, double fy, bool high, bool own, int owner, out int k0, out int ox, out int oy)
     {
         k0 = 0; ox = x0; oy = y0;
@@ -2648,21 +2889,23 @@ public static class DotMapMaker
         {
             int xx = x0 + (int)NetRound(fx * k), yy = y0 + (int)NetRound(fy * k);
             if (xx < 0 || yy < 0 || xx >= w || yy >= h) break;
-            ox = xx; oy = yy; k0 = k; if (occ[yy * w + xx] != 2 || (own && top[yy * w + xx] != owner)) break;
+            ox = xx; oy = yy; k0 = k; if (occ[yy * w + xx] != 2 || (top != null && top[yy * w + xx] != owner)) break;   // (another building's wall touching it is not its facade: the light never crosses it)
         }
     }
     // a window's light at (dx, dy) from it, before its own wall (wall: x 0.3 where that pixel is building), its strength and
-    // what stands in between (past1: anything to pass; pastK0: beyond the facade). false: no light there.
-    internal static bool WindowCone(int dx, int dy, double fx, double fy, int k0, out double v, out bool wall, out bool past1, out bool pastK0)
+    // what stands in between (past1: anything to pass; pastK0: beyond the facade; fromExit: traced from where the light
+    // leaves the facade, from its last pixel on: the row where it leaves stayed dark, a gap between a tall house and its
+    // light). false: no light there.
+    internal static bool WindowCone(int dx, int dy, double fx, double fy, int k0, out double v, out bool wall, out bool past1, out bool pastK0, out bool fromExit)
     {
         double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx);
-        v = 0; wall = false; past1 = along > 1; pastK0 = along > k0;
-        if (Math.Max(Math.Abs(dx), Math.Abs(dy)) <= 1) { v = 0.6; return true; }   // glow right around the window
+        v = 0; wall = false; past1 = along > 1; pastK0 = along > k0; fromExit = along > k0 - 1;
+        if (Math.Max(Math.Abs(dx), Math.Abs(dy)) <= 1) { v = 0.6 * LightGain; return true; }   // glow right around the window
         if (along <= 0) return false;                                            // nothing behind the wall
         double half = 1.0 + along * LightSpread; if (lat > half + 0.5) return false;
         // brightness falls off from the facade's foot, not the window: a window high on a wall still lays its bright pool
         // on the ground in front of the building (at most 0.92: only a window pixel itself reaches the lit-window band)
-        v = Math.Min(0.92, 1 - Math.Max(0, along - k0 + 1) / LightLen) * (lat > half - 0.5 ? 0.6 : 1.0);
+        v = Math.Min(0.92, 1 - Math.Max(0, along - k0 + 1) / LightLen) * (lat > half - 0.5 ? 0.6 : 1.0) * LightGain;
         if (v <= 0) return false;
         wall = along < Math.Max(3, k0 + 0.5);
         return true;
@@ -2673,7 +2916,7 @@ public static class DotMapMaker
         v = 0;
         double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx); if (along <= 0) return false;
         double half = 1.0 + along * LightSpread; if (lat > half + 0.5) return false;
-        v = (1 - along / len) * (lat > half - 0.5 ? 0.6 : 1.0) * strength; return v > 0;
+        v = (1 - along / len) * (lat > half - 0.5 ? 0.6 : 1.0) * strength * LightGain; return v > 0;
     }
     // a street lamp's round pool, squashed for the oblique view
     internal static bool LampPool(int dx, int dy, double strength, out double v)
@@ -2742,7 +2985,7 @@ public static class DotMapMaker
     }
     static double LightPass(byte[] occ, int w, int h, int x0, int y0, int x1, int y1, int skipNear)
     {
-        int t = LightTrees(occ, w, h, x0, y0, x1, y1, skipNear);
+        int t = LightTrees(occ, w, h, x0, y0, x1, y1, skipNear, 1, 1, 0, 0);
         return t < 0 ? 0 : PassOf(t);
     }
     // The march behind LightPass: how many tree pixels the light went through on its way (each passes TreeLeak), or -1
@@ -2752,9 +2995,12 @@ public static class DotMapMaker
     // going up meets the side the camera sees, so it spreads into the object, up to FaceDepth (8) px straight up and
     // fewer the more it goes sideways (depth d allowed while d < 1 + (FaceDepth - 1) * up, up = -dy / distance; in whole
     // numbers, so the GPU gives the same). The pixels of that object (the run of object pixels right before the target)
-    // are its face, not leaves in the way: they do not dim it.
+    // are its face, not leaves in the way: they do not dim it. Leaves in the way let light through only where the light
+    // shows on them all the way through (FaceLit of the run), so no lit ground ever lies behind a dark crown (user: the
+    // light looked far from its house). A hidden wall's light starts inside its building's box (bx0..by1, inclusive;
+    // empty when bx0 > bx1): that building's own pixels there are no obstacle.
     public const int FaceDepth = 8;
-    internal static int LightTrees(byte[] occ, int w, int h, int x0, int y0, int x1, int y1, int skipNear)
+    internal static int LightTrees(byte[] occ, int w, int h, int x0, int y0, int x1, int y1, int skipNear, double bx0, double by0, double bx1, double by1)
     {
         int dx = x1 - x0, dy = y1 - y0, n = Math.Max(Math.Abs(dx), Math.Abs(dy)); if (n <= 1) return 0;
         int trees = 0, run = 0, runTrees = 0; bool runBuilding = false;
@@ -2764,17 +3010,17 @@ public static class DotMapMaker
             if (x < 0 || y < 0 || x >= w || y >= h) break;
             if (x == x1 && y == y1) break;
             byte o = occ[y * w + x];
-            if (o == 2 && k <= skipNear + 1) o = 0;                      // the source's own wall
+            if (o == 2 && (k <= skipNear + 1 || (x >= bx0 && x <= bx1 && y >= by0 && y <= by1))) o = 0;   // the source's own wall
             if (o == 0)
             {
-                if (run > 0) { if (runBuilding) return -1; trees += runTrees; }   // passed an object: a building stops it, leaves dim it
+                if (run > 0) { if (runBuilding || !FaceLit(run - 1, dx, dy)) return -1; trees += runTrees; }   // passed an object: a building stops it, leaves lit through dim it
                 run = 0; runTrees = 0; runBuilding = false; continue;
             }
             run++; if (o == 1) runTrees++; else runBuilding = true;
         }
         if (run > 0)
         {
-            if (occ[y1 * w + x1] == 0) { if (runBuilding) return -1; trees += runTrees; }   // ground just past an object
+            if (occ[y1 * w + x1] == 0) { if (runBuilding || !FaceLit(run - 1, dx, dy)) return -1; trees += runTrees; }   // ground just past an object
             else if (!FaceLit(run, dx, dy)) return -1;                                        // too deep into the object it lights
         }
         return trees;

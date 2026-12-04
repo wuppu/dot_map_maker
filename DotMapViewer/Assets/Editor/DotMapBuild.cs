@@ -43,6 +43,7 @@ public static class DotMapBuild
         if (Directory.Exists(sa)) Directory.Delete(sa, true);
         var files = Directory.GetFiles(pack, "*", SearchOption.AllDirectories).Where(f => !f.EndsWith(".md")).ToArray();
         var list = new System.Text.StringBuilder();
+        list.Append("# build ").Append(System.DateTime.UtcNow.Ticks).Append('\n');   // a new stamp each build: the phone unpacks the pack again even when only a file's contents changed
         foreach (var f in files)
         {
             string rel = f.Substring(pack.Length + 1).Replace('\\', '/');

@@ -34,16 +34,17 @@ public static class DotMapPaths
         string dst = PackDir, done = Path.Combine(dst, ".unpacked");
         string list = ReadStreaming(PackName + "/files.txt");
         if (list == null) return Directory.Exists(dst);
-        if (File.Exists(done) && File.ReadAllText(done) == list.Length.ToString()) return true;   // already unpacked (same list)
+        if (File.Exists(done) && File.ReadAllText(done) == list) return true;   // already unpacked (same list, same build stamp: a pack file edited
+        // with the same names, e.g. hidden_lights.csv, comes with a new stamp, so it is unpacked again)
         foreach (var raw in list.Split('\n'))
         {
-            string rel = raw.Trim(); if (rel.Length == 0) continue;
+            string rel = raw.Trim(); if (rel.Length == 0 || rel[0] == '#') continue;   // (# build stamp)
             byte[] data = ReadStreamingBytes(PackName + "/" + rel); if (data == null) continue;
             string path = Path.Combine(dst, rel.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllBytes(path, data);
         }
-        File.WriteAllText(done, list.Length.ToString());
+        File.WriteAllText(done, list);
         return true;
 #else
         return Directory.Exists(PackDir);

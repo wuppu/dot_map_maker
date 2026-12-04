@@ -64,7 +64,7 @@ Shader "DotMap/LightPass"
         // LightTrees (LightPass): the tree pixels the light went through, -1 = nothing arrives. Runs of object pixels: one
         // followed by ground is in the way (a building stops it, leaves dim it); the run right before the target is the
         // object it lights (FaceLit decides how deep it shows)
-        int March(int x0, int y0, int x1, int y1, int skip)
+        int March(int x0, int y0, int x1, int y1, int skip, int4 box)   // box: a hidden wall's building (inclusive; empty: x > z), no obstacle
         {
             int dx = x1 - x0, dy = y1 - y0, n = max(abs(dx), abs(dy)); if (n <= 1) return 0;
             int W = (int)_Map.x, H = (int)_Map.y, trees = 0, run = 0, runTrees = 0; bool runB = false;
@@ -74,17 +74,17 @@ Shader "DotMap/LightPass"
                 if (x < 0 || y < 0 || x >= W || y >= H) break;
                 if (x == x1 && y == y1) break;
                 int o = OccAt(x, y).x;
-                if (o == 2 && k <= skip + 1) o = 0;   // the source's own wall
+                if (o == 2 && (k <= skip + 1 || (x >= box.x && x <= box.z && y >= box.y && y <= box.w))) o = 0;   // the source's own wall
                 if (o == 0)
                 {
-                    if (run > 0) { if (runB) return -1; trees += runTrees; }
+                    if (run > 0) { if (runB || !FaceLit(run - 1, dx, dy)) return -1; trees += runTrees; }
                     run = 0; runTrees = 0; runB = false; continue;
                 }
                 run++; if (o == 1) runTrees++; else runB = true;
             }
             if (run > 0)
             {
-                if (OccAt(x1, y1).x == 0) { if (runB) return -1; trees += runTrees; }
+                if (OccAt(x1, y1).x == 0) { if (runB || !FaceLit(run - 1, dx, dy)) return -1; trees += runTrees; }
                 else if (!FaceLit(run, dx, dy)) return -1;
             }
             return trees;
@@ -110,18 +110,19 @@ Shader "DotMap/LightPass"
                 int x0 = (int)round(i.b.x), y0 = (int)round(i.b.y), ox = (int)round(i.b.z), oy = (int)round(i.b.w);
                 int dx = x - x0, dy = y - y0;
                 if (dx == 0 && dy == 0 && mode != 2) return Out(5);   // the window pixel or the lamp's glass itself
-                if (mode == 2 && x >= (int)round(i.c.x) && x <= (int)round(i.c.z) && y >= (int)round(i.c.y) && y <= (int)round(i.c.w)) discard;   // not on its own building
+                int4 box = mode == 2 ? int4((int)round(i.c.x), (int)round(i.c.y), (int)round(i.c.z), (int)round(i.c.w)) : int4(1, 1, 0, 0);
                 int2 oc = OccAt(x, y);
+                if (mode == 2 && oc.x == 2 && x >= box.x && x <= box.z && y >= box.y && y <= box.w) discard;   // not on its own building (the ground in its box is lit)
                 if (mode == 1 && oc.x == 2 && oc.y != slot) discard;   // another object's wall (the castle's other piece)
                 int tx = (int)round(i.a.x) + dx * 2, ty = (int)round(i.a.y) + dy;
                 uint4 t0 = St(tx, ty); if ((t0.a & 1u) == 0u) discard;
-                bool p1 = (t0.a & 2u) != 0u, pk = (t0.a & 4u) != 0u;
+                bool p1 = (t0.a & 2u) != 0u, pk = (t0.a & 4u) != 0u, fe = (t0.a & 8u) != 0u;
                 uint table = t0.r | (t0.g << 8) | (t0.b << 16);
                 if (mode <= 1 && oc.x == 2) { uint4 t1 = St(tx + 1, ty); table = t1.r | (t1.g << 8) | (t1.b << 16); }   // its own wall below the window: x 0.3
                 if (mode == 1 && pk && oc.x == 2) discard;   // own-light windows: no light on any other building's wall
                 int cls = 0;
-                if (mode >= 2) cls = March(x0, y0, x, y, 1);
-                else if (p1) cls = pk ? (mode == 1 ? MarchHigh(ox, oy, x, y) : March(ox, oy, x, y, 1)) : (oc.x == 2 ? 0 : March(x0, y0, x, y, 3));
+                if (mode >= 2) cls = March(x0, y0, x, y, 1, box);
+                else if (p1) cls = fe ? (mode == 1 ? MarchHigh(ox, oy, x, y) : March(ox, oy, x, y, 1, box)) : (oc.x == 2 ? 0 : March(x0, y0, x, y, 3, box));
                 if (cls < 0 || cls > 7) discard;   // a building in the way, or so many leaves that nothing is left
                 return Out((table >> (3 * cls)) & 7u);
             }

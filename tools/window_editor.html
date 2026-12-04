@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>창문 불빛 편집기</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #262b26; color: #e8ebe4; font: 14px/1.45 "Malgun Gothic", "Segoe UI", sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: #1d211d; border-bottom: 1px solid #3c443c; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; }
+  h1 { font-size: 17px; margin: 0; font-weight: 700; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; color: #c9cec4; font-size: 13px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -1px; border-radius: 2px; }
+  button { font: inherit; color: #fff; background: #3b4a3b; border: 1px solid #5d6f5d; border-radius: 5px; padding: 5px 14px; cursor: pointer; }
+  button:hover { background: #4b5e4b; }
+  button.primary { background: #2f6f3f; border-color: #48a05e; font-weight: 700; }
+  button.primary:disabled { background: #333; border-color: #444; color: #888; cursor: default; }
+  input[type=search] { font: inherit; background: #111; color: #eee; border: 1px solid #555; border-radius: 5px; padding: 4px 8px; width: 180px; }
+  #status { color: #9fd49f; font-size: 13px; min-width: 120px; }
+  #help { color: #b9beb4; font-size: 13px; padding: 8px 16px 0; }
+  .row { padding: 6px 16px 10px; border-bottom: 1px solid #323a32; }
+  .row h2 { font-size: 14px; margin: 4px 0 4px; font-weight: 600; color: #fff; }
+  .views { display: flex; gap: 6px; }
+  .cell { display: flex; flex-direction: column; align-items: center; }
+  .cell canvas { background: #343c34; border-radius: 4px; cursor: crosshair; image-rendering: pixelated; }
+  .cell .cap { font-size: 12px; color: #c7ccc1; height: 22px; display: flex; gap: 6px; align-items: center; }
+  .cell .cap button { font-size: 11px; padding: 0 6px; }
+  .tag { color: #ffb259; }
+  #pad { position: fixed; z-index: 10; display: none; background: #151815; border: 1px solid #6a786a; border-radius: 8px; padding: 8px; box-shadow: 0 6px 24px #000a; }
+  #pad .title { font-size: 12px; color: #d8dcd3; margin-bottom: 6px; max-width: 170px; }
+  #pad .grid { display: grid; grid-template-columns: repeat(3, 44px); gap: 4px; }
+  #pad .grid button { height: 40px; padding: 0; font-size: 20px; }
+  #pad .grid button.on { background: #2f6f3f; border-color: #6fd08a; }
+  #pad .grid button.mid { font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>창문 불빛 편집기</h1>
+  <div class="legend">
+    <span><i style="background:#ff2bff"></i>창문·문</span>
+    <span><i style="background:#3fe0e0"></i>창문 방향 (자동)</span>
+    <span><i style="background:#ff4040"></i>창문 방향 (고침)</span>
+    <span><i style="background:#ffd23a"></i>숨은 벽 불빛 (자동)</span>
+    <span><i style="background:#ff9d2e"></i>숨은 벽 불빛 (고침)</span>
+  </div>
+  <input type="search" id="filter" placeholder="건물 이름 찾기">
+  <button class="primary" id="save" disabled>저장</button>
+  <span id="status"></span>
+</header>
+<div id="help">
+  창문을 누르면 방향을 고를 수 있습니다 (가운데 = 자동). 금색 숨은 벽 불빛은 끌어서 옮기고, 누르면 방향을 바꾸거나 지울 수 있습니다.
+  빈 곳을 누르면 그 자리에 숨은 벽 불빛을 더합니다. 선택한 숨은 불빛은 Delete 키로도 지웁니다.
+  저장하면 팩의 window_facing.csv / hidden_lights.csv에 쓰이고, 다음 맵부터 적용됩니다. 창문 방향을 바꾸면 자동 숨은 불빛은 저장할 때 다시 계산됩니다.
+</div>
+<div id="list"></div>
+<div id="pad"><div class="title"></div><div class="grid"></div></div>
+<script>
+let Z = 7;                         // screen px per sprite px (fits the 8 views to the window: 4..9)
+function fitZ() { return Math.max(4, Math.min(9, Math.floor((window.innerWidth - 32 - 7 * 6 - 20) / (8 * 32)))); }
+const DIRS = [[225,'↖'],[180,'↑'],[135,'↗'],[270,'←'],[null,''],[90,'→'],[315,'↙'],[0,'↓'],[45,'↘']];
+const NAME = {0:'아래',45:'오른쪽 아래',90:'오른쪽',135:'오른쪽 위',180:'위',225:'왼쪽 위',270:'왼쪽',315:'왼쪽 아래'};
+let data = null, dirty = false, sel = null, drag = null;
+const imgs = {};
+const listEl = document.getElementById('list'), pad = document.getElementById('pad'), statusEl = document.getElementById('status'), saveBtn = document.getElementById('save');
+
+function vec(f) { const r = f * Math.PI / 180; return [Math.round(Math.sin(r) * 1000) / 1000, Math.round(Math.cos(r) * 1000) / 1000]; }
+function setDirty(v) { dirty = v; saveBtn.disabled = !v; if (v) statusEl.textContent = '저장 안 됨'; }
+
+async function load() {
+  statusEl.textContent = '불러오는 중…';
+  data = await (await fetch('/data')).json();
+  build(); statusEl.textContent = '';
+}
+
+function build() {
+  Z = fitZ();
+  listEl.innerHTML = '';
+  data.buildings.forEach((b, bi) => {
+    const row = document.createElement('div'); row.className = 'row'; row.dataset.name = b.name;
+    row.innerHTML = '<h2>' + b.name + '</h2>';
+    const views = document.createElement('div'); views.className = 'views'; row.appendChild(views);
+    b.views.forEach((v, vi) => {
+      const cell = document.createElement('div'); cell.className = 'cell';
+      const cv = document.createElement('canvas'); cv.width = v.w * Z; cv.height = v.h * Z;
+      cv.dataset.b = bi; cv.dataset.v = vi;
+      const cap = document.createElement('div'); cap.className = 'cap';
+      cell.appendChild(cv); cell.appendChild(cap); views.appendChild(cell);
+      v.cv = cv; v.cap = cap; v.b = b;
+      const key = b.name + '/' + v.a;
+      if (!imgs[key]) { imgs[key] = new Image(); imgs[key].src = '/sprite?b=' + encodeURIComponent(b.name) + '&a=' + v.a; }
+      v.img = imgs[key];
+      if (v.img.complete) draw(v); else v.img.addEventListener('load', () => draw(v));
+      cv.addEventListener('mousedown', e => down(e, v));
+    });
+    listEl.appendChild(row);
+  });
+  applyFilter();
+}
+
+function caption(v) {
+  v.cap.innerHTML = '';
+  const s = document.createElement('span'); s.textContent = 'angle ' + String(v.a).padStart(3, '0'); v.cap.appendChild(s);
+  if (v.hiddenByHand) {
+    const t = document.createElement('span'); t.className = 'tag'; t.textContent = '숨은 빛 고침'; v.cap.appendChild(t);
+    const btn = document.createElement('button'); btn.textContent = '자동으로';
+    btn.onclick = () => { v.hiddenByHand = false; v.hidden = v.hiddenAuto.map(l => l.slice()); sel = null; hidePad(); setDirty(true); draw(v); };
+    v.cap.appendChild(btn);
+  }
+}
+
+function arrow(g, x0, y0, f, len, color, dashed) {
+  const [dx, dy] = vec(f), x1 = x0 + dx * len, y1 = y0 + dy * len;
+  g.save(); g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 2; if (dashed) g.setLineDash([4, 3]);
+  g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); g.setLineDash([]);
+  const a = Math.atan2(dy, dx), h = 7;
+  g.beginPath(); g.moveTo(x1, y1); g.lineTo(x1 - h * Math.cos(a - 0.45), y1 - h * Math.sin(a - 0.45)); g.lineTo(x1 - h * Math.cos(a + 0.45), y1 - h * Math.sin(a + 0.45)); g.closePath(); g.fill();
+  g.restore();
+}
+
+function draw(v) {
+  const g = v.cv.getContext('2d'); g.imageSmoothingEnabled = false;
+  g.clearRect(0, 0, v.cv.width, v.cv.height);
+  if (v.img.complete && v.img.naturalWidth) { g.drawImage(v.img, 0, 0, v.w * Z, v.h * Z); g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(0, 0, v.cv.width, v.cv.height); }
+  for (const w of v.windows) {
+    g.fillStyle = '#ff2bff';
+    let cx = 0, cy = 0;
+    for (const p of w.px) { const x = p % v.w, y = Math.floor(p / v.w); g.fillRect(x * Z, y * Z, Z, Z); cx += x; cy += y; }
+    cx = (cx / w.px.length + 0.5) * Z; cy = (cy / w.px.length + 0.5) * Z; w.cx = cx; w.cy = cy;
+  }
+  for (const w of v.windows) {
+    const isSel = sel && sel.v === v && sel.w === w;
+    arrow(g, w.cx, w.cy, w.facing, 3.6 * Z, w.facing !== w.auto ? '#ff4040' : '#3fe0e0', false);
+    const [dx, dy] = vec(w.facing);
+    g.font = 'bold 12px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#000'; g.fillText(w.n, w.cx + dx * 4.8 * Z + 1, w.cy + dy * 4.8 * Z + 1);
+    g.fillStyle = '#fff'; g.fillText(w.n, w.cx + dx * 4.8 * Z, w.cy + dy * 4.8 * Z);
+    if (isSel) { g.strokeStyle = '#fff'; g.lineWidth = 2; for (const p of w.px) g.strokeRect((p % v.w) * Z + 1, Math.floor(p / v.w) * Z + 1, Z - 2, Z - 2); }
+  }
+  const hc = v.hiddenByHand ? '#ff9d2e' : '#ffd23a';
+  for (const l of v.hidden) {
+    const isSel = sel && sel.v === v && sel.l === l;
+    g.strokeStyle = isSel ? '#fff' : hc; g.lineWidth = isSel ? 3 : 2;
+    g.strokeRect(l[0] * Z + 1, l[1] * Z + 1, Z - 2, Z - 2);
+    arrow(g, (l[0] + 0.5) * Z, (l[1] + 0.5) * Z, l[2], 3.4 * Z, hc, true);
+  }
+  caption(v);
+}
+
+function pos(e, v) { const r = v.cv.getBoundingClientRect(); return [Math.floor((e.clientX - r.left) / Z), Math.floor((e.clientY - r.top) / Z)]; }
+function handSet(v) { v.hiddenByHand = true; }
+
+function down(e, v) {
+  e.preventDefault();
+  const [x, y] = pos(e, v);
+  let l = v.hidden.find(q => q[0] === x && q[1] === y) || v.hidden.find(q => Math.abs(q[0] - x) <= 1 && Math.abs(q[1] - y) <= 1);
+  if (l) {
+    const idx = v.hidden.indexOf(l);
+    drag = { v, idx, x0: e.clientX, y0: e.clientY, moved: false, ex: e.clientX, ey: e.clientY };
+    sel = { v, l }; hidePad(); redrawAll(v); return;
+  }
+  const i = y * v.w + x, w = v.windows.find(q => q.px.includes(i));
+  if (w) { sel = { v, w }; redrawAll(v); showPad(e.clientX, e.clientY); return; }
+  sel = { v, add: [x, y] }; redrawAll(v); showPad(e.clientX, e.clientY);
+}
+
+window.addEventListener('mousemove', e => {
+  if (!drag) return;
+  if (!drag.moved && Math.abs(e.clientX - drag.x0) + Math.abs(e.clientY - drag.y0) < 4) return;
+  const v = drag.v;
+  if (!drag.moved) { drag.moved = true; handSet(v); sel = { v, l: v.hidden[drag.idx] }; }
+  const [x, y] = pos(e, v), l = v.hidden[drag.idx];
+  const nx = Math.max(0, Math.min(v.w - 1, x)), ny = Math.max(0, Math.min(v.h - 1, y));
+  if (l[0] !== nx || l[1] !== ny) { l[0] = nx; l[1] = ny; setDirty(true); draw(v); }
+});
+window.addEventListener('mouseup', e => {
+  if (!drag) return;
+  const d = drag; drag = null;
+  if (!d.moved) showPad(e.clientX, e.clientY);
+});
+
+function redrawAll(v) { const prev = redrawAll.last; redrawAll.last = v; if (prev && prev !== v) draw(prev); draw(v); }
+
+function showPad(cx, cy) {
+  const title = pad.querySelector('.title'), grid = pad.querySelector('.grid');
+  grid.innerHTML = '';
+  const v = sel.v, b = v.b.name + ' ' + String(v.a).padStart(3, '0');
+  let cur = null, mid = '';
+  if (sel.w) { cur = sel.w.facing; mid = '자동'; title.textContent = b + ' · 창문 ' + sel.w.n + ' (자동: ' + NAME[sel.w.auto] + ')'; }
+  else if (sel.l) { cur = sel.l[2]; mid = '지우기'; title.textContent = b + ' · 숨은 벽 불빛'; }
+  else { mid = '취소'; title.textContent = b + ' · 여기에 숨은 벽 불빛 더하기: 방향을 고르세요'; }
+  for (const [f, ch] of DIRS) {
+    const btn = document.createElement('button');
+    if (f === null) { btn.textContent = mid; btn.className = 'mid'; btn.onclick = () => pick(null); }
+    else { btn.textContent = ch; btn.title = NAME[f]; if (f === cur) btn.classList.add('on'); btn.onclick = () => pick(f); }
+    grid.appendChild(btn);
+  }
+  pad.style.display = 'block';
+  const W = pad.offsetWidth, H = pad.offsetHeight;
+  pad.style.left = Math.min(window.innerWidth - W - 8, cx + 14) + 'px';
+  pad.style.top = Math.min(window.innerHeight - H - 8, Math.max(60, cy - H / 2)) + 'px';
+}
+function hidePad() { pad.style.display = 'none'; }
+
+function pick(f) {
+  const v = sel.v;
+  if (sel.w) { sel.w.facing = f === null ? sel.w.auto : f; setDirty(true); }
+  else if (sel.l) {
+    handSet(v); const idx = v.hidden.indexOf(sel.l), l = idx >= 0 ? v.hidden[idx] : sel.l;
+    if (f === null) { v.hidden.splice(v.hidden.indexOf(l), 1); sel = null; } else { l[2] = f; sel = { v, l }; }
+    setDirty(true);
+  }
+  else if (f !== null) { handSet(v); const l = [sel.add[0], sel.add[1], f]; v.hidden.push(l); sel = { v, l }; setDirty(true); }
+  else sel = null;
+  hidePad(); draw(v);
+}
+
+document.addEventListener('mousedown', e => { if (!pad.contains(e.target) && e.target.tagName !== 'CANVAS') { hidePad(); } });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { hidePad(); const v = sel && sel.v; sel = null; if (v) draw(v); }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && sel && sel.l && document.activeElement.tagName !== 'INPUT') {
+    const v = sel.v; handSet(v); const i = v.hidden.findIndex(q => q[0] === sel.l[0] && q[1] === sel.l[1] && q[2] === sel.l[2]);
+    if (i >= 0) v.hidden.splice(i, 1); sel = null; hidePad(); setDirty(true); draw(v); e.preventDefault();
+  }
+});
+
+function applyFilter() {
+  const q = document.getElementById('filter').value.trim().toLowerCase();
+  for (const row of listEl.children) row.style.display = !q || row.dataset.name.toLowerCase().includes(q) ? '' : 'none';
+}
+document.getElementById('filter').addEventListener('input', applyFilter);
+
+saveBtn.addEventListener('click', async () => {
+  const body = { windows: [], hidden: [] };
+  for (const b of data.buildings) for (const v of b.views) {
+    for (const w of v.windows) body.windows.push({ b: b.name, a: v.a, x: w.x, y: w.y, facing: w.facing });
+    if (v.hiddenByHand) body.hidden.push({ b: b.name, a: v.a, lights: v.hidden.map(l => [l[0], l[1], l[2]]) });
+  }
+  saveBtn.disabled = true; statusEl.textContent = '저장 중…';
+  const r = await fetch('/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) { statusEl.textContent = '저장 실패: ' + await r.text(); saveBtn.disabled = false; return; }
+  const y = window.scrollY; data = await r.json(); sel = null; hidePad(); build(); window.scrollTo(0, y);
+  dirty = false; saveBtn.disabled = true; statusEl.textContent = '저장했습니다 (' + new Date().toLocaleTimeString() + ')';
+});
+window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+let rz = null; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (data && fitZ() !== Z) { sel = null; hidePad(); build(); } }, 200); });
+load();
+</script>
+</body>
+</html>
