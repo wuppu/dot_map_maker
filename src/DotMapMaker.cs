@@ -2024,6 +2024,9 @@ public static class DotMapMaker
     // just before the objects pass (with its masks) and every draw step of that pass in order, and repeats the rest.
     // KeepCompose on: Build leaves them in LastCompose (the host takes them before ReleaseState). The picture is the same.
     public static bool KeepCompose = false;
+    // the host puts the layers together itself (Unity's DotMapCompose) and drops the core's terrain, roads, atlas and
+    // occluder pictures unseen: SaveLayers leaves them out (the tables, roads.csv, lights.csv and the places, are still made)
+    public static bool SkipCutLayers = false;
     public static ComposeData LastCompose;
     public class ComposeOp
     {
@@ -2053,6 +2056,7 @@ public static class DotMapMaker
         }
         // roads: path pixels, their worn 1px edge, bridge decks (and a bridge's outline ring), where no object covers them.
         // Court and boat pixels drawn over a path are not road.
+        if (!SkipCutLayers) {
         var road = new bool[W * H];
         for (int i = 0; i < W * H; i++) road[i] = objId[i] == 0 && (roadEdge[i] || (kind[i] == 3 && !stamped[i]));
         // terrain: object and road pixels take the nearest plain-ground pixel of the same kind (a road takes nearby land,
@@ -2082,6 +2086,7 @@ public static class DotMapMaker
         for (int i = 0; i < W * H; i++) if (road[i]) { roadPx[i] = px[i]; roadSun[i] = bare[i]; }
         Img.Save(System.IO.Path.Combine(dir, "layer_roads_native.png"), W, H, roadPx);
         Img.Save(System.IO.Path.Combine(dir, "layer_roads_sunless_native.png"), W, H, roadSun);
+        }
         // the road network as data: every road and bridge segment in native map px (centre line and width)
         var ci = System.Globalization.CultureInfo.InvariantCulture;
         var rs = new System.Text.StringBuilder();
@@ -2106,6 +2111,7 @@ public static class DotMapMaker
             ax[k] = cx; ay[k] = cy; cx += w + 1; if (h > rowH) rowH = h;
         }
         int AH = cy + rowH + 1;
+        if (!SkipCutLayers) {
         var atlas = new int[AW * AH];
         for (int i = 0; i < W * H; i++)
         {
@@ -2125,6 +2131,7 @@ public static class DotMapMaker
         }
         Img.Save(System.IO.Path.Combine(dir, "layer_objects_occ.png"), AW, AH, occAtlas);
         Img.Save(System.IO.Path.Combine(dir, "layer_terrain_occ.png"), W, H, occTer);
+        }
         var ls = new System.Text.StringBuilder();
         ls.Append("# Dot Map Maker light sources. kind 0: a visible window (x,y = the window pixel, angle = facing). kind 1: a hidden wall's\n");
         ls.Append("# window (light leaves x,y along dirx,diry at strength; rx0..ry1 = its building's box, unlit). x,y,rx0..ry1 are relative to\n");

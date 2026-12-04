@@ -190,7 +190,7 @@ public static class DotMapUnity
 
     static void Setup(Options o, string outDir, Func<string, bool> keep, DotMapImagesUnity img)
     {
-        DotMapMaker.KeepCompose = UseCompose;
+        DotMapMaker.KeepCompose = UseCompose; DotMapMaker.SkipCutLayers = UseCompose;   // (the composer makes those layers: the core's would be dropped)
         if (UseCompose) img.Replaced = new HashSet<string>(DotMapCompose.Files);
         if (string.IsNullOrEmpty(o.packDir) || !System.IO.Directory.Exists(o.packDir))
             throw new System.IO.DirectoryNotFoundException("Sprite pack folder not found: " + o.packDir);
