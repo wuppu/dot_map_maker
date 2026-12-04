@@ -2554,8 +2554,7 @@ public static class DotMapMaker
                 for (int dy = -R0; dy <= R0; dy++) for (int dx = -R0; dx <= R0; dx++)
                 {
                     int x = x0 + dx, y = y0 + dy; if ((dx == 0 && dy == 0) || x < 0 || y < 0 || x >= w || y >= h) continue;
-                    double d = Math.Sqrt(dx * dx + dy * dy * 1.96); if (d >= LampLen) continue;
-                    double v = (1 - d / LampLen) * e[6];
+                    double v; if (!LampPool(dx, dy, e[6], out v)) continue;
                     v *= LightPass(occ, w, h, x0, y0, x, y, 1); if (v <= 0) continue;
                     int j = y * w + x; I[j] = Math.Max(I[j], v);
                 }
@@ -2565,46 +2564,22 @@ public static class DotMapMaker
             {
                 int x0 = (int)e[1], y0 = (int)e[2], ang = (int)e[3]; if (x0 < 0 || y0 < 0 || x0 >= w || y0 >= h) continue; int i0 = y0 * w + x0;
                 // facing on screen: front (0) = down; +45 = down-right; 315 = down-left; 90/270 = sideways; 135..225 = away (little light)
-                double rad = ang * Math.PI / 180.0; double fx = DSin(rad), fy = DCos(rad);
-                double strength = fy < -0.2 ? 0.35 : 1.0; // windows facing away from the camera spill little visible light
-                if (fy < 0) fy = 0.25;                     // still cast toward the viewer side a bit
-                double len = Math.Sqrt(fx * fx + fy * fy); fx /= len; fy /= len;
+                double fx, fy, strength; WindowFacing(ang, out fx, out fy, out strength);
                 I[i0] = Math.Max(I[i0], 1.0);
-                // where the light leaves the facade: step from the window along its facing until the first pixel that is
-                // not building (a window high on a tall wall first crosses its own wall; that wall must not swallow the
-                // light meant for the ground in front, so the cone is traced from here)
-                int k0 = 0, ox = x0, oy = y0;
                 bool own = e[6] > 0.5 && top != null; int owner = (int)e[11];   // own-light: lights its own object and the ground, never another object
-                int kMax = e[6] > 0.5 ? 48 : 16;   // the castle is tall: a window high on its keep crosses up to 48 px of wall
-                for (int k = 1; k <= kMax; k++)
-                {
-                    int xx = x0 + (int)NetRound(fx * k), yy = y0 + (int)NetRound(fy * k);
-                    if (xx < 0 || yy < 0 || xx >= w || yy >= h) break;
-                    // (an own-light window crosses only its own object's wall: the castle's front wall is another object)
-                    ox = xx; oy = yy; k0 = k; if (occ[yy * w + xx] != 2 || (own && top[yy * w + xx] != owner)) break;
-                }
+                int k0, ox, oy; WindowExit(occ, top, w, h, x0, y0, fx, fy, e[6] > 0.5, own, owner, out k0, out ox, out oy);
                 int R0 = (int)LightLen + 2 + k0;   // the pool fades from where the light leaves the facade, so it reaches k0 further
                 for (int dy = -2; dy <= R0; dy++) for (int dx = -R0; dx <= R0; dx++)
                 {
                     int x = x0 + dx, y = y0 + dy; if (x < 0 || y < 0 || x >= w || y >= h) continue; int j = y * w + x;
                     if (own && occ[j] == 2 && top[j] != owner) continue;   // another object's wall (the castle's other piece): no light
-                    double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx), v;
-                    if (Math.Max(Math.Abs(dx), Math.Abs(dy)) <= 1) v = 0.6;                       // glow right around the window
-                    else if (along <= 0) continue;                                                 // nothing behind the wall
-                    else
-                    {
-                        double half = 1.0 + along * LightSpread; if (lat > half + 0.5) continue;
-                        // brightness falls off from the facade's foot, not the window: a window high on a wall still
-                        // lays its bright pool on the ground in front of the building
-                        // (at most 0.92: only a window pixel itself reaches the lit-window band, never the ground beside it)
-                        v = Math.Min(0.92, 1 - Math.Max(0, along - k0 + 1) / LightLen) * (lat > half - 0.5 ? 0.6 : 1.0);
-                        if (v <= 0) continue;
-                        if (occ[j] == 2 && along < Math.Max(3, k0 + 0.5)) v *= 0.3;              // its own wall (the facade below the window)
-                    }
+                    double v; bool wall, past1, pastK0;
+                    if (!WindowCone(dx, dy, fx, fy, k0, out v, out wall, out past1, out pastK0)) continue;
+                    if (wall && occ[j] == 2) v *= 0.3;              // its own wall (the facade below the window)
                     v *= strength;
                     // something stands between the light and this pixel: past the facade, traced from where the light leaves it
-                    if (e[6] > 0.5 && along > k0 && occ[j] == 2) continue;   // own-light windows (the castle's pieces): no light on any other building's wall
-                    if (along > 1) v *= along > k0 ? (e[6] > 0.5 ? LightPassHigh(occ, w, h, ox, oy, x, y) : LightPass(occ, w, h, ox, oy, x, y, 1)) : (occ[j] == 2 ? 1 : LightPass(occ, w, h, x0, y0, x, y, 3));
+                    if (e[6] > 0.5 && pastK0 && occ[j] == 2) continue;   // own-light windows (the castle's pieces): no light on any other building's wall
+                    if (past1) v *= pastK0 ? (e[6] > 0.5 ? LightPassHigh(occ, w, h, ox, oy, x, y) : LightPass(occ, w, h, ox, oy, x, y, 1)) : (occ[j] == 2 ? 1 : LightPass(occ, w, h, x0, y0, x, y, 3));
                     I[j] = Math.Max(I[j], v); // brightest source wins (no blown-out sums)
                 }
             }
@@ -2617,17 +2592,79 @@ public static class DotMapMaker
                 {
                     int x = ex + dx, y = ey + dy; if (x < 0 || y < 0 || x >= w || y >= h) continue;
                     if (x >= bx0 && x <= bx1 && y >= by0 && y <= by1) continue;            // not on its own building
-                    double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx); if (along <= 0) continue;
-                    double half = 1.0 + along * LightSpread; if (lat > half + 0.5) continue;
-                    double v = (1 - along / len) * (lat > half - 0.5 ? 0.6 : 1.0) * e[6]; if (v <= 0) continue;
+                    double v; if (!SideCone(dx, dy, fx, fy, len, e[6], out v)) continue;
                     v *= LightPass(occ, w, h, ex, ey, x, y, 1); if (v <= 0) continue;
                     int j = y * w + x; I[j] = Math.Max(I[j], v);
                 }
             }
         }
         // step the intensity into a few bands
-        for (int j = 0; j < I.Length; j++) { double v = I[j]; I[j] = v >= 0.95 ? 1.0 : v >= 0.6 ? 0.62 : v >= 0.38 ? 0.4 : v >= 0.18 ? 0.22 : v >= 0.07 ? 0.1 : 0; }
+        for (int j = 0; j < I.Length; j++) I[j] = Band(I[j]);
         return I;
+    }
+    // ---- the pieces of ComputeLightMap, shared with Unity's GPU light pass (DotMapLightsGpu builds its tables from them,
+    // so both give the same light bit for bit) ----
+    internal static readonly double[] Bands = { 0, 0.1, 0.22, 0.4, 0.62, 1.0 };
+    internal static int BandIndex(double v) { return v >= 0.95 ? 5 : v >= 0.6 ? 4 : v >= 0.38 ? 3 : v >= 0.18 ? 2 : v >= 0.07 ? 1 : 0; }
+    internal static double Band(double v) { return Bands[BandIndex(v)]; }
+    // a window's facing on screen: front (0) = down; +45 = down-right; 315 = down-left; 90/270 = sideways; 135..225 = away
+    internal static void WindowFacing(int ang, out double fx, out double fy, out double strength)
+    {
+        double rad = ang * Math.PI / 180.0; fx = DSin(rad); fy = DCos(rad);
+        strength = fy < -0.2 ? 0.35 : 1.0; // windows facing away from the camera spill little visible light
+        if (fy < 0) fy = 0.25;              // still cast toward the viewer side a bit
+        double len = Math.Sqrt(fx * fx + fy * fy); fx /= len; fy /= len;
+    }
+    // where the light leaves the facade: step from the window along its facing until the first pixel that is not building
+    // (a window high on a tall wall first crosses its own wall; that wall must not swallow the light meant for the ground
+    // in front, so the cone is traced from here). The castle is tall (high): up to 48 px of wall; its windows (own) cross
+    // only their own object's wall (the castle's front wall is another object).
+    internal static void WindowExit(byte[] occ, int[] top, int w, int h, int x0, int y0, double fx, double fy, bool high, bool own, int owner, out int k0, out int ox, out int oy)
+    {
+        k0 = 0; ox = x0; oy = y0;
+        int kMax = high ? 48 : 16;
+        for (int k = 1; k <= kMax; k++)
+        {
+            int xx = x0 + (int)NetRound(fx * k), yy = y0 + (int)NetRound(fy * k);
+            if (xx < 0 || yy < 0 || xx >= w || yy >= h) break;
+            ox = xx; oy = yy; k0 = k; if (occ[yy * w + xx] != 2 || (own && top[yy * w + xx] != owner)) break;
+        }
+    }
+    // a window's light at (dx, dy) from it, before its own wall (wall: x 0.3 where that pixel is building), its strength and
+    // what stands in between (past1: anything to pass; pastK0: beyond the facade). false: no light there.
+    internal static bool WindowCone(int dx, int dy, double fx, double fy, int k0, out double v, out bool wall, out bool past1, out bool pastK0)
+    {
+        double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx);
+        v = 0; wall = false; past1 = along > 1; pastK0 = along > k0;
+        if (Math.Max(Math.Abs(dx), Math.Abs(dy)) <= 1) { v = 0.6; return true; }   // glow right around the window
+        if (along <= 0) return false;                                            // nothing behind the wall
+        double half = 1.0 + along * LightSpread; if (lat > half + 0.5) return false;
+        // brightness falls off from the facade's foot, not the window: a window high on a wall still lays its bright pool
+        // on the ground in front of the building (at most 0.92: only a window pixel itself reaches the lit-window band)
+        v = Math.Min(0.92, 1 - Math.Max(0, along - k0 + 1) / LightLen) * (lat > half - 0.5 ? 0.6 : 1.0);
+        if (v <= 0) return false;
+        wall = along < Math.Max(3, k0 + 0.5);
+        return true;
+    }
+    // a hidden wall's window (side or back): (fx, fy) its normalized direction, len its reach, strength its e[6]
+    internal static bool SideCone(int dx, int dy, double fx, double fy, double len, double strength, out double v)
+    {
+        v = 0;
+        double along = dx * fx + dy * fy, lat = Math.Abs(dx * fy - dy * fx); if (along <= 0) return false;
+        double half = 1.0 + along * LightSpread; if (lat > half + 0.5) return false;
+        v = (1 - along / len) * (lat > half - 0.5 ? 0.6 : 1.0) * strength; return v > 0;
+    }
+    // a street lamp's round pool, squashed for the oblique view
+    internal static bool LampPool(int dx, int dy, double strength, out double v)
+    {
+        v = 0; double d = Math.Sqrt(dx * dx + dy * dy * 1.96); if (d >= LampLen) return false;
+        v = (1 - d / LampLen) * strength; return true;
+    }
+    // what LightPass / LightPassHigh give after `trees` tree pixels in the way (none blocked)
+    internal static double PassOf(int trees)
+    {
+        double pass = 1; for (int k = 0; k < trees; k++) pass *= TreeLeak;
+        return trees > 0 ? Math.Min(pass, TreeLeakMax) : pass;
     }
 
     public static void SaveLights(string dir)

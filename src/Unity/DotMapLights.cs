@@ -16,9 +16,17 @@ public class DotMapLights : MonoBehaviour
     public DotMapAtmosphere atmosphere;
 
     public Texture2D LightTexture { get; private set; }
+    [Tooltip("불빛을 GPU에서 계산해요 (CPU와 같은 결과, 지원하지 않는 기기는 CPU로)")] public bool gpu = true;
+    DotMapLightsGpu g; bool lastGpu; static int gpuOk = -1;
+    bool UseGpu { get { if (!gpu) return false; if (gpuOk < 0) gpuOk = DotMapLightsGpu.Supported ? 1 : 0; return gpuOk == 1; } }
+    /// <summary>The live light map now: the GPU's render texture, or the CPU's texture (alpha = the light, row 0 = the bottom).</summary>
+    public Texture LightMap => lastGpu && g != null ? (Texture)g.Target : LightTexture;
+    /// <summary>The GPU pass, when it is used (checks: sources drawn).</summary>
+    public DotMapLightsGpu Gpu => lastGpu ? g : null;
 
-    void OnDestroy()   // the texture is not an asset: free it with the map
+    void OnDestroy()   // the textures are not assets: free them with the map
     {
+        if (g != null) { g.Dispose(); g = null; }
         if (LightTexture == null) return;
         if (Application.isPlaying) Destroy(LightTexture); else DestroyImmediate(LightTexture);
     }
@@ -270,6 +278,7 @@ public class DotMapLights : MonoBehaviour
             var sr = o.GetComponent<SpriteRenderer>(); bool act = o.isActiveAndEnabled && sr.enabled;
             if (o.transform.position != o.lastPos || sr.sprite != o.lastSprite || act != o.lastActive) { o.lastPos = o.transform.position; o.lastSprite = sr.sprite; o.lastActive = act; dirty = true; extraMoved = true; }
         }
+        if (occAll != null && (UseGpu != lastGpu || (lastGpu && g != null && g.Lost))) MarkDirty();   // (switched, or the GPU lost its picture)
         float now = Time.realtimeSinceStartup;
         if (fullJob != null) { if (!TakeFull()) return; }   // (a full pass still being worked out: changes wait for it)
         if (dirty && now - lastTime >= minInterval) Recompute();
@@ -350,6 +359,14 @@ public class DotMapLights : MonoBehaviour
         foreach (var s in srcs) if (Box(s, out int bx, out int by)) { Raster(s, bx, by, 0, 0, W, H); s.boxX = bx; s.boxY = by; s.boxOn = true; } else s.boxOn = false;
         foreach (var o in extra) if (o != null && o.isActiveAndEnabled) Rasterize(o, occAll, W, H);
         var em = Emitters(); var occ = occAll; var top = topAll;
+        lastGpu = UseGpu;
+        if (lastGpu)   // on the GPU: at once (a few ms), no worker
+        {
+            if (g == null) g = new DotMapLightsGpu(W, H);
+            g.SetOcc(occ, top, em); g.Render(em, occ, top, new RectInt(0, 0, W, H)); lightAll = null;
+            return;
+        }
+        if (g != null) { g.Dispose(); g = null; }
         System.Func<(double[], Color32[])> work = () =>
         {
             var light = DotMapMaker.ComputeLightMap(W, H, em, occ, top);   // top: the castle's windows keep to their own piece
@@ -368,7 +385,7 @@ public class DotMapLights : MonoBehaviour
         var job = fullJob; fullJob = null;
         if (job.IsFaulted) { Debug.LogWarning("DotMapLights: " + job.Exception); dirty = true; extraMoved = true; return true; }
         lightAll = job.Result.light; LightTexture.SetPixels32(job.Result.px); LightTexture.Apply(false);
-        if (atmosphere != null) { atmosphere.lightMap = LightTexture; atmosphere.Apply(); }
+        if (atmosphere != null) { atmosphere.lightMap = LightMap; atmosphere.Apply(); }
         return true;
     }
 
@@ -404,6 +421,19 @@ public class DotMapLights : MonoBehaviour
         int wx0 = Mathf.Max(0, ix0 - R - 2), wy0 = Mathf.Max(0, iy0 - R - 2), wx1 = Mathf.Min(W, ix1 + R + 2), wy1 = Mathf.Min(H, iy1 + R + 2);
         int ww = wx1 - wx0, wh = wy1 - wy0;
         if ((long)ww * wh > (long)W * H / 3) return false;   // most of the map: the full pass is as quick
+        if (lastGpu)   // on the GPU: the occluders there again, then the light in the pixels to redo from the sources reaching them
+        {
+            var near = new List<double[]>();
+            foreach (var e in Emitters(new RectInt(ix0, iy0, ix1 - ix0, iy1 - iy0)))
+            {
+                int re = Reach(e) + 1;
+                if (e[1] < ix0 - re || e[1] >= ix1 + re || e[2] < iy0 - re || e[2] >= iy1 + re) continue;
+                near.Add(e);
+            }
+            g.SetOcc(occAll, topAll, near, cx0, cy0, cx1, cy1);
+            g.Render(near, occAll, topAll, new RectInt(ix0, iy0, ix1 - ix0, iy1 - iy0));
+            return true;
+        }
         var occW = new byte[ww * wh]; var topW = new int[ww * wh];
         for (int y = 0; y < wh; y++) { System.Array.Copy(occAll, (wy0 + y) * W + wx0, occW, y * ww, ww); System.Array.Copy(topAll, (wy0 + y) * W + wx0, topW, y * ww, ww); }
         var emW = new List<double[]>();
@@ -424,8 +454,8 @@ public class DotMapLights : MonoBehaviour
         return true;
     }
 
-    /// <summary>The light map as numbers (0..1 per map pixel, top row first), for checks.</summary>
-    public double[] LightValues => lightAll;
+    /// <summary>The light map as numbers (0..1 per map pixel, top row first), for checks (read back from the GPU).</summary>
+    public double[] LightValues => lastGpu && g != null ? g.Read() : lightAll;
 
     public void Recompute()
     {
@@ -434,7 +464,7 @@ public class DotMapLights : MonoBehaviour
         var t0 = System.Diagnostics.Stopwatch.StartNew();
         int W = mapW, H = mapH;
         bool done = false; LastWasLocal = false;
-        if (!forceFull && occAll != null && !extraMoved)
+        if (!forceFull && occAll != null && !extraMoved && UseGpu == lastGpu && !(lastGpu && (g == null || g.Lost)))
         {
             // the union of every moved object's old and new box
             int x0 = int.MaxValue, y0 = int.MaxValue, x1 = int.MinValue, y1 = int.MinValue; bool any = false;
@@ -453,7 +483,7 @@ public class DotMapLights : MonoBehaviour
         }
         if (!done) Full();
         extraMoved = false; pendX0 = pendY0 = int.MaxValue; pendX1 = pendY1 = int.MinValue; pendR = 0;
-        if (atmosphere != null && fullJob == null) { atmosphere.lightMap = LightTexture; atmosphere.Apply(); }
+        if (atmosphere != null && fullJob == null) { atmosphere.lightMap = LightMap; atmosphere.Apply(); }
         dirty = false; lastTime = Time.realtimeSinceStartup; Recomputes++;
         LastMs = (float)t0.Elapsed.TotalMilliseconds;
     }

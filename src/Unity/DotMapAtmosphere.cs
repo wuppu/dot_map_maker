@@ -35,7 +35,8 @@ public class DotMapAtmosphere : MonoBehaviour
         return Mathf.Repeat(m, 24f);
     }
 
-    public Texture2D cloudTile, waterMask, lightMap;   // cloud_tile_512, lake_map_water_mask_1x, lake_map_lights_1x
+    public Texture2D cloudTile, waterMask;   // cloud_tile_512, lake_map_water_mask_1x
+    public Texture lightMap;                 // lake_map_lights_1x, or DotMapLights' live light map (a render texture on the GPU)
     public Vector2 mapSize = new Vector2(440, 450);
 
     // weather presets (generator: desat, wDark, light boost, shadow cover, reflections, mist, rain)

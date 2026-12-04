@@ -1,0 +1,115 @@
+// DotMapLightsGpu: the light map worked out on the GPU, the same as DotMapMaker.ComputeLightMap bit for bit.
+// One quad per light source (a window, a hidden wall's window, a lamp's glass) over everything it can reach. Per pixel:
+// the stamp (built on the CPU from the generator's own double arithmetic) tells whether the source lights it at all and,
+// for each number of tree pixels in the way (0..7), which light band it gets; this shader only walks from the source to
+// the pixel through the occluder map in whole numbers (the generator's NetRound steps), counting tree pixels and stopping
+// at a building, and writes the band. Brightest source wins: BlendOp Max. Pass 1 clears a rectangle (a local pass).
+Shader "DotMap/LightPass"
+{
+    Properties { _Occ ("occluders", 2D) = "black" {} _Stamp ("stamps", 2D) = "black" {} }
+    SubShader
+    {
+        Cull Off ZWrite Off ZTest Always
+        CGINCLUDE
+        #include "UnityCG.cginc"
+        sampler2D _Occ, _Stamp;
+        float4 _Map;        // W, H, 1/W, 1/H
+        float4 _StampSize;  // w, h, 1/w, 1/h
+        float4 _Clip;       // x0, y0, x1, y1 (map px, top row first): only these pixels are written
+        struct appdata { float3 pos : POSITION; float4 a : TEXCOORD0; float4 b : TEXCOORD1; float4 c : TEXCOORD2; };
+        struct v2f { float4 pos : SV_POSITION; float2 mp : TEXCOORD0; float4 a : TEXCOORD1; float4 b : TEXCOORD2; float4 c : TEXCOORD3; };
+        v2f vert(appdata v)
+        {
+            v2f o;
+            o.pos = UnityObjectToClipPos(float4(v.pos.x, _Map.y - v.pos.y, 0, 1));   // (map rows top first; the texture's row 0 is the bottom)
+            o.mp = v.pos.xy; o.a = v.a; o.b = v.b; o.c = v.c;
+            return o;
+        }
+        static const float BandA[6] = { 0, 25, 56, 102, 158, 255 };   // the bands as bytes: (int)(v * 255) of 0, 0.1, 0.22, 0.4, 0.62, 1
+        float4 Out(uint band) { return float4(1, 192.0 / 255.0, 112.0 / 255.0, BandA[band] / 255.0); }
+        int2 OccAt(int x, int y)   // r: 0 ground, 1 tree, 2 building; g: the own-light object shown there (its slot, 0 none)
+        {
+            float4 c = tex2Dlod(_Occ, float4((x + 0.5) * _Map.z, (y + 0.5) * _Map.w, 0, 0));
+            return int2(round(c.r * 255), round(c.g * 255));
+        }
+        uint4 St(int tx, int ty) { return (uint4)round(tex2Dlod(_Stamp, float4((tx + 0.5) * _StampSize.z, (ty + 0.5) * _StampSize.w, 0, 0)) * 255); }
+        // a / n rounded half to even, like NetRound(a / (double)n) (n > 0)
+        int RoundDiv(int a, int n)
+        {
+            int q = a >= 0 ? a / n : -((-a + n - 1) / n);
+            int r = a - q * n;
+            if (2 * r > n || (2 * r == n && (q & 1) != 0)) q++;
+            return q;
+        }
+        // LightPass / LightPassHigh: the tree pixels between (x0, y0) and (x1, y1); -1 = a building stops it
+        int March(int x0, int y0, int x1, int y1, int skip, bool high)
+        {
+            int dx = x1 - x0, dy = y1 - y0, n = max(abs(dx), abs(dy)); if (n <= 1) return 0;
+            int W = (int)_Map.x, H = (int)_Map.y, trees = 0;
+            [loop] for (int k = skip; k < n; k++)
+            {
+                int x = x0 + RoundDiv(dx * k, n), y = y0 + RoundDiv(dy * k, n);
+                if (x < 0 || y < 0 || x >= W || y >= H) break;
+                if (!high && x == x1 && y == y1) break;
+                int o = OccAt(x, y).x;
+                if (o == 1) trees++;
+                else if (o == 2 && !high && k > skip + 1) return -1;
+            }
+            return trees;
+        }
+        ENDCG
+
+        // 0: one light source per quad. a = (stamp texel of dx = dy = 0, mode, own slot); mode 0 window, 1 own-light
+        // window (the castle's), 2 hidden wall's window, 3 lamp. b = (source x, y, where it leaves the facade x, y).
+        // c = (its building's box x0, y0, x1, y1: a hidden wall's light never falls on it).
+        Pass
+        {
+            BlendOp Max
+            Blend One One
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 frag(v2f i) : SV_Target
+            {
+                int x = (int)floor(i.mp.x), y = (int)floor(i.mp.y);
+                if (x < _Clip.x || y < _Clip.y || x >= _Clip.z || y >= _Clip.w) discard;
+                int mode = (int)round(i.a.z), slot = (int)round(i.a.w);
+                int x0 = (int)round(i.b.x), y0 = (int)round(i.b.y), ox = (int)round(i.b.z), oy = (int)round(i.b.w);
+                int dx = x - x0, dy = y - y0;
+                if (dx == 0 && dy == 0 && mode != 2) return Out(5);   // the window pixel or the lamp's glass itself
+                if (mode == 2 && x >= (int)round(i.c.x) && x <= (int)round(i.c.z) && y >= (int)round(i.c.y) && y <= (int)round(i.c.w)) discard;   // not on its own building
+                int2 oc = OccAt(x, y);
+                if (mode == 1 && oc.x == 2 && oc.y != slot) discard;   // another object's wall (the castle's other piece)
+                int tx = (int)round(i.a.x) + dx * 2, ty = (int)round(i.a.y) + dy;
+                uint4 t0 = St(tx, ty); if ((t0.a & 1u) == 0u) discard;
+                bool p1 = (t0.a & 2u) != 0u, pk = (t0.a & 4u) != 0u;
+                uint table = t0.r | (t0.g << 8) | (t0.b << 16);
+                if (mode <= 1 && oc.x == 2) { uint4 t1 = St(tx + 1, ty); table = t1.r | (t1.g << 8) | (t1.b << 16); }   // its own wall below the window: x 0.3
+                if (mode == 1 && pk && oc.x == 2) discard;   // own-light windows: no light on any other building's wall
+                int cls = 0;
+                if (mode >= 2) cls = March(x0, y0, x, y, 1, false);
+                else if (p1) cls = pk ? March(ox, oy, x, y, 1, mode == 1) : (oc.x == 2 ? 0 : March(x0, y0, x, y, 3, false));
+                if (cls < 0 || cls > 7) discard;   // a building in the way, or so many leaves that nothing is left
+                return Out((table >> (3 * cls)) & 7u);
+            }
+            ENDCG
+        }
+        // 1: clear (no light) inside _Clip, before a local pass
+        Pass
+        {
+            Blend Off
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 frag(v2f i) : SV_Target
+            {
+                int x = (int)floor(i.mp.x), y = (int)floor(i.mp.y);
+                if (x < _Clip.x || y < _Clip.y || x >= _Clip.z || y >= _Clip.w) discard;
+                return Out(0);
+            }
+            ENDCG
+        }
+    }
+}
