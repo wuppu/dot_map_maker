@@ -18,6 +18,9 @@ public class DotMapImagesUnity : DotMapMaker.IImages
     // memory on a phone (one shared RAM). null: every kept texture stays readable.
     public Func<string, bool> StayReadable;
     bool NoCpuCopy(string name) { return StayReadable != null && !StayReadable(name); }
+    // set (with StayReadable): the outputs it names are read on the CPU only and never drawn: their textures are not
+    // uploaded to the GPU at all (DotMapUnity.DropCpuCopy then empties them, no upload either)
+    public Func<string, bool> CpuOnly;
     public readonly Dictionary<string, Texture2D> Textures = new Dictionary<string, Texture2D>();
     public readonly Dictionary<string, string> Texts = new Dictionary<string, string>();   // kept text outputs (layer_objects.csv)
 
@@ -153,23 +156,35 @@ public class DotMapImagesUnity : DotMapMaker.IImages
         return o;
     }
 
-    // main thread, after a threaded build: one kept output becomes a texture; false when none are left
+    // main thread, after a threaded build: one step of making the kept outputs textures; false when none are left.
+    // A step either copies the next FillStep pixels into a new texture (made without clearing) or uploads the one
+    // filled before; one only read on the CPU is never uploaded. A 4x map's 3520x3600 picture took 62-78 ms in one
+    // frame: now its fill is 4 frames of about 5 ms and its upload one of about 15
+    const int FillStep = 4 << 20;   // pixels (16 MB)
+    Texture2D filling, toUpload; Kept fillK; int fillAt;
     public bool MakeNextTexture()
     {
-        Kept k;
-        lock (kept) { if (kept.Count == 0) return false; k = kept[0]; kept.RemoveAt(0); }
-        var tex = new Texture2D(k.w, k.h, TextureFormat.RGBA32, false)
+        if (toUpload != null) { var u = toUpload; toUpload = null; u.Apply(false, NoCpuCopy(u.name + ".png")); return true; }
+        if (filling == null)
         {
-            filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = Path.GetFileNameWithoutExtension(k.name)
-        };
-        tex.SetPixelData(k.argb, 0); tex.Apply(false, NoCpuCopy(k.name));
-        if (Textures.TryGetValue(k.name, out var old)) Destroy(old);
-        Textures[k.name] = tex;
+            Kept k;
+            lock (kept) { if (kept.Count == 0) return false; k = kept[0]; kept.RemoveAt(0); }
+            filling = NewTexture(k.name, k.w, k.h); fillK = k; fillAt = 0;
+            if (Textures.TryGetValue(k.name, out var old)) Destroy(old);
+            Textures[k.name] = filling;
+        }
+        var dst = filling.GetPixelData<int>(0);
+        int n = Math.Min(FillStep, fillK.argb.Length - fillAt);
+        Unity.Collections.NativeArray<int>.Copy(fillK.argb, fillAt, dst, fillAt, n);
+        fillAt += n;
+        if (fillAt < fillK.argb.Length) return true;
+        if (StayReadable == null || CpuOnly == null || !CpuOnly(fillK.name)) toUpload = filling;
+        filling = null; fillK = null;
         return true;
     }
     public void MakeTextures() { while (MakeNextTexture()) { } }
     // a build that was given up: drop what it kept
-    public void DropKept() { lock (kept) kept.Clear(); foreach (var t in Textures.Values) Destroy(t); Textures.Clear(); }
+    public void DropKept() { lock (kept) kept.Clear(); toUpload = null; filling = null; fillK = null; foreach (var t in Textures.Values) Destroy(t); Textures.Clear(); }
 
     static Color32[] ToColors(int w, int h, int[] argb)
     {
@@ -184,13 +199,24 @@ public class DotMapImagesUnity : DotMapMaker.IImages
 
     void MakeTexture(string name, int w, int h, Color32[] px)
     {
-        var tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
-        {
-            filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = Path.GetFileNameWithoutExtension(name)
-        };
+        var tex = NewTexture(name, w, h);
         tex.SetPixels32(px); tex.Apply(false, NoCpuCopy(name));
         if (Textures.TryGetValue(name, out var old)) Destroy(old);
         Textures[name] = tex;
+    }
+
+    // RGBA32 (sRGB, as new Texture2D(w, h, TextureFormat.RGBA32, false)), its pixels neither cleared nor uploaded when
+    // made: every pixel is set right after. A plain new Texture2D cleared and uploaded the whole picture first (about
+    // 20-28 ms of the 45-75 a 4x map's 3520x3600 picture took on the main thread)
+    static readonly UnityEngine.Experimental.Rendering.GraphicsFormat TexFormat =
+        UnityEngine.Experimental.Rendering.GraphicsFormatUtility.GetGraphicsFormat(TextureFormat.RGBA32, true);
+    static Texture2D NewTexture(string name, int w, int h)
+    {
+        return new Texture2D(w, h, TexFormat, UnityEngine.Experimental.Rendering.TextureCreationFlags.DontInitializePixels
+            | UnityEngine.Experimental.Rendering.TextureCreationFlags.DontUploadUponCreate)
+        {
+            filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = Path.GetFileNameWithoutExtension(name)
+        };
     }
 
     static void Destroy(UnityEngine.Object o)

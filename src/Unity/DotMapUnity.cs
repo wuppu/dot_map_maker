@@ -116,7 +116,7 @@ public static class DotMapUnity
             if (Finished) return true;
             img.ServiceLoads();
             if (!workerDone) return false;
-            if (error == null && img.MakeNextTexture()) { stage = "textures"; return false; }   // one texture per frame
+            if (error == null && img.MakeNextTexture()) { stage = "textures"; return false; }   // one texture step per frame (fill or upload)
             Finished = true; lock (runLock) Running = null;
             if (error == null)
             {
@@ -137,17 +137,32 @@ public static class DotMapUnity
         return file == "layer_objects_atlas.png" || file == "layer_objects_occ.png" || file == "layer_terrain_occ.png"
             || file == "lake_map_water_mask_1x.png" || file == "cloud_tile_512.png" || file.StartsWith("layer_live_");
     }
+    // the outputs only the scene build reads, on the CPU (DotMapLights: the occluders; DotMapLiveGround: layer_live_*),
+    // never drawn: a background build for the app (StayReadable set) doesn't upload them, and DropCpuCopy empties them
+    public static bool CpuOnly(string file)
+    {
+        return file == "layer_objects_occ.png" || file == "layer_terrain_occ.png" || file.StartsWith("layer_live_", StringComparison.Ordinal);
+    }
     // let go of the CPU copy of every texture given (once nothing reads them on the CPU any more): about half their
     // memory, on a phone where CPU and GPU share one RAM
     public static void DropCpuCopies(IEnumerable<Texture2D> textures)
     {
-        foreach (var t in textures) if (t != null && t.isReadable) t.Apply(false, true);
+        foreach (var t in textures) DropCpuCopy(t);
+    }
+    // one texture: uploaded once more without its CPU copy; one only the scene build read (CpuOnly) is emptied instead
+    // (nothing draws it: no 10-60 ms upload of a picture nobody sees)
+    public static void DropCpuCopy(Texture2D t)
+    {
+        if (t == null || !t.isReadable) return;
+        if (CpuOnly(t.name + ".png")) t.Reinitialize(1, 1);
+        t.Apply(false, true);
     }
 
     public static Job GenerateAsync(Options o, Func<string, bool> keep, Func<string, bool> stayReadable = null, string keepDir = null)
     {
         if (Running != null) throw new InvalidOperationException("A map is being made in the background already");
-        var img = new DotMapImagesUnity { WriteFiles = false, KeepTexture = keep, Threaded = true, StayReadable = stayReadable, KeepDir = keepDir };   // keepDir: the kept outputs as files too
+        var img = new DotMapImagesUnity { WriteFiles = false, KeepTexture = keep, Threaded = true, StayReadable = stayReadable, KeepDir = keepDir,   // keepDir: the kept outputs as files too
+            CpuOnly = stayReadable != null ? (Func<string, bool>)CpuOnly : null };
         Setup(o, null, keep, img);
         var job = new Job { img = img, t0 = DateTime.Now };
         DotMapMaker.Prepare();   // the big arrays made here, not by the worker while a frame renders (see Prepare)

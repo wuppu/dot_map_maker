@@ -268,10 +268,10 @@ public class MapViewer : MonoBehaviour
         lastSeconds = Time.realtimeSinceStartup - jobStart;
         genStatus = "Play 중 생성: seed " + runtimeOptions.seed + " (" + lastSeconds.ToString("0.0") + "초)";
         // lights, walkers and the cloud data have read what they need: the last CPU copies go (half the memory), one
-        // texture a frame (each is uploaded again: about 10-30 ms for a 4x map's)
+        // texture a frame (each drawn one is uploaded again: about 10-15 ms for a 4x map's; the ones only read are emptied)
         if (jobGpuOnly)
             foreach (var t in generatedObjects.OfType<Texture2D>().ToList())
-                if (t != null && t.isReadable) { yield return null; if (t != null) t.Apply(false, true); }
+                if (t != null && t.isReadable) { yield return null; DotMapUnity.DropCpuCopy(t); }
     }
     void OnDisable() { if (job != null) { job.Cancel(); job = null; } building = null; }
 
