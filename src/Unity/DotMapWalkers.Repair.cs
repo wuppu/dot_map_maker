@@ -214,6 +214,7 @@ public partial class DotMapWalkers
         foreach (var w in walkers)
         {
             if (w.home >= doorsAtInit && (doors[w.home] - door).sqrMagnitude < 9f) { n++; continue; }
+            if (w.evacTo >= 0 && w.evacTo < doors.Count && (doors[w.evacTo] - door).sqrMagnitude < 9f) { n++; continue; }   // (still at home, about to leave for it: two villages raided in one night filled one inn twice over)
             if ((w.lodging || (w.goal == Goal.Inn && w.state == State.Walking)) && w.route.Count > 0 && (w.route[w.route.Count - 1] - door).sqrMagnitude < 9f) n++;
         }
         return n;

@@ -192,6 +192,11 @@ public class DotMapLights : MonoBehaviour
     }
     static int Reach(Src s) { int r = 0; foreach (var e in s.emit) r = Mathf.Max(r, Reach(e)); return r; }
     public int DarkHouses => dark.Count;
+    // every house to the light it wants at the next step, at once (DotMapWalkers.LoadState: a world loaded at night came up
+    // with every house lit, the houses of the dead and the fallen villages' buildings too, and stepping one by one took an
+    // hour of game time to put them right)
+    bool settleAll;
+    public void SettleAll() { settleAll = true; }
 
     // the castle (group manor), the mines and the old manor in a huge village (group special, the manor's own buildings)
     static bool IsLordly(DotMapObject o)
@@ -249,12 +254,13 @@ public class DotMapLights : MonoBehaviour
     {
         // a ruin (a village fallen to the monsters) gives no light at all, its inn, smithy, chapel and boathouse too (user
         // choice): one goes dark per pass, as the houses do
-        foreach (var s in emitting) if (s.obj != null && s.obj.group == "ruin" && !dark.Contains(s.order)) { SetLit(s, false); return; }
+        bool all = settleAll; settleAll = false;
+        foreach (var s in emitting) if (s.obj != null && s.obj.group == "ruin" && !dark.Contains(s.order)) { SetLit(s, false); if (!all) return; }
         if (houses.Count == 0 || atmosphere == null) return;
         float h = atmosphere.SunHour;
         if (lastSunHour >= 0f && lastSunHour < 12f && h >= 12f && h < 18f) { night++; PickNight(); }   // a new day: tonight is drawn anew
         lastSunHour = h;
-        if (atmosphere.LampLight < 0.01f || occAll == null)   // no window light shows (daylight), or the first pass (a new map): every change at once
+        if (atmosphere.LampLight < 0.01f || occAll == null || all)   // no window light shows (daylight), the first pass (a new map), or a world just loaded: every change at once
         {
             foreach (var s in houses) { bool want = WantsDark(s, h); if (want != dark.Contains(s.order)) SetLit(s, !want); }
             return;

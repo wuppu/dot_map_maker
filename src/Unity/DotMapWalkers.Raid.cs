@@ -71,14 +71,26 @@ public partial class DotMapWalkers
     bool Standing(DotMapVillage v) { var r = Ruins(); return v != null && !v.ruined && (r == null || !r.IsFallen(v.kind == DotMapVillage.Kind.Castle ? -1 : v.number)); }
     // a village's people: every walker whose home is one of its doors
     int VillageNumberOf(DotMapVillage v) { return v.kind == DotMapVillage.Kind.Castle ? -1 : v.number; }
-    // a place's people: whoever has a house of it, and those sheltering there (a shelter's door inside its reach)
+    // a door from which no road is reached over land (its people stay in)
+    bool NoRoad(int door) { if (door < 0 || door >= doors.Count) return true; NearestDry(doors[door], out int e, out _, out _); return e < 0; }
+    // a place's people: whoever has a house of it, and those sheltering there (in a shelter that is one of its own buildings:
+    // a neighbour village's inn or the castle gate inside its reach is not, or a fall there moved their refugees and closed their door)
     bool LivesIn(Walker w, DotMapVillage v)
     {
         if (v == null) return false;
         if (VillageOf(w.home) == VillageNumberOf(v)) return true;
         if (w.home < doorsAtInit || w.home >= doors.Count) return false;
-        float r = Mathf.Max(25f, v.radius + 25f);
-        return (doors[w.home] - v.centre).sqrMagnitude < r * r;
+        return ShelterPlace(doors[w.home]) == v;
+    }
+    // the place a shelter's door belongs to: the one with the building whose foot it stands by (found once per door)
+    readonly Dictionary<long, DotMapVillage> shelterPlace = new Dictionary<long, DotMapVillage>();
+    DotMapVillage ShelterPlace(Vector2 door)
+    {
+        long key = Mathf.RoundToInt(door.x) * 100000L + Mathf.RoundToInt(door.y);
+        if (shelterPlace.TryGetValue(key, out var place)) return place;
+        place = null; float bd = 3.5f * 3.5f;   // (an inn's or a keep's door is 1 px before its foot, the castle gate's 3)
+        foreach (var pl in Places()) foreach (var b in pl.buildings) { if (b == null) continue; float d = (b.foot - door).sqrMagnitude; if (d < bd) { bd = d; place = pl; } }
+        shelterPlace[key] = place; return place;
     }
 
     // ---- start: each ruin's own monsters, a band of their own (user choice), against a village near their ruin ----
@@ -527,6 +539,7 @@ public partial class DotMapWalkers
             bool lastStand = b.target.kind == DotMapVillage.Kind.Castle;   // the castle, the last place left: everyone there fights (user choice)
             bool near = lastStand || (w.pos - b.target.centre).sqrMagnitude < 200f * 200f || w.state == State.Inside;
             if (!near || (w.lodging && !lastStand)) continue;
+            if (!w.inMine && NoRoad(w.home)) continue;   // (a house no road reaches over land: they stay in; out of its door they stood in the water)
             if ((lastStand || IsFighter(w)) && (!w.inMine || lastStand))
             {
                 HideTool(w); w.fighting = true; w.hp = startHp; w.atk = Random.value; w.onBreak = false; w.lodging = false;
@@ -638,6 +651,9 @@ public partial class DotMapWalkers
         Spread(fighters, band);
         int alive = 0; foreach (var w in walkers) if (w.fighting && LivesIn(w, b.target)) alive++;
         if (alive == 0) Defeat(b);
+        // nothing left either side can reach (the last buildings and their fighters over the water from every monster):
+        // the fight is over, the village held; the monsters linger till sunrise (it stood all night before)
+        else if (!b.target.ruined && b.phase == RaidPhase.Fight && Stalemate(b, fighters)) EndBand(b);
         // the village taken (user choice): they burn every building of it; once none is left unburnt, the band lingers
         if (b.target.ruined && bands.Contains(b) && b.phase == RaidPhase.Fight)
         {
@@ -653,6 +669,25 @@ public partial class DotMapWalkers
             bool any = !b.anyFell; foreach (var m in b.members) if (m.state == MState.Raid && !m.linger && (m.arrived || (castleFight && (m.go.activeSelf || m.delay > 0)))) any = true;
             if (!any) { EndBand(b); foreach (var m in b.members) if (m.state == MState.Raid) m.fadeDelay = -1f; }
         }
+    }
+    // every monster of the band there and idle (no foe, no building it can reach), none still to come, and no fighter out
+    // with a straight dry way to one of them
+    bool Stalemate(Band b, List<Walker> fighters)
+    {
+        int there = 0;
+        foreach (var m in b.members)
+        {
+            if (m.state != MState.Raid || m.linger) continue;
+            if (!m.arrived || m.delay > 0 || !m.atSpot || m.foe != null || m.bld != null) return false;
+            there++;
+        }
+        if (there == 0) return false;
+        foreach (var w in fighters)
+        {
+            if (w.outIn > 0) return false;   // (still coming out)
+            foreach (var m in b.members) if (m.state == MState.Raid && !m.linger && DryLine(w.pos, m.pos)) return false;
+        }
+        return true;
     }
     // (the per-tick lists, kept and reused: no garbage for the collector to sweep every frame of a raid)
     readonly List<Band> bandsTick = new List<Band>(); readonly List<Monster> arrivedTmp = new List<Monster>();
@@ -813,7 +848,8 @@ public partial class DotMapWalkers
             if (pick >= 0)
             {
                 if (w.origHome < 0 && w.home < doorsAtInit) w.origHome = w.home;
-                closed[w.home] = true; ReleaseJob(w);
+                if (w.home < doorsAtInit) closed[w.home] = true;   // (a shelter's door is nobody's house: never closed)
+                ReleaseJob(w);
                 w.home = RefugeDoor(byWay[pick].door); w.evacTo = -1; w.hiding = false; w.stayIn = Random.value < shelterStay;
                 if (w.lodging) { w.lodging = false; }   // (inside there: it lives there now)
                 else if (w.state != State.Walking) { w.goal = Goal.Home; if (w.state != State.Inside) w.state = State.Standing; }
@@ -825,7 +861,7 @@ public partial class DotMapWalkers
             if (pick < 0) continue;   // (nowhere left to go, or every shelter full: stays on in its house)
             load[pick]++;
             if (w.origHome < 0 && w.home < doorsAtInit) w.origHome = w.home;   // (its own house, for the day the village comes back)
-            closed[w.home] = true;
+            if (w.home < doorsAtInit) closed[w.home] = true;
             int door = RefugeDoor(byWay[pick].door);
             ReleaseJob(w);
             w.home = door; w.fighting = false; w.hiding = false; w.lodging = false; w.inMine = false; w.stayIn = Random.value < shelterStay;
@@ -844,6 +880,10 @@ public partial class DotMapWalkers
                 GoHomeOrInn(w);
             }
             else if (w.state == State.Working && !w.repairing && InRuin(w.pos)) { HideTool(w); w.state = State.Standing; w.timer = 0; GoHomeOrInn(w); }   // (a merchant, a fisher, a woodcutter at work there)
+            // a guest from elsewhere for the night at one of its inns, or on the way there: off home or to another inn
+            else if (w.lodging && !w.fighting && InRuin(w.pos)) { w.lodging = false; w.visit = -1; w.go.SetActive(true); w.state = State.Standing; w.timer = 0; GoHomeOrInn(w); }
+            else if (w.goal == Goal.Inn && w.state == State.Walking && !w.fighting && w.route.Count > 0 && InRuin(w.route[w.route.Count - 1])) GoHomeOrInn(w);
+            else if (w.evacTo >= 0 && w.evacTo < doors.Count && InRuin(doors[w.evacTo])) { w.evacTo = -1; w.hiding = true; }   // (about to leave another village raided tonight for a shelter here: home, and stay in)
         }
         // the band does not leave yet (user choice): it sets the rest of the village on fire, then goes (FightTick)
     }

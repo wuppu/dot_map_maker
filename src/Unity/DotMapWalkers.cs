@@ -98,7 +98,7 @@ public partial class DotMapWalkers : MonoBehaviour
         }
         away = new bool[doors.Count]; resident = new bool[doors.Count];
         doorsAtInit = doors.Count; closed = new bool[doors.Count]; lost = 0; deadList.Clear(); refugeDoors.Clear(); RemoveRaidThings();
-        placesCache = null; ruinsCache = null;   // (a new map: found again)
+        placesCache = null; ruinsCache = null; shelterPlace.Clear();   // (a new map: found again)
         group0.Clear(); foreach (var o in objs) group0[o] = o.group;   // (the groups as the map was made: a fallen village's buildings get theirs back when mended)
         TM("homes"); FindRuins(objs); TM("ruins");   // the ruined village: its monsters, and the people keep away
         if (manorN > 0) { works.Add(new Vector2(manorSum.x / manorN, manorLow - 3)); workBuildings.Add(new Vector2(manorSum.x / manorN, manorLow - 3)); }   // (the castle, by its gate)
@@ -528,10 +528,24 @@ public partial class DotMapWalkers : MonoBehaviour
         if (walkers.Count < want) AddWalkers(want - walkers.Count);
         // night falls (or day breaks for the night owls): whoever is out on an errand turns home right away, instead of
         // finishing the walk first (with a fast clock the night could be over before they got anywhere)
-        // rain or snow sets in: whoever is out for a stroll heads home (errands to work or a neighbour go on)
+        // rain or snow sets in: whoever is out for a stroll heads home (errands to work or a neighbour go on); a worker on a
+        // break under a roof's work goes back in, and the outdoor workers' day is over (they went home and out to work again)
         bool wetNow = Wet();
         if (wetNow && !wasWet)
-            foreach (var w in walkers) if (w.state != State.Inside && !w.fighting && (w.goal == Goal.Stroll || w.state == State.Working)) { HideTool(w); w.repairing = false; Walk(w, Goal.Home, doors[w.home]); }
+            foreach (var w in walkers)
+            {
+                if (w.state == State.Inside || w.fighting) continue;
+                bool roofed = w.pattern == Pattern.Commuter || w.pattern == Pattern.Miner || w.pattern == Pattern.Repairer;
+                bool outdoor = w.pattern == Pattern.Fisher || w.pattern == Pattern.Woodcutter || w.pattern == Pattern.Merchant;
+                if (w.onBreak && roofed && !w.fleeing)
+                {
+                    HideTool(w); w.onBreak = false; w.sitting = false;
+                    if (w.pattern == Pattern.Repairer && w.job != null && w.job.house != null && damages.Contains(w.job)) Walk(w, Goal.Work, DoorOf(w.job.house)); else Walk(w, Goal.Work, w.work);
+                }
+                else if (outdoor && !w.fleeing && (w.state == State.Working || w.onBreak || w.goal == Goal.Work)) { w.sitting = false; EndShift(w); }
+                else if (w.pattern == Pattern.Repairer && w.state == State.Working && !w.repairing) continue;   // (a repairer at the house it mends goes on)
+                else if (w.goal == Goal.Stroll || w.state == State.Working) { HideTool(w); w.repairing = false; w.sitting = false; Walk(w, Goal.Home, doors[w.home]); }
+            }
         wasWet = wetNow;
         foreach (var w in walkers)   // (each at their own hour)
         {
@@ -701,6 +715,7 @@ public partial class DotMapWalkers : MonoBehaviour
             walkers.Add(w); bySaved.Add(w); PartsOf(w);
         }
         LinkRaid(bySaved);   // each monster's foe in the fight going on
+        var lt = Lights(); if (lt != null) lt.SettleAll();   // (the houses' lights at once to who is home, the dead, the ruins)
         return true;
     }
 
@@ -905,7 +920,7 @@ public partial class DotMapWalkers : MonoBehaviour
             if (IsWorker(w.pattern) && !w.doneToday)
             {
                 if (Random.value < 0.5f) { w.doneToday = true; w.dayOff = true; }
-                else { w.mustGoHome = true; GoToWork(w); if (w.state == State.Walking) return; }
+                else { w.mustGoHome = true; GoToWork(w); if (w.state == State.Walking || w.inMine) return; }
             }
             Walk(w, Goal.Home, doors[w.home]); return;
         }
@@ -928,7 +943,7 @@ public partial class DotMapWalkers : MonoBehaviour
             {
                 w.onBreak = false;
                 if (ShiftOver(w)) { EndShift(w); return; }
-                if (w.pattern == Pattern.Fisher || w.pattern == Pattern.Woodcutter) { if (!NearSpot(w)) GiveSpot(w); Walk(w, Goal.Work, w.spot); return; }   // on to the next spot
+                if (w.pattern == Pattern.Fisher || w.pattern == Pattern.Woodcutter) { if (!NearSpot(w) && !GiveSpot(w)) { EndShift(w); return; } Walk(w, Goal.Work, w.spot); return; }   // on to the next spot (none left out of a ruin: home)
                 if (w.pattern == Pattern.Repairer && w.job != null && w.job.house != null && damages.Contains(w.job)) { Walk(w, Goal.Work, DoorOf(w.job.house)); return; }   // back to the house it mends
                 Walk(w, Goal.Work, w.work); return;
             }
@@ -952,10 +967,11 @@ public partial class DotMapWalkers : MonoBehaviour
         if (Crowded(w.pattern)) { GoIn(w, RestTime(w.pattern) * 0.5f + Random.Range(5f, 15f)); return; }
         // rain or snow: most stay in and look out again later (commuters and miners work under a roof)
         bool wet = Wet();
-        if (wet && w.pattern != Pattern.Miner && w.pattern != Pattern.Commuter && (w.pattern == Pattern.Homebody || w.pattern == Pattern.Visitor || Random.value >= wetGoOut)) { GoIn(w, RestTime(w.pattern) * 1.5f + Random.Range(5f, 15f)); return; }
+        bool outdoorWork = (w.pattern == Pattern.Fisher || w.pattern == Pattern.Woodcutter || w.pattern == Pattern.Merchant) && !w.doneToday && !w.dayOff;   // (no fishing, chopping or trading in the rain: out to work once it is dry)
+        if (wet && w.pattern != Pattern.Miner && w.pattern != Pattern.Commuter && (w.pattern == Pattern.Homebody || w.pattern == Pattern.Visitor || outdoorWork || Random.value >= wetGoOut)) { GoIn(w, RestTime(w.pattern) * 1.5f + Random.Range(5f, 15f)); return; }
         // at home and rested: out for the pattern's errand (the workers: to work for the day)
         if (!restTime && Repairing(w)) { RepairStep(w); return; }   // a stained house: mending it all day (no work)
-        if (IsWorker(w.pattern) && !w.doneToday) { GoToWork(w); if (w.state == State.Walking) return; }   // (a day off: strolls instead)
+        if (IsWorker(w.pattern) && !w.doneToday) { GoToWork(w); if (w.state == State.Walking || w.inMine) return; }   // (a day off: strolls instead)
         switch (w.pattern)
         {
             case Pattern.Visitor:   // a neighbour in the same village (the trips to other villages are the merchants')
@@ -1013,13 +1029,15 @@ public partial class DotMapWalkers : MonoBehaviour
                     if (InRuin(workBuildings[k])) { Stroll(w, 3); return; }
                     w.work = workBuildings[k];
                 }
+                if ((w.work - doors[w.home]).sqrMagnitude < 4f && (w.pos - doors[w.home]).sqrMagnitude < 4f) { w.goal = Goal.Work; ArriveAtWork(w); return; }   // (it shelters where it works: straight in, no walk out to the road and back)
                 Walk(w, Goal.Work, w.work); return;
             case Pattern.Miner:
                 if (mines.Count == 0) { Stroll(w, Random.Range(3, 8)); return; }
                 { int best = RoadNearest(mines, doors[w.home], out _); w.work = mines[best]; Walk(w, Goal.Work, w.work); } return;   // the nearest mine along the roads
             case Pattern.Fisher: case Pattern.Woodcutter:
                 if ((w.pattern == Pattern.Fisher ? fishSpots : woodSpots).Count == 0) { Stroll(w, Random.Range(3, 8)); return; }
-                GiveSpot(w); Walk(w, Goal.Work, w.spot); return;   // the first spot of the day
+                if (!GiveSpot(w)) { Stroll(w, Random.Range(3, 8)); return; }   // (every spot in a ruin: a stroll, like a map with none)
+                Walk(w, Goal.Work, w.spot); return;   // the first spot of the day
             case Pattern.Merchant:   // a village of its own choosing, near or far alike
                 { int v = OtherVillage(VillageOf(w.home), 0); var m = v > 0 ? ShopIn(v, w.pos) : (Vector2?)null; if (m.HasValue) { w.market = v; Walk(w, Goal.Work, m.Value); } else Stroll(w, 3); } return;
         }
@@ -1051,7 +1069,7 @@ public partial class DotMapWalkers : MonoBehaviour
         {
             case Pattern.Fisher: case Pattern.Woodcutter:
                 if (Random.value < breakChanceOutdoor && !Wet()) { TakeBreak(w); return; }   // a rest or a short stroll between spots
-                if (!NearSpot(w)) GiveSpot(w);
+                if (!NearSpot(w) && !GiveSpot(w)) { EndShift(w); return; }   // (none left out of a ruin: home)
                 Walk(w, Goal.Work, w.spot); return;
             case Pattern.Merchant:
                 {
@@ -1252,7 +1270,6 @@ public partial class DotMapWalkers : MonoBehaviour
         if (visiting && w.visit >= 0) w.pos = doors[w.visit];
         w.go.SetActive(false);
     }
-    void Stand(Walker w, float seconds) { w.state = State.Standing; w.timer = seconds; }
 
     // a walk from where the walker is to `to`: out to the nearest road, along the shortest roads, then over to `to`
     void Walk(Walker w, Goal goal, Vector2 to)
@@ -1302,7 +1319,12 @@ public partial class DotMapWalkers : MonoBehaviour
     {
         w.goal = Goal.Stroll; w.route.Clear(); w.bridge.Clear(); w.route.Add(w.pos);
         NearestDry(w.pos, out int e, out _, out Vector2 pa);
-        if (e < 0) { Stand(w, 5f); return; }
+        if (e < 0)   // no road it can reach over land: it stays in (standing out of sight it counted as out, its house dark)
+        {
+            bool roofed = w.pattern == Pattern.Commuter || w.pattern == Pattern.Miner || w.pattern == Pattern.Repairer;
+            if (w.onBreak && roofed && (w.pos - doors[w.home]).sqrMagnitude > 1f) { w.onBreak = false; w.goal = Goal.Work; GoIn(w, 30f); w.inMine = true; return; }   // (a break at a work building no road reaches: back inside it, not home and out to work again)
+            w.pos = doors[w.home]; GoIn(w, RestTime(w.pattern)); return;
+        }
         Add(w, pa, 0);
         int at = edges[e][Random.value < 0.5f ? 0 : 1], came = e;
         Add(w, nodes[at], (byte)(edges[e][2] == 1 ? 1 : 0));
@@ -1418,13 +1440,16 @@ public partial class DotMapWalkers : MonoBehaviour
             woodSpots.Add(p); woodLeft.Add(!fromLeft);   // standing left of the trunk it faces right
         }
     }
-    void GiveSpot(Walker w)
+    // false: every spot is in a ruin (it takes none: no work in a ruin)
+    bool GiveSpot(Walker w)
     {
         var list = w.pattern == Pattern.Fisher ? fishSpots : woodSpots; var sides = w.pattern == Pattern.Fisher ? fishLeft : woodLeft;
-        if (list.Count == 0) return;
+        if (list.Count == 0) return false;
         var taken = TakenSpots(w);
         int pick = NearPick(list, doors[w.home], i => SpotTaken(taken, list[i]) || InRuin(list[i]));   // a spot of its own choosing, not far from home, nobody else's, not in a ruin
-        w.spot = list[pick]; w.spotLeft = sides[pick];
+        if (InRuin(list[pick])) pick = NearPick(list, doors[w.home], i => InRuin(list[i]));   // (all the others taken: one somebody works at, but never in a ruin)
+        if (InRuin(list[pick])) return false;
+        w.spot = list[pick]; w.spotLeft = sides[pick]; return true;
     }
     // work at a fair distance (user choice: far errands left no time to work, next door was too near): one of the places
     // between `workMin` and `workRange` map px of the door, at random; with fewer than 3 there, one of the 3 nearest
@@ -1485,6 +1510,14 @@ public partial class DotMapWalkers : MonoBehaviour
                 if (nearIdx.Count > 3) nearIdx.RemoveAt(3);
             }
         }
+        if (nearIdx.Count == 0 && skip != null)   // (the far ones all skipped: the nearest not skipped, however near)
+            for (int i = 0; i < places.Count; i++)
+            {
+                if (skip(i)) continue;
+                nearIdx.Add(i);
+                for (int k = nearIdx.Count - 1; k > 0 && d[nearIdx[k]] < d[nearIdx[k - 1]]; k--) { int t = nearIdx[k]; nearIdx[k] = nearIdx[k - 1]; nearIdx[k - 1] = t; }
+                if (nearIdx.Count > 3) nearIdx.RemoveAt(3);
+            }
         if (nearIdx.Count == 0) return Random.Range(0, places.Count);   // every one skipped (all taken): any
         return nearIdx[Random.Range(0, nearIdx.Count)];
     }
