@@ -27,10 +27,10 @@ Shader "DotMap/LightPass"
         }
         static const float BandA[6] = { 0, 25, 56, 102, 158, 255 };   // the bands as bytes: (int)(v * 255) of 0, 0.1, 0.22, 0.4, 0.62, 1
         float4 Out(uint band) { return float4(1, 192.0 / 255.0, 112.0 / 255.0, BandA[band] / 255.0); }
-        int2 OccAt(int x, int y)   // r: 0 ground, 1 tree, 2 building; g: the own-light object shown there (its slot, 0 none)
+        int2 OccAt(int x, int y)   // x: 0 ground, 1 tree, 2 building; y: the own-light object shown there (its slot, 0 none)
         {
-            float4 c = tex2Dlod(_Occ, float4((x + 0.5) * _Map.z, (y + 0.5) * _Map.w, 0, 0));
-            return int2(round(c.r * 255), round(c.g * 255));
+            int v = (int)round(tex2Dlod(_Occ, float4((x + 0.5) * _Map.z, (y + 0.5) * _Map.w, 0, 0)).r * 255);   // (one byte: bits 0-1 the kind, 2-7 the slot)
+            return int2(v & 3, v >> 2);
         }
         uint4 St(int tx, int ty) { return (uint4)round(tex2Dlod(_Stamp, float4((tx + 0.5) * _StampSize.z, (ty + 0.5) * _StampSize.w, 0, 0)) * 255); }
         // a / n rounded half to even, like NetRound(a / (double)n) (n > 0)

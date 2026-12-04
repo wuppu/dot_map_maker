@@ -355,7 +355,10 @@ public class DotMapLights : MonoBehaviour
     void Full()
     {
         int W = mapW, H = mapH;
-        occAll = (byte[])terrainOcc.Clone(); topAll = new int[W * H];
+        // (the arrays kept from the last full pass: 3 + 13 MB on a 2x map, no new garbage; nothing else holds them now, a
+        // worker's pass being taken in before another starts)
+        if (occAll == null || occAll.Length != W * H) occAll = (byte[])terrainOcc.Clone(); else System.Array.Copy(terrainOcc, occAll, W * H);
+        if (topAll == null || topAll.Length != W * H) topAll = new int[W * H]; else System.Array.Clear(topAll, 0, W * H);
         foreach (var s in srcs) if (Box(s, out int bx, out int by)) { Raster(s, bx, by, 0, 0, W, H); s.boxX = bx; s.boxY = by; s.boxOn = true; } else s.boxOn = false;
         foreach (var o in extra) if (o != null && o.isActiveAndEnabled) Rasterize(o, occAll, W, H);
         var em = Emitters(); var occ = occAll; var top = topAll;

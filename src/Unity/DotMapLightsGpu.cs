@@ -16,7 +16,7 @@ public class DotMapLightsGpu : System.IDisposable
     {
         get
         {
-            if (!SystemInfo.supportsRenderTextures || SystemInfo.graphicsShaderLevel < 35) return false;
+            if (!SystemInfo.supportsRenderTextures || SystemInfo.graphicsShaderLevel < 35 || !SystemInfo.SupportsTextureFormat(TextureFormat.R8)) return false;
             var sh = Shader.Find("DotMap/LightPass"); return sh != null && sh.isSupported;
         }
     }
@@ -28,15 +28,15 @@ public class DotMapLightsGpu : System.IDisposable
     readonly Material mat; readonly Texture2D occTex; Texture2D stampTex;
     readonly Mesh mesh = new Mesh { name = "DotMap light sources", hideFlags = HideFlags.DontSave }, clearMesh = new Mesh { name = "DotMap light clear", hideFlags = HideFlags.DontSave };
     readonly CommandBuffer cb = new CommandBuffer { name = "DotMap lights" };
-    readonly Color32[] occPx;
+    readonly byte[] occPx;
     static readonly int OccId = Shader.PropertyToID("_Occ"), StampId = Shader.PropertyToID("_Stamp"), MapId = Shader.PropertyToID("_Map"), StampSizeId = Shader.PropertyToID("_StampSize"), ClipId = Shader.PropertyToID("_Clip");
 
     public DotMapLightsGpu(int w, int h)
     {
         W = w; H = h;
         mat = new Material(Shader.Find("DotMap/LightPass")) { hideFlags = HideFlags.DontSave, name = "DotMap light pass" };
-        occTex = new Texture2D(w, h, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = "DotMap light occluders", hideFlags = HideFlags.DontSave };
-        occPx = new Color32[w * h];
+        occTex = new Texture2D(w, h, TextureFormat.R8, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = "DotMap light occluders", hideFlags = HideFlags.DontSave };
+        occPx = new byte[w * h];
         mesh.indexFormat = IndexFormat.UInt32; mesh.MarkDynamic();
         mat.SetVector(MapId, new Vector4(w, h, 1f / w, 1f / h));
         mat.SetTexture(OccId, occTex);
@@ -55,27 +55,35 @@ public class DotMapLightsGpu : System.IDisposable
         Free(Target); Free(mat); Free(occTex); Free(stampTex); Free(mesh); Free(clearMesh); cb.Release();
     }
 
-    // ---- the occluder map: r = 0 ground, 1 tree, 2 building; g = which own-light object (the castle's pieces) shows there ----
+    // ---- the occluder map, one byte a pixel (R8: a quarter of RGBA32 to upload): bits 0-1 = 0 ground, 1 tree, 2 building;
+    // bits 2-7 = which own-light object (the castle's pieces) shows there (its slot, 0 none) ----
     readonly List<int> ownOwners = new List<int>();   // own-light owners (object orders), slot = index + 1
     int Slot(int owner) { int k = ownOwners.IndexOf(owner); if (k < 0) { ownOwners.Add(owner); k = ownOwners.Count - 1; } return k + 1; }
-    Color32 OccCol(byte o, int top) { int k = top > 0 ? ownOwners.IndexOf(top) : -1; return new Color32(o, (byte)(k + 1), 0, 255); }
+    byte OccByte(byte o, int top)
+    {
+        if (top <= 0) return o;
+        for (int k = 0; k < ownOwners.Count; k++) if (ownOwners[k] == top) return (byte)(o | (k + 1) << 2);
+        return o;
+    }
     /// <summary>The occluders over the whole map (occ: 1 tree, 2 building; top: which object shows, its order).</summary>
     public void SetOcc(byte[] occ, int[] top, List<double[]> emitters)
     {
         foreach (var e in emitters) if (e[0] < 0.5 && e[6] > 0.5) Slot((int)e[11]);
-        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { int i = y * W + x; occPx[i] = OccCol(occ[i], top[i]); }
-        occTex.SetPixels32(occPx); occTex.Apply(false);
+        int n = W * H;
+        if (ownOwners.Count == 0) System.Array.Copy(occ, occPx, n);
+        else for (int i = 0; i < n; i++) occPx[i] = OccByte(occ[i], top[i]);
+        occTex.LoadRawTextureData(occPx); occTex.Apply(false);
     }
     /// <summary>The occluders again in [x0, x1) x [y0, y1) only (a local pass).</summary>
     public void SetOcc(byte[] occ, int[] top, List<double[]> emitters, int x0, int y0, int x1, int y1)
     {
         foreach (var e in emitters) if (e[0] < 0.5 && e[6] > 0.5 && !ownOwners.Contains((int)e[11])) { SetOcc(occ, top, emitters); return; }   // (a new own-light owner: every slot again)
         int w = x1 - x0, h = y1 - y0; if (w <= 0 || h <= 0) return;
-        var block = new Color32[w * h];
-        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { int i = (y0 + y) * W + x0 + x; block[y * w + x] = occPx[i] = OccCol(occ[i], top[i]); }
-        var tmp = new Texture2D(w, h, TextureFormat.RGBA32, false, true); tmp.SetPixels32(block); tmp.Apply(false);
+        var block = new byte[w * h];
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { int i = (y0 + y) * W + x0 + x; block[y * w + x] = occPx[i] = OccByte(occ[i], top[i]); }
+        var tmp = new Texture2D(w, h, TextureFormat.R8, false, true); tmp.LoadRawTextureData(block); tmp.Apply(false);
         if (SystemInfo.copyTextureSupport != CopyTextureSupport.None) Graphics.CopyTexture(tmp, 0, 0, 0, 0, w, h, occTex, 0, 0, x0, y0);
-        else { occTex.SetPixels32(occPx); occTex.Apply(false); }
+        else { occTex.LoadRawTextureData(occPx); occTex.Apply(false); }
         if (Application.isPlaying) Object.Destroy(tmp); else Object.DestroyImmediate(tmp);
     }
 
