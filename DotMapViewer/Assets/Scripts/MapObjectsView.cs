@@ -58,14 +58,71 @@ public class MapObjectsView : MonoBehaviour
     /// DotMapLayers.BuildStepped): the map on screen stays until the new one is whole, then the two swap at once.</summary>
     public System.Collections.IEnumerator UseStepped(DotMapLayers.Layers L)
     {
+        // the new map gets a material of its own: the old one's is switched off to hide it at once (Retire)
+        if (root != null && material != null) { retiredMats.Add(material); material = null; }
         if (material == null) material = DotMapLayers.AtmosphereMaterial();
         if (material != null) material.hideFlags = HideFlags.DontSave;
         GameObject made = null;
         var it = DotMapLayers.BuildStepped(transform, L, material, g => made = g);
         while (it.MoveNext()) yield return null;
-        Clear(made);   // the old map goes (its time and weather are kept for the new one)
+        Retire(made);   // the old map goes (its time and weather are kept for the new one): hidden now, destroyed bit by bit
         root = made;
         Shown();
+    }
+
+    // An old map put away by a swap: hidden at once, then switched off and destroyed a little each frame (Update).
+    // Measured at 4x (16.7k objects): deactivating it took about 20 ms, destroying 18, freeing the merged tree meshes
+    // 28 and its people 20-35, all in the frame of the swap. Now that frame only switches its material off (every
+    // sprite and tree mesh of the map draws with it, the people out too), hides what draws with other materials (the
+    // people's parts, monsters, fires: DotMapWalkers.Retire) and removes the root's scripts but the walkers' (as a
+    // destroy would: atmosphere, ruins, lights, live ground); later frames deactivate it group by group (cheaper than
+    // one by one) and destroy it from the leaves up
+    readonly System.Collections.Generic.List<GameObject> hiding = new System.Collections.Generic.List<GameObject>();
+    readonly System.Collections.Generic.List<Transform> dying = new System.Collections.Generic.List<Transform>();
+    readonly System.Collections.Generic.List<Material> retiredMats = new System.Collections.Generic.List<Material>();
+    int hidingAt, dyingAt;
+    const int HidePerFrame = 2000, DestroyPerFrame = 500;   // about 2 and 3-6 ms at 4x (Editor, destroyed at once)
+    void Retire(GameObject keep)
+    {
+        if (Atmosphere != null) { keepTime = Atmosphere.timeOfDay; keepFlow = Atmosphere.timeFlows; keepWeather = Atmosphere.weather; }
+        foreach (var m in retiredMats) if (m != null) m.SetShaderPassEnabled("Always", false);   // (the Atmosphere shader's one pass)
+        for (int i = transform.childCount - 1; i >= 0; i--)
+        {
+            var c = transform.GetChild(i).gameObject; if (c == keep) continue;
+            var walkers = c.GetComponent<DotMapWalkers>(); if (walkers != null) walkers.Retire();
+            foreach (var b in c.GetComponents<MonoBehaviour>()) if (b != walkers) { if (Application.isPlaying) Destroy(b); else DestroyImmediate(b); }
+            foreach (Transform g in c.transform) foreach (Transform gg in g) hiding.Add(gg.gameObject);
+            var all = c.GetComponentsInChildren<Transform>(true);   // (a parent before its children: taken from the end)
+            for (int k = all.Length - 1; k >= 0; k--) dying.Add(all[k]);
+        }
+        foreach (var t in copies) if (t != null) { if (Application.isPlaying) Destroy(t); else DestroyImmediate(t); }
+        copies.Clear();
+        root = null; ObjectCount = 0; RoadCount = 0; Atmosphere = null;
+    }
+    void Update() { if (dying.Count > 0) DestroyDying(HidePerFrame, DestroyPerFrame); }
+    void DestroyDying(int hideMost, int most)
+    {
+        for (int n = 0; hidingAt < hiding.Count && n < hideMost; hidingAt++, n++) if (hiding[hidingAt] != null) hiding[hidingAt].SetActive(false);
+        if (hidingAt < hiding.Count) return;
+        for (int n = 0; dyingAt < dying.Count && n < most; dyingAt++)
+        {
+            var t = dying[dyingAt]; if (t == null) continue;   // (gone with its owner already, e.g. a walker)
+            var go = t.gameObject;
+            // the sprites (Sprite.Create) and the merged trees' meshes are not assets: freed with their objects, each
+            // tree mesh with its own run (DotMapTrees.Free all at once took 28 ms at 4x)
+            var r = go.GetComponent<SpriteRenderer>();
+            if (r != null && r.sprite != null) { if (Application.isPlaying) Destroy(r.sprite); else DestroyImmediate(r.sprite); }
+            var mf = go.GetComponent<MeshFilter>();
+            if (mf != null && mf.sharedMesh != null && go.GetComponentInParent<DotMapTrees>(true) != null)
+            { var m = mf.sharedMesh; mf.sharedMesh = null; if (Application.isPlaying) Destroy(m); else DestroyImmediate(m); n += 3; }   // (a mesh costs about 4 objects)
+            var trees = go.GetComponent<DotMapTrees>(); if (trees != null) trees.Free();   // (any left)
+            if (Application.isPlaying) Destroy(go); else DestroyImmediate(go);
+            n++;
+        }
+        if (dyingAt < dying.Count) return;
+        dying.Clear(); dyingAt = 0; hiding.Clear(); hidingAt = 0;
+        foreach (var m in retiredMats) if (m != null) { if (Application.isPlaying) Destroy(m); else DestroyImmediate(m); }
+        retiredMats.Clear();
     }
     // the map just built (root) on screen
     void Shown()
@@ -94,6 +151,7 @@ public class MapObjectsView : MonoBehaviour
     // every map under the view but keep (a map being built a little each frame, or just built)
     void Clear(GameObject keep)
     {
+        if (dying.Count > 0) DestroyDying(int.MaxValue, int.MaxValue);   // (an old map still going: all of it now)
         if (Atmosphere != null) { keepTime = Atmosphere.timeOfDay; keepFlow = Atmosphere.timeFlows; keepWeather = Atmosphere.weather; }
         for (int i = transform.childCount - 1; i >= 0; i--)
         {

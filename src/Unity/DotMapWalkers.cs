@@ -505,7 +505,19 @@ public partial class DotMapWalkers : MonoBehaviour
         if (w.shadow != null) w.shadow.enabled = (partsKey & 4) != 0;
     }
     [System.NonSerialized] public float catchUp = 1f;
-    void OnDisable() { RemoveAll(); RemoveMonsters(); RemoveRaidThings(); }
+    void OnDisable() { if (retired) return; RemoveAll(); RemoveMonsters(); RemoveRaidThings(); }
+    // the map is put away a little at a time (MapObjectsView.Retire): stop, hide what is out now (the people inside are
+    // off already) and leave the objects to be destroyed with the map; OnDestroy frees the rest. Destroying every
+    // person at once took 20-35 ms of the frame of a 4x map's swap
+    bool retired;
+    public void Retire()
+    {
+        retired = true; enabled = false;
+        foreach (var w in walkers) if (w.go != null && w.go.activeSelf) w.go.SetActive(false);
+        foreach (var m in monsterList) if (m.go != null && m.go.activeSelf) m.go.SetActive(false);
+        foreach (var d in damages) { if (d.stain != null) d.stain.SetActive(false); if (d.fire != null) d.fire.SetActive(false); }
+        foreach (var f in flashes) if (f.g != null) f.g.SetActive(false);
+    }
     void OnDestroy()
     {
         RemoveAll(); RemoveMonsters(); RemoveRaidThings();
