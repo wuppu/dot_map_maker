@@ -30,20 +30,25 @@ public class MapObjectsView : MonoBehaviour
         var L = new DotMapLayers.Layers
         {
             terrain = Load<Texture2D>("layer_terrain_native"), terrainSunless = Load<Texture2D>("layer_terrain_sunless_native"),
-            roads = Load<Texture2D>("layer_roads_native"), roadsSunless = Load<Texture2D>("layer_roads_sunless_native"),
+            roads = Load<Texture2D>("layer_roads_native"), roadsSunless = Load<Texture2D>("layer_roads_sunless_native"), outline = Load<Texture2D>("layer_outline_native"),
             atlas = Load<Texture2D>("layer_objects_atlas"),
             objectsCsv = Load<TextAsset>("layer_objects")?.text, roadsCsv = Load<TextAsset>("layer_roads")?.text,
             cloudTile = Load<Texture2D>("cloud_tile_512"), waterMask = Load<Texture2D>("lake_map_water_mask_1x"), lightMap = Load<Texture2D>("lake_map_lights_1x"),
             objectsOcc = Load<Texture2D>("layer_objects_occ"), terrainOcc = Load<Texture2D>("layer_terrain_occ"), lightsCsv = Load<TextAsset>("layer_lights")?.text, villagesCsv = Load<TextAsset>("layer_villages")?.text,
+            liveGround = Load<Texture2D>("layer_live_ground"), liveInfo = Load<Texture2D>("layer_live_info"), liveRaw = Load<Texture2D>("layer_live_raw"), liveCsv = Load<TextAsset>("layer_live")?.text,
         };
         if (L.terrain == null || L.atlas == null || L.objectsCsv == null) { Clear(); return; }
-        Use(L);
+        Use(L, true);
     }
+    // copies of imported textures the live ground writes into (DotMapLayers.LiveCopies), freed with the map
+    readonly System.Collections.Generic.List<Texture2D> copies = new System.Collections.Generic.List<Texture2D>();
 
     // build from a map made in memory (Play mode)
-    public void Use(DotMapLayers.Layers L)
+    public void Use(DotMapLayers.Layers L) { Use(L, false); }
+    void Use(DotMapLayers.Layers L, bool assets)
     {
         Clear();
+        if (assets) copies.AddRange(DotMapLayers.LiveCopies(L));
         if (material == null) material = DotMapLayers.AtmosphereMaterial();
         if (material != null) material.hideFlags = HideFlags.DontSave;
         root = DotMapLayers.Build(transform, L, material);
@@ -79,6 +84,8 @@ public class MapObjectsView : MonoBehaviour
             var c = transform.GetChild(i).gameObject;
             if (Application.isPlaying) Destroy(c); else DestroyImmediate(c);
         }
+        foreach (var t in copies) if (t != null) { if (Application.isPlaying) Destroy(t); else DestroyImmediate(t); }
+        copies.Clear();
         root = null; ObjectCount = 0; RoadCount = 0; Atmosphere = null;
     }
 }

@@ -190,7 +190,7 @@ public partial class DotMapWalkers
         w.work = workBuildings.Count > 0 ? workBuildings[NearPick(workBuildings, w.pos)] : works[NearPick(works, w.pos)];
         w.personName = !string.IsNullOrEmpty(dd.name) && !usedNames.Contains(dd.name) ? dd.name : NewName(); usedNames.Add(w.personName); w.go.name = "walker " + w.personName;
         w.state = State.Inside; w.timer = Random.Range(0f, 12f); w.go.SetActive(false);
-        walkers.Add(w);
+        walkers.Add(w); PartsOf(w);
     }
 
     // ---- shelters ----

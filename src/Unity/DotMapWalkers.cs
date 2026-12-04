@@ -83,6 +83,7 @@ public partial class DotMapWalkers : MonoBehaviour
         }
         away = new bool[doors.Count]; resident = new bool[doors.Count];
         doorsAtInit = doors.Count; closed = new bool[doors.Count]; lost = 0; deadList.Clear(); refugeDoors.Clear(); RemoveRaidThings();
+        placesCache = null; ruinsCache = null;   // (a new map: found again)
         group0.Clear(); foreach (var o in objs) group0[o] = o.group;   // (the groups as the map was made: a fallen village's buildings get theirs back when mended)
         FindRuins(objs);   // the ruined village: its monsters, and the people keep away
         if (manorN > 0) { works.Add(new Vector2(manorSum.x / manorN, manorLow - 3)); workBuildings.Add(new Vector2(manorSum.x / manorN, manorLow - 3)); }   // (the castle, by its gate)
@@ -454,6 +455,29 @@ public partial class DotMapWalkers : MonoBehaviour
         float total = Time.deltaTime * Mathf.Max(1f, catchUp);
         int n = Mathf.Clamp(Mathf.CeilToInt(total * Pace() / 0.5f), 1, 60);
         for (int i = 0; i < n; i++) Tick(total / n);
+        NightParts();
+    }
+    // the parts that draw nothing right now are switched off, not drawn and thrown away (same picture, user: less work):
+    // a lantern pixel shows only above light 0.3, its pools above 0.01 (DotMap/Lantern and DotMap/Glow discard below),
+    // a shadow only under the sun (DotMap/Shadow); with the effects off lanterns and pools never show, shadows always
+    int partsKey = -1;
+    void NightParts(bool force = false)
+    {
+        if (atmosphere == null) return;
+        bool fx = atmosphere.effectsOn; float l = atmosphere.LampLight;
+        bool lantern = fx && l > 0.3f, glow = fx && l > 0.01f, shadow = !fx || atmosphere.SunShadows;
+        int key = (lantern ? 1 : 0) | (glow ? 2 : 0) | (shadow ? 4 : 0);
+        if (key == partsKey && !force) return;
+        partsKey = key;
+        foreach (var w in walkers) PartsOf(w);
+    }
+    void PartsOf(Walker w)
+    {
+        if (partsKey < 0) return;
+        if (w.lantern != null) w.lantern.enabled = (partsKey & 1) != 0;
+        if (w.glow != null) w.glow.enabled = (partsKey & 2) != 0;
+        if (w.leak != null) w.leak.enabled = (partsKey & 2) != 0;
+        if (w.shadow != null) w.shadow.enabled = (partsKey & 4) != 0;
     }
     [System.NonSerialized] public float catchUp = 1f;
     void OnDisable() { RemoveAll(); RemoveMonsters(); RemoveRaidThings(); }
@@ -649,7 +673,7 @@ public partial class DotMapWalkers : MonoBehaviour
             }
             else Place(w, w.pos, st == State.Walking, 0, st == State.Resting || w.sitting);
             if (st == State.Fighting && unseen) w.go.SetActive(false);
-            walkers.Add(w); bySaved.Add(w);
+            walkers.Add(w); bySaved.Add(w); PartsOf(w);
         }
         LinkRaid(bySaved);   // each monster's foe in the fight going on
         return true;
@@ -657,10 +681,11 @@ public partial class DotMapWalkers : MonoBehaviour
 
     // ---- anyone out who sees a monster near (24 px) and is not fighting runs home (user choice): night owls, late workers,
     // anyone; whatever they were at, they drop it ----
+    readonly List<Vector2> seenTmp = new List<Vector2>();
     void FleeFromMonsters()
     {
         if (monsterList.Count == 0) return;
-        var seen = new List<Vector2>();
+        var seen = seenTmp; seen.Clear();   // (kept and reused: this runs every tick)
         foreach (var m in monsterList) if (m.go != null && m.go.activeSelf && m.state != MState.Dead && m.state != MState.Hidden) seen.Add(m.pos);
         if (seen.Count == 0) return;
         foreach (var w in walkers)
@@ -789,7 +814,7 @@ public partial class DotMapWalkers : MonoBehaviour
             w.personName = NewName(); usedNames.Add(w.personName); w.go.name = "walker " + w.personName;
             w.state = State.Inside; w.timer = Random.Range(0f, 12f);   // they come out one by one
             w.go.SetActive(false);
-            walkers.Add(w);
+            walkers.Add(w); PartsOf(w);
         }
         // every map has a repairer or two (one in 25 people at least): someone to mend what the monsters burn
         int rep = 0; foreach (var w in walkers) if (w.pattern == Pattern.Repairer) rep++;

@@ -50,10 +50,11 @@ public static class DotMapUnity
         return new DotMapLayers.Layers
         {
             terrain = T("layer_terrain_native.png"), terrainSunless = T("layer_terrain_sunless_native.png"),
-            roads = T("layer_roads_native.png"), roadsSunless = T("layer_roads_sunless_native.png"),
+            roads = T("layer_roads_native.png"), roadsSunless = T("layer_roads_sunless_native.png"), outline = T("layer_outline_native.png"),
             atlas = T("layer_objects_atlas.png"), objectsCsv = S("layer_objects.csv"), roadsCsv = S("layer_roads.csv"),
             cloudTile = T("cloud_tile_512.png"), waterMask = T("lake_map_water_mask_1x.png"), lightMap = T("lake_map_lights_1x.png"),
             objectsOcc = T("layer_objects_occ.png"), terrainOcc = T("layer_terrain_occ.png"), lightsCsv = S("layer_lights.csv"), villagesCsv = S("layer_villages.csv"),
+            liveGround = T("layer_live_ground.png"), liveInfo = T("layer_live_info.png"), liveRaw = T("layer_live_raw.png"), liveCsv = S("layer_live.csv"),
         };
     }
 
@@ -82,7 +83,7 @@ public static class DotMapUnity
         Setup(o, outDir, keep, img);
         var t0 = DateTime.Now;
         string summary;
-        try { summary = DotMapMaker.Build(outDir ?? "dotmap", o.seed); }
+        try { summary = DotMapMaker.Build(outDir ?? "dotmap", o.seed); Compose(img, outDir ?? "dotmap"); }
         finally { DotMapMaker.ReleaseState(); DotMapMaker.Images = null; DotMapMaker.Previews = true; }   // nothing of this build stays in memory but its results
         return new Result { summary = summary, textures = img.Textures, texts = img.Texts, seconds = (DateTime.Now - t0).TotalSeconds };
     }
@@ -134,7 +135,7 @@ public static class DotMapUnity
     public static bool CpuNeeded(string file)
     {
         return file == "layer_objects_atlas.png" || file == "layer_objects_occ.png" || file == "layer_terrain_occ.png"
-            || file == "lake_map_water_mask_1x.png" || file == "cloud_tile_512.png";
+            || file == "lake_map_water_mask_1x.png" || file == "cloud_tile_512.png" || file.StartsWith("layer_live_");
     }
     // let go of the CPU copy of every texture given (once nothing reads them on the CPU any more): about half their
     // memory, on a phone where CPU and GPU share one RAM
@@ -153,7 +154,7 @@ public static class DotMapUnity
         DotMapMaker.OnStage = s => job.stage = s;
         job.thread = new System.Threading.Thread(() =>
         {
-            try { job.summary = DotMapMaker.Build("dotmap", o.seed); }
+            try { job.summary = DotMapMaker.Build("dotmap", o.seed); Compose(img, "dotmap"); job.stage = "compose"; }
             catch (Exception ex) { job.error = ex; }
             finally
             {
@@ -172,8 +173,25 @@ public static class DotMapUnity
         return job;
     }
 
+    // Unity puts the map's layers together itself from whole sprites (user choice; DotMapCompose): the generator's own cut
+    // layer pictures are dropped and Unity's take their names. Off: the generator's layers as before.
+    public static bool UseCompose = true;
+    public static DotMapCompose.Result LastCompose;   // (checks: the composer's result of the last build, when KeepComposeResult)
+    public static bool KeepComposeResult;
+    static void Compose(DotMapImagesUnity img, string dir)
+    {
+        var cd = DotMapMaker.LastCompose; DotMapMaker.LastCompose = null;
+        if (!UseCompose || cd == null) return;
+        var r = DotMapCompose.Run(cd, img.CoreObjectsCsv);
+        img.Composing = true;
+        try { DotMapCompose.Save(r, img, dir); } finally { img.Composing = false; }
+        LastCompose = KeepComposeResult ? r : null;
+    }
+
     static void Setup(Options o, string outDir, Func<string, bool> keep, DotMapImagesUnity img)
     {
+        DotMapMaker.KeepCompose = UseCompose;
+        if (UseCompose) img.Replaced = new HashSet<string>(DotMapCompose.Files);
         if (string.IsNullOrEmpty(o.packDir) || !System.IO.Directory.Exists(o.packDir))
             throw new System.IO.DirectoryNotFoundException("Sprite pack folder not found: " + o.packDir);
         DotMapMaker.Images = img;

@@ -97,7 +97,7 @@ public static class DotMapMaker
     // legacy depth-limited quicksort, Unity's Mono runs introsort. Objects are drawn in y order with many equal y, so that
     // order shows in the picture. This is the legacy quicksort (ArraySortHelper.DepthLimitedQuickSort, depth 32) copied
     // step by step: every host draws exactly the map the PowerShell build always drew.
-    static void SortNetFx<T>(List<T> list, Comparison<T> cmp)
+    internal static void SortNetFx<T>(List<T> list, Comparison<T> cmp)
     {
         int n = list.Count; if (n < 2) return;
         var a = list.ToArray();
@@ -146,14 +146,14 @@ public static class DotMapMaker
         k[lo + i - 1] = d;
     }
 
-    static int C(string hex) { return Convert.ToInt32(hex.TrimStart('#'), 16) | unchecked((int)0xFF000000); }
-    static int R(int c) { return (c >> 16) & 255; } static int G(int c) { return (c >> 8) & 255; } static int B(int c) { return c & 255; }
+    internal static int C(string hex) { return Convert.ToInt32(hex.TrimStart('#'), 16) | unchecked((int)0xFF000000); }
+    internal static int R(int c) { return (c >> 16) & 255; } internal static int G(int c) { return (c >> 8) & 255; } internal static int B(int c) { return c & 255; }
     static int Mix(int a, int b, double t) { return unchecked((int)0xFF000000) | ((int)(R(a) + (R(b) - R(a)) * t) << 16) | ((int)(G(a) + (G(b) - G(a)) * t) << 8) | (int)(B(a) + (B(b) - B(a)) * t); }
-    static int Mul(int a, double k) { return Mix(unchecked((int)0xFF000000), a, k); }
+    internal static int Mul(int a, double k) { return Mix(unchecked((int)0xFF000000), a, k); }
 
     // ---------- noise ----------
     public static int NoiseSalt = 0; // changes every noise field per seed (0 keeps the original look)
-    static double Hash(int x, int y, int s) { unchecked { uint h = (uint)(x * 374761393 + y * 668265263 + (s + NoiseSalt) * 982451653); h = (h ^ (h >> 13)) * 1274126177u; h ^= h >> 16; return (h & 0xFFFFFF) / (double)0x1000000; } }
+    internal static double Hash(int x, int y, int s) { unchecked { uint h = (uint)(x * 374761393 + y * 668265263 + (s + NoiseSalt) * 982451653); h = (h ^ (h >> 13)) * 1274126177u; h ^= h >> 16; return (h & 0xFFFFFF) / (double)0x1000000; } }
     static double Smooth(double t) { return t * t * (3 - 2 * t); }
     static double VNoise(double x, double y, int s)
     {
@@ -171,12 +171,12 @@ public static class DotMapMaker
     static double Dither(int x, int y) { return (Bayer[(y & 3) * 4 + (x & 3)] + 0.5) / 16.0; }
 
     // ---------- palette ----------
-    static readonly int[] Water = { C("#2f3a4b"), C("#3a4659"), C("#465469"), C("#566479"), C("#6b788c"), C("#8590a2") };
+    internal static readonly int[] Water = { C("#2f3a4b"), C("#3a4659"), C("#465469"), C("#566479"), C("#6b788c"), C("#8590a2") };
     static readonly int Mud = C("#4a463b"), Bank = C("#5c5745"), Sand = C("#8b8268"), Sand2 = C("#9d937a");
     static readonly int[] Ground = { C("#5f5d4a"), C("#6c6a54"), C("#7a775f"), C("#878369") };
     static readonly int[] Grass = { C("#46523d"), C("#525e45"), C("#5f6a4d") };
-    static readonly int[] PathC = { C("#7f7a64"), C("#948d74"), C("#a39b82") };
-    static readonly int[] Stone = { C("#5d5f63"), C("#74777b"), C("#8c8f92"), C("#a5a7a8") };
+    internal static readonly int[] PathC = { C("#7f7a64"), C("#948d74"), C("#a39b82") };
+    internal static readonly int[] Stone = { C("#5d5f63"), C("#74777b"), C("#8c8f92"), C("#a5a7a8") };
     static int[][] Trees = {
         new[]{ C("#1f2e29"), C("#2b3e34"), C("#385140"), C("#48654d"), C("#5c7a59") }, // pine green
         new[]{ C("#25352b"), C("#334733"), C("#425c3d"), C("#557249"), C("#6c8a55") }, // leafy green
@@ -1262,6 +1262,7 @@ public static class DotMapMaker
     // again for the next Build. The pack sprite cache stays (it only changes with the pack).
     public static void ReleaseState()
     {
+        LastCompose = null;   // (a host takes it before this)
         px = new int[0]; kind = new byte[0]; wdist = new float[0]; stamped = new bool[0]; sunShadow = new bool[0]; treeMask = new bool[0];
         owner = new int[0]; objId = new int[0]; roadEdge = new bool[0]; bridgePx = new bool[0]; sunless = null; lightI = null; master = null;
         objInfos.Clear(); bridgeRefl.Clear(); lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
@@ -1528,15 +1529,18 @@ public static class DotMapMaker
             }
 
         // 4. objects (y-sorted). Pack sprites keep their own colours; my own drawing uses the terrain palette.
+        LastCompose = null;
+        ComposeData cd = !KeepCompose ? null : new ComposeData { W = W, H = H, OX = OX, OY = OY, floor = (int[])px.Clone(), kind = (byte[])kind.Clone(),
+            roadEdge = (bool[])roadEdge.Clone(), stamped = (bool[])stamped.Clone(), sunShadow = (bool[])sunShadow.Clone(), treeMask = (bool[])treeMask.Clone(), keepCols = new List<int>(castleCols) };
         var objs = new List<KeyValuePair<double, Action>>();
         FitBridgesToLand();   // planned on the raw water shape: stretch ends that ended up over water to the final shore
-        foreach (var b in bridges) { var bb = b; objs.Add(new KeyValuePair<double, Action>(Math.Max(b[1], b[3]), () => DrawBridge(bb))); }
+        foreach (var b in bridges) { var bb = b; objs.Add(new KeyValuePair<double, Action>(Math.Max(b[1], b[3]), () => { if (cd != null) cd.ops.Add(new ComposeOp { type = 1, b = (double[])bb.Clone() }); DrawBridge(bb); })); }
         // manor = the focal point: a compact walled castle cluster on the upper left, open ground around it
-        foreach (var vm in villageManors) { int vx = vm[0], vy = vm[1]; objs.Add(new KeyValuePair<double, Action>(vy - 18, () => DrawCourt(vx - 29, vy - 18, vx + 29, vy + 18))); }   // the old manors' courts (the castle has its own walls)
+        foreach (var vm in villageManors) { int vx = vm[0], vy = vm[1]; objs.Add(new KeyValuePair<double, Action>(vy - 18, () => { if (cd != null) cd.ops.Add(new ComposeOp { type = 2, x0 = vx - 29, y0 = vy - 18, x1 = vx + 29, y1 = vy + 18 }); DrawCourt(vx - 29, vy - 18, vx + 29, vy + 18); })); }   // the old manors' courts (the castle has its own walls)
         foreach (var bd in blds)
         {
             var o = bd; bool ruin = IsRuin(o);
-            objs.Add(new KeyValuePair<double, Action>((int)o[3], () => { stampRuin = ruin; Stamp((string)o[0], (int)o[1], (int)o[2], (int)o[3], true); stampRuin = false; }));
+            objs.Add(new KeyValuePair<double, Action>((int)o[3], () => { if (cd != null) cd.ops.Add(new ComposeOp { type = 0, name = (string)o[0], angle = (int)o[1], x = (int)o[2], y = (int)o[3], ruin = ruin }); stampRuin = ruin; Stamp((string)o[0], (int)o[1], (int)o[2], (int)o[3], true); stampRuin = false; }));
             if (o.Length > 4 && (bool)o[4]) specialFeet.Add((((int)o[3] + OY) / 2) * 100000 + ((int)o[2] + OX) / 2);   // the landmarks, by their foot (native px)
             if (ruin) ruinFeet.Add((((int)o[3] + OY) / 2) * 100000 + ((int)o[2] + OX) / 2);
         }
@@ -1617,10 +1621,11 @@ public static class DotMapMaker
             string nm = TreeSprite(t[0], t[1]); int ang = Angles[(int)(Hash(fx, fy, 91) * 8) & 7];
             int vr = TreeVariant(nm, t[0], t[1]);
             if (RuinNear(t[0], t[1])) vr = 7;   // withered, by the ruined village
-            objs.Add(new KeyValuePair<double, Action>(fy, () => { Variant = vr; Stamp(nm, ang, fx, fy, true); Variant = 0; }));
+            objs.Add(new KeyValuePair<double, Action>(fy, () => { if (cd != null) cd.ops.Add(new ComposeOp { type = 0, name = nm, angle = ang, x = fx, y = fy, variant = vr }); Variant = vr; Stamp(nm, ang, fx, fy, true); Variant = 0; }));
         }
         SortNetFx(objs, (p, q) => p.Key.CompareTo(q.Key));   // same tie order in every host (see SortNetFx)
         foreach (var o in objs) o.Value();
+        LastCompose = cd;
         Stage("objects");
         OutlineClusters(110); // trial 4: one outline around each clump of objects, none inside
         Stage("outline");
@@ -1645,10 +1650,10 @@ public static class DotMapMaker
 
     // ---------- Lakeside Village pack sprites (64x64 cells, 2x2 pixel blocks -> 32x32 native, pivot (16,23)) ----------
     public static string PackDir = null;
-    class Spr { public int w, h; public int[] p; public int fx = 16, fy = 23; }   // fx, fy: the foot in the sprite (pack cells: (16,23); a bigger picture: its bottom row's middle)
+    internal class Spr { public int w, h; public int[] p; public int fx = 16, fy = 23; }   // fx, fy: the foot in the sprite (pack cells: (16,23); a bigger picture: its bottom row's middle)
     static Dictionary<string, Spr> sprCache = new Dictionary<string, Spr>();
     static readonly int[] Angles = { 0, 45, 90, 135, 180, 225, 270, 315 };
-    static Spr GetSpr(string name, int angle)
+    internal static Spr GetSpr(string name, int angle)
     {
         string key = name + "/" + angle.ToString("000"); Spr s;
         if (sprCache.TryGetValue(key, out s)) return s;
@@ -1755,7 +1760,7 @@ public static class DotMapMaker
     public static bool PaletteRule = true;
     public static int Variant = 0; // per-tree colour variant set by the caller
     static double TintAmount(int c) { double l = R(c) * 0.3 + G(c) * 0.59 + B(c) * 0.11; return Math.Max(0.15, Math.Min(1, (l - 55) / 80.0)); }
-    static int Tint(int c, int v)
+    internal static int Tint(int c, int v)
     {
         switch (v)
         {
@@ -1803,13 +1808,13 @@ public static class DotMapMaker
         }
         if (shadow && name.StartsWith("buildings/castle_", StringComparison.Ordinal))
         {
-            // light from the left (user choice): the castle's whole outline falls 4 px to the right and 1 px down on the
-            // ground beside it, each ground pixel darkened once (the usual squashed shadow hid under the big castle)
+            // light from the upper left (user choice): the castle's whole outline falls CastleShadow px right and down on
+            // the ground beside it, each ground pixel darkened once (the usual squashed shadow hid under the big castle)
             var shaded = new HashSet<int>();
             for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
             {
                 if (s.p[sy * s.w + sx] == 0) continue;
-                int tx = ox + sx + 4, ty = oy + sy + 1;
+                int tx = ox + sx + CastleShadow, ty = oy + sy + CastleShadow;
                 if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue; int i = ty * W + tx;
                 if (!stamped[i] && shaded.Add(i)) { px[i] = Darker(px[i]); sunShadow[i] = true; }
             }
@@ -1817,25 +1822,29 @@ public static class DotMapMaker
         else if (shadow && name == MineName)
         {
             // a mine is a low, wide mound: the usual squashed shadow would hide under it. Its lower part (from sprite row 15)
-            // falls 4 px right and 3 px down instead, each ground pixel darkened once (user choice: a visible shadow)
+            // falls MineShadow px right and down instead, each ground pixel darkened once (user choice: a visible shadow)
             var shaded = new HashSet<int>();
             for (int sy = 15; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
             {
                 if (s.p[sy * s.w + sx] == 0) continue;
-                int tx = ox + sx + 4, ty = oy + sy + 3;
+                int tx = ox + sx + MineShadow, ty = oy + sy + MineShadow;
                 if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue; int i = ty * W + tx;
                 if (!stamped[i] && shaded.Add(i)) { px[i] = Darker(px[i]); sunShadow[i] = true; }
             }
         }
         else if (shadow)
+        {
+            // light from the upper left (user choice): the whole outline falls ObjShadow px right and down, each ground
+            // pixel darkened once
+            var shaded = new HashSet<int>();
             for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++)
             {
                 if (s.p[sy * s.w + sx] == 0) continue;
-                int tx = ox + sx + 2, ty = oy + s.fy + (sy - s.fy) / 3 + 2; // squashed footprint, offset lower-right
-                if (sy < s.fy - 9) continue;
+                int tx = ox + sx + ObjShadow, ty = oy + sy + ObjShadow;
                 if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue; int i = ty * W + tx;
-                if (!stamped[i]) { px[i] = Darker(px[i]); sunShadow[i] = true; }
+                if (!stamped[i] && shaded.Add(i)) { px[i] = Darker(px[i]); sunShadow[i] = true; }
             }
+        }
         bool isBld = name.StartsWith("buildings", StringComparison.Ordinal), isVeg = name.StartsWith("vegetation", StringComparison.Ordinal);
         bool isTree = name.StartsWith("vegetation/tree", StringComparison.Ordinal);   // asked once, not per pixel
         bool isLamp = name.StartsWith("lamps/", StringComparison.Ordinal);
@@ -1934,7 +1943,7 @@ public static class DotMapMaker
     static bool IsRuin(object[] b) { foreach (var r in ruins) if (r[0] == (int)b[2] && r[1] == (int)b[3]) return true; return false; }
     // a ruin's pixel: a window boarded up (no light), a hole in the upper roof now and then, moss along the bottom and the
     // roof edge, the rest faded (half grey) and darker
-    static int RuinColor(Spr s, int sx, int sy, int topRow, int tx, int ty)
+    internal static int RuinColor(Spr s, int sx, int sy, int topRow, int tx, int ty)
     {
         int c = s.p[sy * s.w + sx];
         if (c == WindowCol) return C("#4a3b2c");
@@ -1988,7 +1997,7 @@ public static class DotMapMaker
     };
     static readonly string[] LampNames = { "lamps/lvx_lamp_timber_off", "lamps/lvx_lamp_stone_column_off", "lamps/lvx_lamp_ornate_iron_off", "lamps/lvx_lamp_twin_lantern_off" };
     static int DistSq0(object[] b, int[] v) { int dx = (int)b[2] - v[0], dy = (int)b[3] - v[1]; return dx * dx + dy * dy; }
-    static int SpecialFamily(string name)   // 0 inn, 1 smithy, 2 chapel, 3 boathouse, -1 not special
+    internal static int SpecialFamily(string name)   // 0 inn, 1 smithy, 2 chapel, 3 boathouse, -1 not special
     {
         if (name.IndexOf("thatched_inn", StringComparison.Ordinal) >= 0) return 0;
         if (name.IndexOf("village_smithy", StringComparison.Ordinal) >= 0) return 1;
@@ -2009,6 +2018,27 @@ public static class DotMapMaker
     // drawn later stay transparent in it: that later object always covers the spot. A clump's outline ring belongs to
     // the object it outlines. Ground-level things (roads, bridges, the manor court) stay in the terrain.
     struct ObjInfo { public string name; public int angle, variant, footX, footY; }
+    // drop shadows, light from the upper left: an object's whole outline moved this many px right and down
+    public static int ObjShadow = 2, CastleShadow = 4, MineShadow = 4;
+    // Unity puts the map together itself from whole sprites (src/Unity/DotMapCompose.cs): it takes the ground as it is
+    // just before the objects pass (with its masks) and every draw step of that pass in order, and repeats the rest.
+    // KeepCompose on: Build leaves them in LastCompose (the host takes them before ReleaseState). The picture is the same.
+    public static bool KeepCompose = false;
+    public static ComposeData LastCompose;
+    public class ComposeOp
+    {
+        public int type;          // 0 stamp (name, angle, x, y in core px, variant, ruin), 1 bridge (b), 2 court (x0, y0, x1, y1)
+        public string name; public int angle, x, y, variant; public bool ruin;
+        public double[] b; public int x0, y0, x1, y1;
+    }
+    public class ComposeData
+    {
+        public int W, H, OX, OY;                      // native map size, the core's offset (core px)
+        public int[] floor; public byte[] kind;       // the ground (ARGB) and its kinds (0 land, 1 water, 2 plaza, 3 path, 4 clearing)
+        public bool[] roadEdge, stamped, sunShadow, treeMask;
+        public List<int> keepCols;                    // colours no palette set reduces (the ruined village's faded ground)
+        public List<ComposeOp> ops = new List<ComposeOp>();
+    }
     static List<ObjInfo> objInfos = new List<ObjInfo>();
     static int curObj; static int[] objId = new int[W * H];
     public static void SaveLayers(string dir)
@@ -2219,7 +2249,7 @@ public static class DotMapMaker
     // between .NET Framework and Unity's Mono, and ties pick the first match)
     static List<int> spriteColOrder = new List<int>();
     static void AddSpriteCol(int c) { if (spriteCols.Add(c)) spriteColOrder.Add(c); }
-    static int Lift(int c, double k) { int r = Math.Min(255, (int)(R(c) * k)), g = Math.Min(255, (int)(G(c) * k)), b = Math.Min(255, (int)(B(c) * k)); return unchecked((int)0xFF000000) | (r << 16) | (g << 8) | b; }
+    internal static int Lift(int c, double k) { int r = Math.Min(255, (int)(R(c) * k)), g = Math.Min(255, (int)(G(c) * k)), b = Math.Min(255, (int)(B(c) * k)); return unchecked((int)0xFF000000) | (r << 16) | (g << 8) | b; }
     static HashSet<int> bldCols = new HashSet<int>(); static bool[] treeMask = new bool[W * H];
     // forest interiors read as shaded: the deeper a tree pixel is inside the canopy mass, the darker it gets
     public static double InnerShadeMax = 0.3;
@@ -2257,7 +2287,7 @@ public static class DotMapMaker
         }
     }
     static Dictionary<int, int> darkCache = new Dictionary<int, int>();
-    static int Darker(int c) { int d; if (!darkCache.TryGetValue(c, out d)) { d = Nearest(Mul(c, 0.7)); darkCache[c] = d; } return d; }
+    internal static int Darker(int c) { int d; if (!darkCache.TryGetValue(c, out d)) { d = Nearest(Mul(c, 0.7)); darkCache[c] = d; } return d; }
 
     // ---------- fields ----------
     static readonly int[][] Fields = { new[]{ 236, 268, 262, 284 }, new[]{ 250, 236, 282, 252 }, new[]{ 560, 318, 596, 336 }, new[]{ 30, 150, 60, 170 }, new[]{ 600, 196, 630, 214 } }; // x0,y0,x1,y1
@@ -2267,6 +2297,7 @@ public static class DotMapMaker
 
     // ---------- pixel rules: one fixed palette, no stray single pixels ----------
     static List<int> master;
+    internal static List<int> MasterPalette { get { return master; } }   // (Unity's live ground: Nearest on the same palette)
     static void BuildMaster()
     {
         master = new List<int>();
@@ -2276,7 +2307,7 @@ public static class DotMapMaker
         foreach (var f in FieldCols) add(f);
         add(new[]{ Mud, Bank, Sand, Sand2, C("#3d382e"), C("#55503f"), C("#a7b0bd"), C("#8d98a6"), C("#2c2a2a"), C("#3a2a22"), C("#2f3540"), C("#5a3a26"), C("#3b271b"), C("#c9c4b6"), C("#2c3a35"), C("#393b30"), C("#45473a") });
     }
-    static int Nearest(int c)
+    internal static int Nearest(int c)
     {
         int best = master[0]; double bd = 1e18;
         foreach (var m in master)
@@ -2846,7 +2877,7 @@ public static class DotMapMaker
     }
     static bool TreeTop(int i) { return stamped[i] && treeMask[i]; }
     static bool bldPix(int i) { return stamped[i] && !treeMask[i] && bldCols.Contains(px[i]); }
-    static double Dist2(int a, int b) { double dr = R(a) - R(b), dg = G(a) - G(b), db = B(a) - B(b); return dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11; }
+    internal static double Dist2(int a, int b) { double dr = R(a) - R(b), dg = G(a) - G(b), db = B(a) - B(b); return dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11; }
     // variants come in patches (low-frequency noise) so neighbouring trees share a shade, with a little per-tree jitter
     static int TreeVariant(string nm, double x, double y)
     {

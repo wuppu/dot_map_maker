@@ -27,10 +27,12 @@ public static class DotMapLayers
     public class Layers
     {
         public Texture2D terrain, terrainSunless, roads, roadsSunless, atlas;   // layer_*.png
+        public Texture2D outline;                                               // layer_outline_native.png: the clumps' outline rings (Unity's DotMapCompose)
         public string objectsCsv, roadsCsv;                                     // layer_objects.csv, layer_roads.csv
         public Texture2D cloudTile, waterMask, lightMap;                        // for DotMapAtmosphere (optional)
         public Texture2D objectsOcc, terrainOcc; public string lightsCsv;     // for DotMapLights: live lights (optional, readable)
         public string villagesCsv;                                              // layer_villages.csv: the places' names (optional)
+        public Texture2D liveGround, liveInfo, liveRaw; public string liveCsv;   // layer_live_*: for DotMapLiveGround (optional, readable)
     }
 
     // an object's foot and kind for the Atmosphere shader, in its vertex colour (DotMapRuins turns whole objects by their
@@ -75,6 +77,27 @@ public static class DotMapLayers
     }
 
     // The default material for live time and weather (null if the shader is missing, e.g. stripped from a build).
+    /// <summary>DotMapLiveGround writes into the terrain, roads, outline, atlas and water mask it gets. A map built from
+    /// imported textures (Resources) must give it copies: written into, an asset stays changed in the Editor's memory (after
+    /// Play mode too) and the next build would show the old changes. Replaces those textures in L by copies when the map has
+    /// the live files and returns the copies (the caller frees them with the map).</summary>
+    public static List<Texture2D> LiveCopies(Layers L)
+    {
+        var made = new List<Texture2D>();
+        if (L.liveGround == null || L.liveInfo == null || L.liveRaw == null || L.liveCsv == null) return made;
+        Texture2D Copy(Texture2D t)
+        {
+            if (t == null) return null;
+            var c = new Texture2D(t.width, t.height, t.format, t.mipmapCount > 1) { name = t.name, filterMode = t.filterMode, wrapMode = t.wrapMode, hideFlags = HideFlags.DontSave };
+            if (t.isReadable) { c.LoadRawTextureData(t.GetRawTextureData<byte>()); c.Apply(false, false); }
+            else { c.Apply(false, true); Graphics.CopyTexture(t, c); }
+            made.Add(c); return c;
+        }
+        L.terrain = Copy(L.terrain); L.terrainSunless = Copy(L.terrainSunless); L.roads = Copy(L.roads); L.roadsSunless = Copy(L.roadsSunless);
+        L.outline = Copy(L.outline); L.atlas = Copy(L.atlas); L.waterMask = Copy(L.waterMask);
+        return made;
+    }
+
     public static Material AtmosphereMaterial()
     {
         var s = Shader.Find("DotMap/Atmosphere");
@@ -102,6 +125,12 @@ public static class DotMapLayers
         {
             var rsr = NewSprite(root.transform, "Roads", Sprite.Create(L.roads, new Rect(0, 0, mapW, mapH), center, 1f, 0, SpriteMeshType.FullRect), -1, material);
             Ground(rsr, L.roadsSunless ?? L.roads, 2);
+        }
+        // the outline round every clump of objects: over the ground, under every object (so never inside a clump)
+        if (L.outline != null)
+        {
+            var osr = NewSprite(root.transform, "Outlines", Sprite.Create(L.outline, new Rect(0, 0, mapW, mapH), center, 1f, 0, SpriteMeshType.FullRect), 0, material);
+            if (material != null) osr.color = new Color32(0, 0, 0, 255);   // (no foot, no kind: the Atmosphere shader leaves it as it is)
         }
 
         // Sorting: sortingOrder only goes to 32767, too few for one number per object on a big map (a 2x map has over
@@ -173,8 +202,8 @@ public static class DotMapLayers
             run.Clear();
         }
         int row = -1, lastFoot = int.MinValue;
-        if (L.atlas != null && L.objectsCsv != null)
-            foreach (var e in ParseCsv(L.objectsCsv))
+        var entries = L.atlas != null && L.objectsCsv != null ? ParseCsv(L.objectsCsv) : new List<Entry>();
+        foreach (var e in entries)
             {
                 if (e.footY != lastFoot) { row++; lastFoot = e.footY; }   // the generator draws top to bottom: rows only go down
                 e.row = row; e.localFootY = mapH / 2f - e.footY;
@@ -244,6 +273,10 @@ public static class DotMapLayers
             }
         }
         Mark("lights");
+        // shadows, reflections, outlines, forest shade and tree tops follow the objects when they move or hide
+        if (material != null && L.liveGround != null && L.liveInfo != null && L.liveRaw != null && L.liveCsv != null && L.liveGround.isReadable && L.liveInfo.isReadable && L.liveRaw.isReadable)
+            root.AddComponent<DotMapLiveGround>().Init(L, entries, root.GetComponentsInChildren<DotMapObject>(true));
+        Mark("live ground");
         // tiny people walking the roads (Play mode)
         var roadObjs = root.GetComponentsInChildren<DotMapRoad>(true);
         if (roadObjs.Length > 0)

@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.UI;
 
 // The clock-and-weather face of the viewer: a big pixel clock at the top middle of the screen over the living map,
 // drawn from the letter and digit sprites in Assets/Resources/Clock (alpha1..26 = A..Z, alpha27..34 = ? ! = + - ( ) /,
 // alpha35..44 = 1..9,0, alpha45 = colon, day1..7 = MON..SUN, am_pm1/2 = AM/PM).
-//   HH:MM  (big)  ss / am        the time; seconds and AM/PM small beside it
+//   HH:MM  (big)  am             the time; AM/PM small beside it (no seconds, user choice)
 //   SUN NOV 29                   weekday and date
 //   SUNNY 12C                    the weather and, for the real weather, the temperature
 //   TIME REAL  WEATHER GAME      where each comes from (small)
@@ -15,6 +16,9 @@ using UnityEngine;
 // With syncScene the scene follows the chosen sources: the light follows the real clock, the sky the real weather;
 // switching eases the scene's time over transitionSeconds (the short way round the clock) and the digits roll along.
 // Whole-number scales keep the pixels crisp; nothing is drawn if the sprites are missing.
+// In Play mode the face is Unity UI (user choice: less work each frame): one screen-space canvas whose images are set only
+// when something on the face changes (a minute, the date, the weather, a roll, the screen); the fade is the canvas group's
+// alpha. The face is laid out once as a list of draws (`BuildFace`), the same list the Editor's IMGUI preview draws.
 [ExecuteAlways]
 public class DotMapClock : MonoBehaviour
 {
@@ -62,6 +66,8 @@ public class DotMapClock : MonoBehaviour
 
     void Update()
     {
+        if (Application.isPlaying && Input.GetKeyDown(KeyCode.C)) timeSource = timeSource == Source.Real ? Source.Game : Source.Real;
+        if (Application.isPlaying && Input.GetKeyDown(KeyCode.V)) weatherSource = weatherSource == Source.Real ? Source.Game : Source.Real;
         if (tex.Count == 0 && Time.realtimeSinceStartup >= nextLoad) LoadSprites();
         if (real == null) { real = GetComponent<DotMapRealWeather>(); if (real == null && Application.isPlaying) real = gameObject.AddComponent<DotMapRealWeather>(); }
         // the atmosphere lives under the objects view, which may sit on an inactive object: ask the view, like MapViewer
@@ -272,13 +278,35 @@ public class DotMapClock : MonoBehaviour
 
     void OnGUI()
     {
+        if (Application.isPlaying) return;   // (Play mode: Unity UI draws the face, Update takes the keys)
         if (!show || tex.Count == 0) return;
-        var e = Event.current;
-        if (Application.isPlaying && e.type == EventType.KeyDown && e.keyCode == KeyCode.C) { timeSource = timeSource == Source.Real ? Source.Game : Source.Real; e.Use(); return; }
-        if (Application.isPlaying && e.type == EventType.KeyDown && e.keyCode == KeyCode.V) { weatherSource = weatherSource == Source.Real ? Source.Game : Source.Real; e.Use(); return; }
-        // (a tap is DotMapAppUI's: it hides the clock face; the sources are switched in its settings, or with C / V)
-        if (e.type != EventType.Repaint || alpha <= 0.005f) return;
+        if (Event.current.type != EventType.Repaint || alpha <= 0.005f) return;
+        if (!BuildFace()) return;
+        // the Editor's preview: the same draws in IMGUI
+        var keep = GUI.color;
+        foreach (var c in cmds)
+        {
+            GUI.color = new Color(c.col.r, c.col.g, c.col.b, c.col.a * alpha);
+            if (c.clip < 0) { GUI.DrawTexture(c.r, c.tex); continue; }
+            var g = clips[c.clip];
+            GUI.BeginGroup(g); GUI.DrawTexture(new Rect(c.r.x - g.x, c.r.y - g.y, c.r.width, c.r.height), c.tex); GUI.EndGroup();
+        }
+        GUI.color = keep;
+    }
 
+    // ---- the face as a list of draws: a picture, where (GUI coordinates, top-left origin), its colour (before the
+    // face's fade), and the slot it is clipped to (a rolling digit) ----
+    struct Draw { public Texture tex; public Rect r; public Color col; public int clip; }
+    readonly List<Draw> cmds = new List<Draw>(); readonly List<Rect> clips = new List<Rect>();
+    Color cur = Color.white; int curClip = -1;
+    void Add(Texture t, Rect r) { if (t != null) cmds.Add(new Draw { tex = t, r = r, col = cur, clip = curClip }); }
+    void FaceText(string text, float x, float y, int scale)
+    {
+        foreach (char ch in text) { var t = Letter(ch); if (t != null) Add(t, new Rect(x, y, t.width * scale, t.height * scale)); x += (8 + 1) * scale; }
+    }
+    bool BuildFace()
+    {
+        cmds.Clear(); clips.Clear(); cur = Color.white; curClip = -1;
         Reading(out int hour, out int minute, out int second, out DateTime date);
         bool pm = hour >= 12; int h12 = hour % 12; if (h12 == 0) h12 = 12;
         int weekday = ((int)date.DayOfWeek + 6) % 7;   // Monday = 0
@@ -296,7 +324,7 @@ public class DotMapClock : MonoBehaviour
         const int gap = 1, pad = 6;
         var ampm = T(pm ? "am_pm2" : "am_pm1");
         int bigW = (8 * 5 + gap * 4) * B;                                            // H H : M M
-        int sideW = Mathf.Max((8 + gap + 8) * s, ampm != null ? ampm.width * hs : 0);   // ss over am
+        int sideW = ampm != null ? ampm.width * hs : 0;   // am (no seconds, user choice)
         int row1 = bigW + 3 * s + sideW;
         int row2 = (26 + 5 + 26 + 5 + 17) * s;                                        // SUN NOV 29
         int unitW = (2 + 1 + 8) * hs;                                                  // ".C": a 2x2 dot and a half-size C, raised
@@ -309,29 +337,25 @@ public class DotMapClock : MonoBehaviour
         area = new Rect(x0, y0, innerW + pad * 2 * s, h);
         float cx = x0 + pad * s + innerW / 2f;
 
-        var keep = GUI.color;
-        GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.62f * alpha); GUI.DrawTexture(area, Texture2D.whiteTexture);
-        GUI.color = new Color(1f, 1f, 1f, alpha);   // every letter white, faded with the face
+        cur = new Color(0.04f, 0.05f, 0.07f, 0.62f); Add(Texture2D.whiteTexture, area);
+        cur = Color.white;   // every letter white (the face's fade comes on top)
         float y = y0 + pad * s;
 
-        // 1: HH:MM big, seconds and AM/PM beside it
+        // 1: HH:MM big, AM/PM beside it
         float x = Mathf.Round(cx - row1 / 2f);
         x += Roll(slots[0], h12 / 10, Digit, x, y, B) + gap * B;
         x += Roll(slots[1], h12 % 10, Digit, x, y, B) + gap * B;
-        var colon = Letter(':'); if (colon != null) GUI.DrawTexture(new Rect(x, y, colon.width * B, colon.height * B), colon);
+        var colon = Letter(':'); if (colon != null) Add(colon, new Rect(x, y, colon.width * B, colon.height * B));
         x += 8 * B + gap * B;
         x += Roll(slots[2], minute / 10, Digit, x, y, B) + gap * B;
         x += Roll(slots[3], minute % 10, Digit, x, y, B) + 3 * s;
-        float sx = x;
-        sx += Roll(slots[4], second / 10, Digit, sx, y, s) + gap * s;
-        Roll(slots[5], second % 10, Digit, sx, y, s);
         if (ampm != null) Roll(slots[6], pm ? 1 : 0, v => T(v == 1 ? "am_pm2" : "am_pm1"), x, y + 10 * B - ampm.height * hs, hs);   // on the digits' baseline
         y += 10 * B + 5 * s;
 
         // 2: SUN NOV 29
         x = Mathf.Round(cx - row2 / 2f);
         x += Roll(slots[7], weekday, v => T("day" + (v + 1)), x, y, s) + 5 * s;
-        Text(Months[date.Month - 1], x, y, s); x += (26 + 5) * s;
+        FaceText(Months[date.Month - 1], x, y, s); x += (26 + 5) * s;
         x += Roll(slots[8], date.Day / 10, Digit, x, y, s) + gap * s;
         Roll(slots[9], date.Day % 10, Digit, x, y, s);
         y += 10 * s;
@@ -341,21 +365,88 @@ public class DotMapClock : MonoBehaviour
         {
             y += 4 * s;
             x = Mathf.Round(cx - row3 / 2f);
-            if (weather.Length > 0) { Text(weather, x, y, s); x += TextW(weather, s) + 7 * s; }
+            if (weather.Length > 0) { FaceText(weather, x, y, s); x += TextW(weather, s) + 7 * s; }
             if (temp.Length > 0)
             {
-                Text(temp, x, y, s); x += TextW(temp, s) + 1 * s;
-                GUI.DrawTexture(new Rect(x, y, 2 * hs, 2 * hs), Texture2D.whiteTexture); x += 3 * hs;   // the degree dot, at the top
-                var cel = Letter('C'); if (cel != null) GUI.DrawTexture(new Rect(x, y, cel.width * hs, cel.height * hs), cel);
+                FaceText(temp, x, y, s); x += TextW(temp, s) + 1 * s;
+                Add(Texture2D.whiteTexture, new Rect(x, y, 2 * hs, 2 * hs)); x += 3 * hs;   // the degree dot, at the top
+                var cel = Letter('C'); if (cel != null) Add(cel, new Rect(x, y, cel.width * hs, cel.height * hs));
             }
             y += 10 * s;
         }
 
         // 4: where time and weather come from: small and faint, a footnote
         y += 4 * s;
-        GUI.color = new Color(0.86f, 0.89f, 0.93f, 0.45f * alpha);
-        Text(tags, Mathf.Round(cx - row4 / 2f), y, ts);
-        GUI.color = keep;
+        cur = new Color(0.86f, 0.89f, 0.93f, 0.45f);
+        FaceText(tags, Mathf.Round(cx - row4 / 2f), y, ts);
+        return true;
+    }
+
+
+    // ---- Play mode: the face in Unity UI ----
+    Canvas uiCanvas; CanvasGroup uiGroup; RectTransform uiRoot;
+    readonly List<RectTransform> uiNodes = new List<RectTransform>(); readonly List<RawImage> uiImages = new List<RawImage>(); readonly List<RectMask2D> uiMasks = new List<RectMask2D>();
+    int uiHash; int uiScreen;
+    void LateUpdate() { if (Application.isPlaying) UpdateUI(); }
+    void UpdateUI()
+    {
+        bool on = show && tex.Count > 0 && alpha > 0.005f && BuildFace();
+        if (uiCanvas == null) { if (!on) return; MakeCanvas(); }
+        if (uiCanvas.enabled != on) uiCanvas.enabled = on;
+        if (!on) return;
+        uiGroup.alpha = alpha;
+        int h = cmds.Count;
+        unchecked
+        {
+            foreach (var c in cmds) h = h * 31 + c.tex.GetHashCode() * 7 + c.r.GetHashCode() * 3 + c.col.GetHashCode() + c.clip;
+            foreach (var g in clips) h = h * 17 + g.GetHashCode();
+        }
+        int scr = Screen.width * 65536 + Screen.height;
+        if (h == uiHash && scr == uiScreen) return;   // (nothing changed on the face: nothing to do)
+        uiHash = h; uiScreen = scr;
+        for (int k = 0; k < cmds.Count; k++)
+        {
+            if (k >= uiNodes.Count) AddNode();
+            var c = cmds[k]; var node = uiNodes[k]; var img = uiImages[k];
+            if (!node.gameObject.activeSelf) node.gameObject.SetActive(true);
+            Rect box = c.clip >= 0 ? clips[c.clip] : c.r;
+            Place(node, box.x, box.y, box.width, box.height);
+            uiMasks[k].enabled = c.clip >= 0;
+            Place(img.rectTransform, c.r.x - box.x, c.r.y - box.y, c.r.width, c.r.height);
+            if (img.texture != c.tex) img.texture = c.tex;
+            img.color = c.col;
+        }
+        for (int k = cmds.Count; k < uiNodes.Count; k++) if (uiNodes[k].gameObject.activeSelf) uiNodes[k].gameObject.SetActive(false);
+    }
+    static void Place(RectTransform t, float x, float y, float w, float h)
+    {
+        t.anchoredPosition = new Vector2(x, -y); t.sizeDelta = new Vector2(w, h);   // (GUI coordinates: y down from the top)
+    }
+    void MakeCanvas()
+    {
+        var go = new GameObject("DotMapClock UI") { hideFlags = HideFlags.DontSave };
+        go.transform.SetParent(transform, false);
+        uiCanvas = go.AddComponent<Canvas>(); uiCanvas.renderMode = RenderMode.ScreenSpaceOverlay; uiCanvas.pixelPerfect = true; uiCanvas.sortingOrder = 0;   // (the settings' IMGUI draws over it)
+        var scaler = go.AddComponent<CanvasScaler>(); scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize; scaler.scaleFactor = 1;   // one canvas unit = one screen pixel
+        uiGroup = go.AddComponent<CanvasGroup>(); uiGroup.interactable = false; uiGroup.blocksRaycasts = false;   // (taps are DotMapAppUI's)
+        uiRoot = go.GetComponent<RectTransform>();
+    }
+    void AddNode()
+    {
+        var n = new GameObject("draw " + uiNodes.Count, typeof(RectTransform)) { hideFlags = HideFlags.DontSave };
+        var rt = n.GetComponent<RectTransform>(); rt.SetParent(uiRoot, false); TopLeft(rt);
+        var mask = n.AddComponent<RectMask2D>(); mask.enabled = false;
+        var im = new GameObject("image", typeof(RectTransform)) { hideFlags = HideFlags.DontSave };
+        var irt = im.GetComponent<RectTransform>(); irt.SetParent(rt, false); TopLeft(irt);
+        var raw = im.AddComponent<RawImage>(); raw.raycastTarget = false;
+        uiNodes.Add(rt); uiImages.Add(raw); uiMasks.Add(mask);
+    }
+    static void TopLeft(RectTransform t) { t.anchorMin = t.anchorMax = new Vector2(0, 1); t.pivot = new Vector2(0, 1); }
+    void OnDisable() { if (uiCanvas != null) uiCanvas.enabled = false; }
+    void OnDestroy()
+    {
+        if (uiCanvas != null) { if (Application.isPlaying) Destroy(uiCanvas.gameObject); else DestroyImmediate(uiCanvas.gameObject); }
+        uiNodes.Clear(); uiImages.Clear(); uiMasks.Clear(); uiHash = 0;
     }
 
     static int TextW(string text, int scale) { return text.Length == 0 ? 0 : (text.Length * (8 + 1) - 1) * scale; }
@@ -377,16 +468,16 @@ public class DotMapClock : MonoBehaviour
         float now = Time.realtimeSinceStartup;
         if (slot.shown == int.MinValue) slot.shown = value;                     // first frame: just show it
         else if (value != slot.shown) { slot.prev = slot.shown; slot.shown = value; slot.t0 = now; }
-        var cur = sprite(slot.shown); if (cur == null) return 0;
-        float w = cur.width * scale, h = cur.height * scale;
+        var now0 = sprite(slot.shown); if (now0 == null) return 0;
+        float w = now0.width * scale, h = now0.height * scale;
         float p = rollSeconds > 0 ? Mathf.Clamp01((now - slot.t0) / rollSeconds) : 1f;
-        if (p >= 1f) { GUI.DrawTexture(new Rect(x, y, w, h), cur); return w; }
-        int step = Mathf.FloorToInt(p * cur.height);                            // sprite pixels risen so far
+        if (p >= 1f) { Add(now0, new Rect(x, y, w, h)); return w; }
+        int step = Mathf.FloorToInt(p * now0.height);                           // sprite pixels risen so far
         var old = sprite(slot.prev);
-        GUI.BeginGroup(new Rect(x, y, w, h));                                     // clip to the slot
-        if (old != null) GUI.DrawTexture(new Rect(0, -step * scale, old.width * scale, old.height * scale), old);
-        GUI.DrawTexture(new Rect(0, (cur.height - step) * scale, w, h), cur);
-        GUI.EndGroup();
+        clips.Add(new Rect(x, y, w, h)); curClip = clips.Count - 1;              // clip to the slot
+        if (old != null) Add(old, new Rect(x, y - step * scale, old.width * scale, old.height * scale));
+        Add(now0, new Rect(x, y + (now0.height - step) * scale, w, h));
+        curClip = -1;
         return w;
     }
 }

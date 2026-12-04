@@ -37,9 +37,9 @@ class DotMapImport : AssetPostprocessor
             // terrain and object atlas: exact pixels, 1 px = 1 unit (the sprites are cut at runtime by DotMapLayers)
             var li = (TextureImporter)assetImporter;
             li.textureType = TextureImporterType.Default; li.alphaIsTransparency = true;
-            li.isReadable = assetPath.EndsWith("_occ.png") || assetPath.EndsWith("layer_objects_atlas.png") || assetPath.EndsWith("lake_map_water_mask_1x.png");   // read on the CPU by DotMapLights (cover and occluders) and DotMapWalkers (water)
+            li.isReadable = assetPath.EndsWith("_occ.png") || assetPath.EndsWith("layer_objects_atlas.png") || assetPath.EndsWith("lake_map_water_mask_1x.png") || assetPath.Contains("/layer_live_");   // (layer_live_*: DotMapLiveGround reads them once)   // read on the CPU by DotMapLights (cover and occluders) and DotMapWalkers (water)
             li.filterMode = FilterMode.Point; li.mipmapEnabled = false; li.npotScale = TextureImporterNPOTScale.None;
-            li.wrapMode = TextureWrapMode.Clamp; li.textureCompression = TextureImporterCompression.Uncompressed; li.maxTextureSize = 8192;   // big maps
+            li.wrapMode = TextureWrapMode.Clamp; li.textureCompression = TextureImporterCompression.Uncompressed; li.maxTextureSize = 16384;   // big maps (a whole-sprite atlas grows past 8192)
             return;
         }
         if (assetPath.StartsWith("Assets/Resources/MapData/"))

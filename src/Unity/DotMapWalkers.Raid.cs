@@ -62,8 +62,11 @@ public partial class DotMapWalkers
     }
     int AddDoor(Vector2 p, int village) { doors.Add(p); doorVillage.Add(village); EnsureDoorArrays(); return doors.Count - 1; }
 
-    DotMapVillage[] Places() { return GetComponentsInChildren<DotMapVillage>(true); }
-    DotMapRuins Ruins() { return GetComponent<DotMapRuins>(); }
+    // the places and the ruins component, found once (user: less work; the places never change after the map is built,
+    // and a search of the whole map's objects each time was the costly part)
+    DotMapVillage[] placesCache; DotMapRuins ruinsCache;
+    DotMapVillage[] Places() { if (placesCache == null) placesCache = GetComponentsInChildren<DotMapVillage>(true); return placesCache; }
+    DotMapRuins Ruins() { if (ruinsCache == null) ruinsCache = GetComponent<DotMapRuins>(); return ruinsCache; }
     bool CastleFallen() { var r = Ruins(); return r != null && r.IsFallen(-1); }
     bool Standing(DotMapVillage v) { var r = Ruins(); return v != null && !v.ruined && (r == null || !r.IsFallen(v.kind == DotMapVillage.Kind.Castle ? -1 : v.number)); }
     // a village's people: every walker whose home is one of its doors
@@ -284,7 +287,7 @@ public partial class DotMapWalkers
     {
         if (bands.Count == 0) { BuryMonsters(); return; }
         float hours = dt * HoursPerSecond() / Mathf.Max(0.01f, Pace());
-        foreach (var b in new List<Band>(bands)) BandTick(b, dt, hours);
+        bandsTick.Clear(); bandsTick.AddRange(bands); foreach (var b in bandsTick) BandTick(b, dt, hours);
         BuryMonsters();
     }
     void BandTick(Band b, float dt, float hours)
@@ -317,7 +320,7 @@ public partial class DotMapWalkers
         }
         if (!anyLeft) { bands.Remove(b); return; }
         if (b.phase == RaidPhase.Retreat) return;
-        var arrived = new List<Monster>(); int alive = 0, waiting = 0;
+        var arrived = arrivedTmp; arrived.Clear(); int alive = 0, waiting = 0;
         foreach (var m in b.members)
         {
             if (m.state != MState.Raid || m.linger) continue;
@@ -538,8 +541,8 @@ public partial class DotMapWalkers
     {
         var people = foesOfPeople ?? band;   // (whom the fighters go for: the last stand also those still on their way)
         int vn = VillageNumberOf(b.target);
-        var fighters = new List<Walker>(); foreach (var w in walkers) if (w.fighting && LivesIn(w, b.target)) fighters.Add(w);
-        var killed = new List<Walker>();
+        var fighters = fightersTmp; fighters.Clear(); foreach (var w in walkers) if (w.fighting && LivesIn(w, b.target)) fighters.Add(w);
+        var killed = killedTmp; killed.Clear();
         float sp = speed * 1.3f * dt, msp = monsterSpeed * 1.3f * dt;
         // the people: the monster that took them, else the nearest; a blow a second when close
         foreach (var w in fighters)
@@ -572,7 +575,7 @@ public partial class DotMapWalkers
         }
         // the monsters, one on one (user choice): each takes the nearest fighter within 40 px no other monster has taken,
         // keeping its own foe while that one lives; the others set the buildings on fire
-        var taken = new HashSet<Walker>();
+        var taken = takenTmp; taken.Clear();
         foreach (var o in bands) foreach (var m in o.members) if (m.state == MState.Raid && m.foe != null && m.foe.fighting && (m.foe.pos - m.pos).sqrMagnitude < 40f * 40f && taken.Add(m.foe)) { } else if (o == b) m.foe = null;
         foreach (var m in band)
         {
@@ -630,11 +633,15 @@ public partial class DotMapWalkers
             if (!any) { EndBand(b); foreach (var m in b.members) if (m.state == MState.Raid) m.fadeDelay = -1f; }
         }
     }
+    // (the per-tick lists, kept and reused: no garbage for the collector to sweep every frame of a raid)
+    readonly List<Band> bandsTick = new List<Band>(); readonly List<Monster> arrivedTmp = new List<Monster>();
+    readonly List<Walker> fightersTmp = new List<Walker>(), killedTmp = new List<Walker>(); readonly HashSet<Walker> takenTmp = new HashSet<Walker>();
+    readonly List<Vector2> spreadPos = new List<Vector2>(); readonly List<object> spreadWho = new List<object>();
     // the fight spreads out (user choice: not one heap): anyone closer than 3 px to someone who is not its foe steps
     // half a pixel away from them, never into the water
     void Spread(List<Walker> fighters, List<Monster> band)
     {
-        var pos = new List<Vector2>(); var who = new List<object>();
+        var pos = spreadPos; pos.Clear(); var who = spreadWho; who.Clear();
         foreach (var w in fighters) if (w.fighting && w.outIn <= 0) { pos.Add(w.pos); who.Add(w); }
         foreach (var m in band) if (m.state == MState.Raid && !m.linger) { pos.Add(m.pos); who.Add(m); }
         for (int i = 0; i < pos.Count; i++)

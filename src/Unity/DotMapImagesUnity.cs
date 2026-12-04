@@ -32,6 +32,16 @@ public class DotMapImagesUnity : DotMapMaker.IImages
     // set: every kept output is also written here as a file (the app keeps the map it made, to show it again at the next
     // start without making it anew); PNGs are encoded on the worker
     public string KeepDir;
+
+    // the generator's own layer pictures that Unity makes itself from whole sprites (DotMapCompose.Files): the core's
+    // versions are dropped (its object table is kept aside for the composer: CoreObjectsCsv); Composing lets Unity's through
+    public HashSet<string> Replaced; public bool Composing; public string CoreObjectsCsv;
+    bool Dropped(string name, string text)
+    {
+        if (Replaced == null || Composing || !Replaced.Contains(name)) return false;
+        if (name == "layer_objects.csv") CoreObjectsCsv = text;
+        return true;
+    }
     void WriteKept(string name, Func<byte[]> bytes)
     {
         if (string.IsNullOrEmpty(KeepDir)) return;
@@ -42,6 +52,7 @@ public class DotMapImagesUnity : DotMapMaker.IImages
     public void SaveText(string path, string text)
     {
         string name = Path.GetFileName(path);
+        if (Dropped(name, text)) return;
         if (KeepTexture != null && KeepTexture(name)) WriteKept(name, () => new System.Text.UTF8Encoding(false).GetBytes(text));
         if (WriteFiles)
         {
@@ -104,6 +115,7 @@ public class DotMapImagesUnity : DotMapMaker.IImages
     public void Save(string path, int w, int h, int[] argb)
     {
         string name = Path.GetFileName(path);
+        if (Dropped(name, null)) return;
         bool keep = KeepTexture != null && KeepTexture(name);
         if (!WriteFiles && !keep) return;
         if (keep) WriteKept(name, () => ImageConversion.EncodeArrayToPNG(ToColors(w, h, argb), UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm, (uint)w, (uint)h));

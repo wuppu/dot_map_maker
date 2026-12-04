@@ -98,6 +98,7 @@ public class DotMapAtmosphere : MonoBehaviour
     public float WeatherBlend => blend;   // 0..1 progress of the current weather change
     public float RainNow => cur.rain;     // 0..1 rain strength right now
     public float SnowNow => cur.snow;     // 0..1 snow strength right now
+    public bool SunShadows { get; private set; }   // _DM_Light.y: the sun casts shadows right now
     public float LampLight { get; private set; }   // 0..1 how strongly windows and lamps shine right now (0: plain daylight)
 
     // Snow that settles: while it snows the cover grows to full in snowAccumSeconds, after it melts away in
@@ -144,6 +145,7 @@ public class DotMapAtmosphere : MonoBehaviour
         float light = Mathf.Min(1f, t.light + cur.light) * lamps;
         LampLight = light;
         bool sun = !night && cur.rain < 0.5f && cur.snow < 0.5f;              // daylight shadows only under the sun
+        SunShadows = sun;
         Color darkCol = t.darkCol;
         Color mistCol = night ? Hex("#2a3242") : Hex("#a3abb5");
 
