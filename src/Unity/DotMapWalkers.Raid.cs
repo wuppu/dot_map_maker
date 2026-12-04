@@ -155,11 +155,32 @@ public partial class DotMapWalkers
     int lgW, lgH, lgGen; bool[] lgWet, lgCastle; byte[] lgDir; float[] lgG; int[] lgPrev, lgSeen, lgDone;
     static readonly int[] LDX = { 1, -1, 0, 0, 1, 1, -1, -1 }, LDY = { 0, 0, 1, -1, 1, -1, 1, -1 };
     Vector2 LP(int gx, int gy) { return new Vector2(gx * LS - mapW / 2f + LS / 2, gy * LS - mapH / 2f + LS / 2); }
+    // (worked out on a worker thread from Init, user: no stop when a new map comes in; about 0.5 s on a 4x map; it reads
+    // only the water map and the castle's rectangles, which nothing changes after Init, and the first use waits for it)
+    System.Threading.Tasks.Task lgJob;
+    void StartLandGrid()
+    {
+        JoinLandGrid(); lgWet = null;
+        int gw = Mathf.CeilToInt(mapW / LS), gh = Mathf.CeilToInt(mapH / LS);
+        lgJob = System.Threading.Tasks.Task.Run(() => BuildLandGrid(gw, gh));
+    }
+    void JoinLandGrid()
+    {
+        if (lgJob == null) return;
+        var j = lgJob; lgJob = null;
+        try { j.Wait(); } catch (System.Exception ex) { Debug.LogWarning("DotMapWalkers: land grid: " + ex); lgWet = null; }
+    }
     void EnsureLandGrid()
     {
+        JoinLandGrid();
         int gw = Mathf.CeilToInt(mapW / LS), gh = Mathf.CeilToInt(mapH / LS);
         if (lgWet != null && lgW == gw && lgH == gh) return;
-        lgW = gw; lgH = gh; int n = gw * gh;
+        BuildLandGrid(gw, gh);
+    }
+    void BuildLandGrid(int gw, int gh)
+    {
+        int n = gw * gh;
+        lgW = gw; lgH = gh;
         lgWet = new bool[n]; lgCastle = new bool[n]; lgDir = new byte[n]; lgG = new float[n]; lgPrev = new int[n]; lgSeen = new int[n]; lgDone = new int[n]; lgGen = 0;
         for (int gy = 0; gy < gh; gy++) for (int gx = 0; gx < gw; gx++)
         {

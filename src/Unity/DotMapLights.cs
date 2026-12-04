@@ -60,18 +60,23 @@ public class DotMapLights : MonoBehaviour
     // tree or another house gives no light; without it the occluder pixels stand in for the cover
     public void Init(DotMapObject[] objects, Texture2D objectsOcc, Texture2D terrainOccTex, string lightsCsv, int w, int h, Texture2D atlas = null, List<DotMapLayers.Entry> fixedTrees = null)
     {
+        var it = InitSteps(objects, objectsOcc, terrainOccTex, lightsCsv, w, h, atlas, fixedTrees, true);
+        while (it.MoveNext()) { }
+    }
+    /// <summary>Init a little each frame (DotMapLayers.BuildStepped): the textures' pixels and the objects are read here,
+    /// the occluder cuts and the light table are worked out on a worker thread while it yields; wait: block on it (Init).</summary>
+    public System.Collections.IEnumerator InitSteps(DotMapObject[] objects, Texture2D objectsOcc, Texture2D terrainOccTex, string lightsCsv, int w, int h, Texture2D atlas = null, List<DotMapLayers.Entry> fixedTrees = null, bool wait = false)
+    {
         mapW = w; mapH = h; srcs.Clear(); staticEmit.Clear();
-        terrainOcc = new byte[w * h];
-        if (terrainOccTex != null && terrainOccTex.isReadable)
-        {
-            var tp = terrainOccTex.GetPixels32();
-            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) terrainOcc[y * w + x] = Code(tp[(h - 1 - y) * w + x]);
-        }
+        Color32[] tp = terrainOccTex != null && terrainOccTex.isReadable ? terrainOccTex.GetPixels32() : null;
         Color32[] ap = null; int aw = 0, ah = 0;
         if (objectsOcc != null && objectsOcc.isReadable) { ap = objectsOcc.GetPixels32(); aw = objectsOcc.width; ah = objectsOcc.height; }
         Color32[] cp = null; int cw = 0, ch = 0;
         if (atlas != null && atlas.isReadable) { cp = atlas.GetPixels32(); cw = atlas.width; ch = atlas.height; }
         var byOrder = new Dictionary<int, Src>();
+        var made = new List<(Src s, Vector2Int at)>();   // (each object's Src made here: it keeps its transform)
+        foreach (var o in objects)
+            made.Add((new Src { obj = o, tr = o.transform, w = o.boxSize.x, h = o.boxSize.y, order = o.order, footInBox = o.footInBox }, o.atlasPos));
         void Cut(Src s, Vector2Int atlasPos)
         {
             s.occ = new byte[s.w * s.h]; s.cover = new bool[s.w * s.h];
@@ -83,8 +88,11 @@ public class DotMapLights : MonoBehaviour
             }
             srcs.Add(s); byOrder[s.order] = s;
         }
-        foreach (var o in objects)
-            Cut(new Src { obj = o, tr = o.transform, w = o.boxSize.x, h = o.boxSize.y, order = o.order, footInBox = o.footInBox }, o.atlasPos);
+        void Work()
+        {
+        terrainOcc = new byte[w * h];
+        if (tp != null) for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) terrainOcc[y * w + x] = Code(tp[(h - 1 - y) * w + x]);
+        foreach (var m in made) Cut(m.s, m.at);
         if (fixedTrees != null)
             foreach (var e in fixedTrees)
                 Cut(new Src { w = e.w, h = e.h, order = e.order, footInBox = new Vector2Int(e.footX - e.x, e.footY - e.y), fixedBox = true, fx = e.x, fy = e.y }, new Vector2Int(e.atlasX, e.atlasY));
@@ -108,6 +116,10 @@ public class DotMapLights : MonoBehaviour
                 }
                 SourceCount++;
             }
+        }
+        { var job = System.Threading.Tasks.Task.Run(Work);
+          if (wait) job.Wait(); else while (!job.IsCompleted) yield return null;
+          if (job.IsFaulted) throw job.Exception.InnerException; }
         if (LightTexture == null || LightTexture.width != w || LightTexture.height != h)
         {
             LightTexture = new Texture2D(w, h, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = "DotMap live lights", hideFlags = HideFlags.DontSave };
@@ -115,7 +127,7 @@ public class DotMapLights : MonoBehaviour
         movable.Clear(); emitting.Clear(); houses.Clear(); dark.Clear(); nightCursor = 0;
         foreach (var s in srcs)
         {
-            if (s.tr != null) { s.lastPos = MapPos(s.tr); s.lastActive = s.tr.gameObject.activeInHierarchy; movable.Add(s); }
+            if (s.tr != null) { s.lastPos = MapPos(s.tr); s.lastActive = ActiveInMap(s.tr); movable.Add(s); }
             if (s.emit.Count > 0) emitting.Add(s);
             if (s.emit.Count > 0 && s.obj != null && (s.obj.group == "house" || IsLordly(s.obj))) houses.Add(s);
         }
@@ -269,7 +281,7 @@ public class DotMapLights : MonoBehaviour
         foreach (var s in movable)   // merged trees never move: only objects with a transform are watched
         {
             if (s.tr == null) continue;
-            bool act = s.tr.gameObject.activeInHierarchy; var p = MapPos(s.tr);
+            bool act = ActiveInMap(s.tr); var p = MapPos(s.tr);
             if (act != s.lastActive || p != s.lastPos) { s.lastActive = act; s.lastPos = p; dirty = true; }
         }
         foreach (var o in extra)
@@ -301,13 +313,16 @@ public class DotMapLights : MonoBehaviour
     {
         if (s.fixedBox) { bx = s.fx; by = s.fy; return true; }
         bx = by = 0;
-        if (s.tr == null || !s.tr.gameObject.activeInHierarchy) return false;
+        if (s.tr == null || !ActiveInMap(s.tr)) return false;
         var p = MapPos(s.tr);
         bx = Mathf.RoundToInt(p.x + mapW / 2f); by = Mathf.RoundToInt(mapH / 2f - p.y - s.h);
         return true;
     }
 
     // draw one object's occluder / cover pixels, clipped to [x0, x1) x [y0, y1)
+    // shown within the map: every object up to the map root is on (the root itself may be off: a map built a little each
+    // frame stays hidden until it is whole, DotMapLayers.BuildStepped, and its objects must not count as hidden)
+    bool ActiveInMap(Transform t) { for (; t != null && t != transform; t = t.parent) if (!t.gameObject.activeSelf) return false; return true; }
     void Raster(Src s, int bx, int by, int x0, int y0, int x1, int y1)
     {
         int W = mapW;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using UnityEngine;
@@ -112,9 +113,28 @@ public static class DotMapLayers
 
     public static GameObject Build(Transform parent, Layers L, Material material, string rootName = "DotMap Map")
     {
+        var made = new GameObject[1]; var it = Steps(parent, L, material, rootName, made, false, 0f);
+        while (it.MoveNext()) { }
+        return made[0];
+    }
+    /// <summary>The same scene built a little each frame (user: no stop when a new map comes in): run it as a coroutine
+    /// (each MoveNext about msPerFrame of work); the root stays inactive, so the map on screen keeps going, and done gets
+    /// it at the end, to show it (SetActive) in place of the old one. The heavy parts that need no Unity calls run on
+    /// worker threads meanwhile (DotMapLiveGround, DotMapWalkers' land grid).</summary>
+    public static IEnumerator BuildStepped(Transform parent, Layers L, Material material, Action<GameObject> done, string rootName = "DotMap Map", float msPerFrame = 6f)
+    {
+        var made = new GameObject[1]; var it = Steps(parent, L, material, rootName, made, true, msPerFrame);
+        while (it.MoveNext()) yield return null;
+        done(made[0]);
+    }
+    static IEnumerator Steps(Transform parent, Layers L, Material material, string rootName, GameObject[] made, bool stepped, float msPerFrame)
+    {
         var tw = System.Diagnostics.Stopwatch.StartNew(); var times = new System.Text.StringBuilder();
         void Mark(string what) { times.Append(what).Append(' ').Append(tw.ElapsedMilliseconds).Append(" ms, "); tw.Restart(); }
-        var root = new GameObject(rootName);
+        var frame = System.Diagnostics.Stopwatch.StartNew();
+        bool Due() { return stepped && frame.Elapsed.TotalMilliseconds >= msPerFrame; }
+        var root = new GameObject(rootName); made[0] = root;
+        if (stepped) root.SetActive(false);   // (hidden until it is whole: no Update, no drawing)
         root.transform.SetParent(parent, false);
         int mapW = L.terrain.width, mapH = L.terrain.height;
         var center = new Vector2(0.5f, 0.5f);
@@ -202,9 +222,18 @@ public static class DotMapLayers
             run.Clear();
         }
         int row = -1, lastFoot = int.MinValue;
-        var entries = L.atlas != null && L.objectsCsv != null ? ParseCsv(L.objectsCsv) : new List<Entry>();
+        List<Entry> entries;
+        if (L.atlas == null || L.objectsCsv == null) entries = new List<Entry>();
+        else if (!stepped) entries = ParseCsv(L.objectsCsv);
+        else   // (a 4x map's table is several MB: read on a worker meanwhile)
+        {
+            string csv = L.objectsCsv; var job = System.Threading.Tasks.Task.Run(() => ParseCsv(csv));
+            while (!job.IsCompleted) yield return null;
+            entries = job.Result; frame.Restart();
+        }
         foreach (var e in entries)
             {
+                if (Due()) { yield return null; frame.Restart(); }
                 if (e.footY != lastFoot) { row++; lastFoot = e.footY; }   // the generator draws top to bottom: rows only go down
                 e.row = row; e.localFootY = mapH / 2f - e.footY;
                 if (merge && e.kind == "tree")
@@ -244,6 +273,7 @@ public static class DotMapLayers
             int k = 0;
             foreach (var raw in L.roadsCsv.Split('\n'))
             {
+                if (Due()) { yield return null; frame.Restart(); }
                 string line = raw.Trim();
                 if (line.Length == 0 || line.StartsWith("#") || line.StartsWith("type,")) continue;
                 var f = line.Split(',');
@@ -258,6 +288,7 @@ public static class DotMapLayers
         }
 
         Mark("roads");
+        if (stepped) { yield return null; frame.Restart(); }
         if (material != null)
         {
             var atm = root.AddComponent<DotMapAtmosphere>();
@@ -269,24 +300,28 @@ public static class DotMapLayers
             {
                 var lights = root.AddComponent<DotMapLights>();
                 lights.atmosphere = atm;
-                lights.Init(root.GetComponentsInChildren<DotMapObject>(true), L.objectsOcc, L.terrainOcc, L.lightsCsv, mapW, mapH, L.atlas, fixedTrees);
+                var li = lights.InitSteps(root.GetComponentsInChildren<DotMapObject>(true), L.objectsOcc, L.terrainOcc, L.lightsCsv, mapW, mapH, L.atlas, fixedTrees, !stepped);
+                while (li.MoveNext()) yield return null;   // (stepped: while its worker runs)
+                frame.Restart();
             }
         }
         Mark("lights");
+        if (stepped) { yield return null; frame.Restart(); }
         // shadows, reflections, outlines, forest shade and tree tops follow the objects when they move or hide
         if (material != null && L.liveGround != null && L.liveInfo != null && L.liveRaw != null && L.liveCsv != null && L.liveGround.isReadable && L.liveInfo.isReadable && L.liveRaw.isReadable)
             root.AddComponent<DotMapLiveGround>().Init(L, entries, root.GetComponentsInChildren<DotMapObject>(true));
         Mark("live ground");
+        if (stepped) { yield return null; frame.Restart(); }
         // tiny people walking the roads (Play mode)
         var roadObjs = root.GetComponentsInChildren<DotMapRoad>(true);
         if (roadObjs.Length > 0)
         {
             var walkersC = root.AddComponent<DotMapWalkers>();
             foreach (var v in placeList) if (!string.IsNullOrEmpty(v.placeName)) walkersC.reservedNames.Add(v.placeName);   // people never share a place's name
-            walkersC.Init(roadObjs, root.GetComponentsInChildren<DotMapObject>(true), material, L.waterMask, fixedTrees);
+            var wi = walkersC.InitSteps(roadObjs, root.GetComponentsInChildren<DotMapObject>(true), material, L.waterMask, fixedTrees, !stepped);
+            while (wi.MoveNext()) yield return null;   // (stepped: while its workers run)
         }
         Mark("walkers"); LastBuildTimes = times.ToString();
-        return root;
     }
     /// <summary>How long the parts of the last Build took, in ms (for checks).</summary>
     public static string LastBuildTimes = "";

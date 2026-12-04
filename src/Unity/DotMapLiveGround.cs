@@ -38,18 +38,41 @@ public class DotMapLiveGround : MonoBehaviour
     }
     readonly List<O> objs = new List<O>(); readonly List<O> movable = new List<O>();
     List<O>[] cells; int cellsW, cellsH;
+    // shown within the map: every object up to the map root is on (the root itself may be off: a map built a little each
+    // frame stays hidden until it is whole, DotMapLayers.BuildStepped, and its objects must not count as hidden)
+    bool ActiveInMap(Transform t) { for (; t != null && t != transform; t = t.parent) if (!t.gameObject.activeSelf) return false; return true; }
     Vector3 MapPos(Transform t) { return t.parent == transform ? t.localPosition : transform.InverseTransformPoint(t.position); }
 
+    // The tables are worked out on a worker thread (user: no stop when a new map comes in; about 0.5 s on a 4x map): Init
+    // takes the pictures' pixels and where the movable objects stand now on the main thread, the rest waits for nothing;
+    // LateUpdate starts watching once it is done (a move meanwhile is seen then: the positions were taken here), and
+    // Recompute waits for it.
+    System.Threading.Tasks.Task initJob;
+    void JoinInit()
+    {
+        if (initJob == null) return;
+        var j = initJob; initJob = null;
+        try { j.Wait(); } catch (Exception ex) { Debug.LogWarning("DotMapLiveGround: " + ex); objs.Clear(); movable.Clear(); }
+    }
     public void Init(DotMapLayers.Layers L, List<DotMapLayers.Entry> entries, DotMapObject[] movers)
     {
+        JoinInit();
         W = L.liveGround.width; H = L.liveGround.height;
         terrain = L.terrain; terrainSunless = L.terrainSunless; roads = L.roads; roadsSunless = L.roadsSunless; outline = L.outline; atlas = L.atlas; waterMask = L.waterMask;
-        gi = ReadArgb(L.liveGround); var info = ReadArgb(L.liveInfo); kind = new byte[W * H]; flags = new byte[W * H];
+        var pg = L.liveGround.GetPixels32(); var pi = L.liveInfo.GetPixels32(); var pr = L.liveRaw.GetPixels32(); int rawW = L.liveRaw.width, rawH = L.liveRaw.height;
+        var byOrder = new Dictionary<int, (Transform tr, Vector3 pos, bool active)>();
+        if (movers != null) foreach (var m in movers) if (m != null) byOrder[m.order] = (m.transform, MapPos(m.transform), ActiveInMap(m.transform));
+        string csv = L.liveCsv;
+        initJob = System.Threading.Tasks.Task.Run(() => Parse(pg, pi, pr, rawW, rawH, csv, entries, byOrder));
+    }
+    void Parse(Color32[] pg, Color32[] pi, Color32[] pr, int rawW, int rawH, string csv, List<DotMapLayers.Entry> entries, Dictionary<int, (Transform tr, Vector3 pos, bool active)> byOrder)
+    {
+        gi = ReadArgb(pg, W, H); var info = ReadArgb(pi, W, H); kind = new byte[W * H]; flags = new byte[W * H];
         for (int i = 0; i < W * H; i++) { kind[i] = (byte)((info[i] >> 16) & 255); flags[i] = (byte)((info[i] >> 8) & 255); }
-        int rawW = L.liveRaw.width, rawH = L.liveRaw.height; var raw = ReadArgb(L.liveRaw);
+        var raw = ReadArgb(pr, rawW, rawH);
         // the table: palette, sets, objects
         var meta = new Dictionary<int, string[]>(); var masks = new Dictionary<int, string>();
-        foreach (var line0 in L.liveCsv.Split('\n'))
+        foreach (var line0 in csv.Split('\n'))
         {
             string line = line0.Trim(); if (line.Length == 0 || line[0] == '#') continue;
             var f = line.Split(',');
@@ -67,7 +90,6 @@ public class DotMapLiveGround : MonoBehaviour
                 case "mask": masks[int.Parse(f[1])] = f[2]; break;
             }
         }
-        var byOrder = new Dictionary<int, DotMapObject>(); if (movers != null) foreach (var m in movers) if (m != null) byOrder[m.order] = m;
         foreach (var e in entries)
         {
             if (!meta.TryGetValue(e.order, out var f)) continue;
@@ -79,12 +101,8 @@ public class DotMapLiveGround : MonoBehaviour
             };
             o.raw = new int[o.w * o.h];
             for (int yy = 0; yy < o.h; yy++) for (int xx = 0; xx < o.w; xx++) o.raw[yy * o.w + xx] = raw[(o.ay + yy) * rawW + o.ax + xx];
-            if (masks.TryGetValue(e.order, out var mk))   // part of its sprite lies off the map: its whole shape, for the shadow and reflection
-            {
-                o.mask = new bool[o.sw * o.sh];
-                for (int k = 0; k < o.mask.Length; k++) { int v = Convert.ToInt32(mk[k >> 2].ToString(), 16); o.mask[k] = (v & (8 >> (k & 3))) != 0; }
-            }
-            if (byOrder.TryGetValue(e.order, out var mo)) { o.tr = mo.transform; o.lastPos = MapPos(o.tr); o.lastActive = o.tr.gameObject.activeInHierarchy; o.active = o.lastActive; movable.Add(o); }
+            if (masks.TryGetValue(e.order, out var mk)) o.mask = Mask(mk, o.sw * o.sh);   // part of its sprite lies off the map: its whole shape, for the shadow and reflection
+            if (byOrder.TryGetValue(e.order, out var mo)) { o.tr = mo.tr; o.lastPos = mo.pos; o.lastActive = mo.active; o.active = o.lastActive; movable.Add(o); }
             objs.Add(o);
         }
         // objects wholly off the map (no box, not in the table) whose shadow or reflection falls on it: fixed
@@ -94,19 +112,25 @@ public class DotMapLiveGround : MonoBehaviour
             if (have.Contains(kv.Key) || !masks.TryGetValue(kv.Key, out var mk)) continue; var f = kv.Value;
             var o = new O { id = kv.Key, raw = new int[0], refl = Hex(f[2]), shadow = int.Parse(f[3]), sox = int.Parse(f[4]), soy = int.Parse(f[5]), sfy = int.Parse(f[6]),
                             sw = int.Parse(f[7]), sh = int.Parse(f[8]), fx = int.Parse(f[9]), fy = int.Parse(f[10]) };
-            o.mask = new bool[o.sw * o.sh];
-            for (int k = 0; k < o.mask.Length; k++) { int v = Convert.ToInt32(mk[k >> 2].ToString(), 16); o.mask[k] = (v & (8 >> (k & 3))) != 0; }
+            o.mask = Mask(mk, o.sw * o.sh);
             objs.Add(o);
         }
         objs.Sort((a, b) => a.id.CompareTo(b.id));   // (ids are unique)
         cellsW = (W + Cell - 1) / Cell; cellsH = (H + Cell - 1) / Cell; cells = new List<O>[cellsW * cellsH];
         foreach (var o in objs) { o.infl = Influence(o); AddCells(o); }
     }
+    // a mask line's hex digits, 4 pixels each (the high bit first)
+    static bool[] Mask(string mk, int n)
+    {
+        var m = new bool[n];
+        for (int k = 0; k < n; k++) { char c = mk[k >> 2]; int v = c <= '9' ? c - '0' : (c | 32) - 'a' + 10; m[k] = (v & (8 >> (k & 3))) != 0; }
+        return m;
+    }
     static List<int> Cols(string[] f) { var l = new List<int>(); for (int k = 1; k < f.Length; k++) if (f[k].Length > 0) l.Add(Hex(f[k])); return l; }
     static int Hex(string s) { return unchecked((int)uint.Parse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture)); }
-    static int[] ReadArgb(Texture2D t)
+    static int[] ReadArgb(Color32[] p, int w, int h)
     {
-        var p = t.GetPixels32(); int w = t.width, h = t.height; var o = new int[w * h];
+        var o = new int[w * h];
         for (int y = 0; y < h; y++) { int row = (h - 1 - y) * w; for (int x = 0; x < w; x++) { var c = p[row + x]; o[y * w + x] = c.a == 0 ? 0 : (c.a << 24) | (c.r << 16) | (c.g << 8) | c.b; } }   // (clear is 0: an import with alphaIsTransparency fills clear pixels with colour)
         return o;
     }
@@ -130,13 +154,14 @@ public class DotMapLiveGround : MonoBehaviour
 
     void LateUpdate()
     {
+        if (initJob != null) { if (!initJob.IsCompleted) return; JoinInit(); }
         if (!live || objs.Count == 0) return;
         bool any = false; int dx0 = int.MaxValue, dy0 = int.MaxValue, dx1 = int.MinValue, dy1 = int.MinValue;
         void Grow(RectInt r) { dx0 = Math.Min(dx0, r.xMin); dy0 = Math.Min(dy0, r.yMin); dx1 = Math.Max(dx1, r.xMax); dy1 = Math.Max(dy1, r.yMax); any = true; }
         foreach (var o in movable)
         {
             if (o.tr == null) continue;
-            bool act = o.tr.gameObject.activeInHierarchy; var p = MapPos(o.tr);
+            bool act = ActiveInMap(o.tr); var p = MapPos(o.tr);
             if (act == o.lastActive && p == o.lastPos) continue;
             o.lastActive = act; o.lastPos = p;
             int nx = Mathf.RoundToInt(p.x + W / 2f), ny = Mathf.RoundToInt(H / 2f - p.y - o.h);
@@ -153,6 +178,7 @@ public class DotMapLiveGround : MonoBehaviour
     // 8 px further (A, written back); everything is worked out over A + 10 (B), so A comes out exact.
     public void Recompute(RectInt d)
     {
+        JoinInit();
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var full = new RectInt(0, 0, W, H);
         var A = Clip(Expand(d, 8), full); if (A.width <= 0 || A.height <= 0) return;

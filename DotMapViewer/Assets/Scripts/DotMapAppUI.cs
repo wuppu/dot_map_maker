@@ -222,7 +222,7 @@ public class DotMapAppUI : MonoBehaviour
     }
     bool wasMaking;
     // the generator's steps in order (DotMapMaker.OnStage), for "MAKING 3/14"
-    static readonly string[] Stages = { "reset", "layout", "kinds", "specks", "paint", "quantize", "downsample", "edges", "objects", "outline", "palette", "layers", "lights", "clouds", "saved", "textures" };
+    static readonly string[] Stages = { "reset", "layout", "kinds", "specks", "paint", "quantize", "downsample", "edges", "objects", "outline", "palette", "layers", "lights", "clouds", "saved", "textures", "scene" };
     string MakingText()
     {
         int i = Array.IndexOf(Stages, viewer.GenerationStage);

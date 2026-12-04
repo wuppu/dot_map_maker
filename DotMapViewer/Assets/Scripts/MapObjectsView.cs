@@ -52,6 +52,24 @@ public class MapObjectsView : MonoBehaviour
         if (material == null) material = DotMapLayers.AtmosphereMaterial();
         if (material != null) material.hideFlags = HideFlags.DontSave;
         root = DotMapLayers.Build(transform, L, material);
+        Shown();
+    }
+    /// <summary>Build from a map made in memory a little each frame (Play mode; a coroutine, see
+    /// DotMapLayers.BuildStepped): the map on screen stays until the new one is whole, then the two swap at once.</summary>
+    public System.Collections.IEnumerator UseStepped(DotMapLayers.Layers L)
+    {
+        if (material == null) material = DotMapLayers.AtmosphereMaterial();
+        if (material != null) material.hideFlags = HideFlags.DontSave;
+        GameObject made = null;
+        var it = DotMapLayers.BuildStepped(transform, L, material, g => made = g);
+        while (it.MoveNext()) yield return null;
+        Clear(made);   // the old map goes (its time and weather are kept for the new one)
+        root = made;
+        Shown();
+    }
+    // the map just built (root) on screen
+    void Shown()
+    {
         SetDontSave(root.transform);
         root.SetActive(visible);
         ObjectCount = root.GetComponentsInChildren<DotMapObject>(true).Length;
@@ -72,16 +90,18 @@ public class MapObjectsView : MonoBehaviour
         foreach (Transform c in t) SetDontSave(c);
     }
 
-    void Clear()
+    void Clear() { Clear(null); }
+    // every map under the view but keep (a map being built a little each frame, or just built)
+    void Clear(GameObject keep)
     {
         if (Atmosphere != null) { keepTime = Atmosphere.timeOfDay; keepFlow = Atmosphere.timeFlows; keepWeather = Atmosphere.weather; }
-        // the sprites were made with Sprite.Create (not assets): free them with their objects
-        foreach (var r in GetComponentsInChildren<SpriteRenderer>(true))
-            if (r.sprite != null) { if (Application.isPlaying) Destroy(r.sprite); else DestroyImmediate(r.sprite); }
-        foreach (var t in GetComponentsInChildren<DotMapTrees>(true)) t.Free();   // the merged tree meshes
         for (int i = transform.childCount - 1; i >= 0; i--)
         {
-            var c = transform.GetChild(i).gameObject;
+            var c = transform.GetChild(i).gameObject; if (c == keep) continue;
+            // the sprites were made with Sprite.Create (not assets): free them with their objects
+            foreach (var r in c.GetComponentsInChildren<SpriteRenderer>(true))
+                if (r.sprite != null) { if (Application.isPlaying) Destroy(r.sprite); else DestroyImmediate(r.sprite); }
+            foreach (var t in c.GetComponentsInChildren<DotMapTrees>(true)) t.Free();   // the merged tree meshes
             if (Application.isPlaying) Destroy(c); else DestroyImmediate(c);
         }
         foreach (var t in copies) if (t != null) { if (Application.isPlaying) Destroy(t); else DestroyImmediate(t); }

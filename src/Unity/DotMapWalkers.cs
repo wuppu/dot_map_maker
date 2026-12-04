@@ -48,10 +48,19 @@ public partial class DotMapWalkers : MonoBehaviour
     public int MaxWalkers => doors.Count;
     public int OutsideCount { get { int n = 0; foreach (var w in walkers) if (w.state != State.Inside) n++; return n; } }
 
+    /// <summary>How long the parts of the last Init took, in ms (for checks; stepped: with the frames waited).</summary>
+    public static string InitTimes = "";
     public void Init(DotMapRoad[] roads, DotMapObject[] objects, Material mat, Texture2D waterMask = null, List<DotMapLayers.Entry> fixedTrees = null)
     {
-        material = mat;
-        BuildGraph(roads);
+        var it = InitSteps(roads, objects, mat, waterMask, fixedTrees, true);
+        while (it.MoveNext()) { }
+    }
+    /// <summary>Init a little each frame (DotMapLayers.BuildStepped): the parts that need no Unity calls (the road graph
+    /// and its joins, the work spots) run on a worker thread while it yields; wait: block on them instead (Init).</summary>
+    public System.Collections.IEnumerator InitSteps(DotMapRoad[] roads, DotMapObject[] objects, Material mat, Texture2D waterMask = null, List<DotMapLayers.Entry> fixedTrees = null, bool wait = false)
+    {
+        JoinLandGrid(); material = mat; var TT = System.Diagnostics.Stopwatch.StartNew(); var TS = new System.Text.StringBuilder(); void TM(string n) { TS.Append(n).Append(' ').Append(TT.ElapsedMilliseconds).Append(", "); TT.Restart(); }
+        // (Unity calls first: the boxes' places, the water mask's pixels)
         // the castle's ground (user choice): nobody walks around or through it; the road ends at its gate
         castleRects.Clear(); buildingBoxes.Clear();
         foreach (var o in objects)   // every building's box (merchants never trade standing over one)
@@ -59,8 +68,14 @@ public partial class DotMapWalkers : MonoBehaviour
         foreach (var o in objects)
             if (o.spriteName != null && o.spriteName.StartsWith("buildings/castle_", System.StringComparison.Ordinal))
             { var lp = (Vector2)o.transform.localPosition; castleRects.Add(new Vector4(lp.x - 1, lp.y - 1, lp.x + o.boxSize.x + 1, lp.y + o.boxSize.y + 1)); }
-        LinkPieces(waterMask);
+        Color32[] wp = waterMask != null && waterMask.isReadable ? waterMask.GetPixels32() : null; int ww = waterMask != null ? waterMask.width : 0, wh = waterMask != null ? waterMask.height : 0;
         var objs = new List<DotMapObject>(objects); objs.Sort((a, b) => a.order.CompareTo(b.order));
+        var objPos = new Vector2[objs.Count]; for (int i = 0; i < objs.Count; i++) objPos[i] = objs[i].transform.localPosition;
+        TM("boxes");
+        { var job = System.Threading.Tasks.Task.Run(() => { BuildGraph(roads); LinkPieces(wp, ww, wh); });
+          if (wait) job.Wait(); else while (!job.IsCompleted) yield return null;
+          if (job.IsFaulted) throw job.Exception.InnerException; }
+        TM("graph+link");
         // every object's foot in draw order, the merged trees (DotMapTrees) included
         var feet = new List<(int order, float y, int row)>(objs.Count + (fixedTrees != null ? fixedTrees.Count : 0));
         foreach (var o in objs) feet.Add((o.order, o.foot.y, o.row));
@@ -85,14 +100,18 @@ public partial class DotMapWalkers : MonoBehaviour
         doorsAtInit = doors.Count; closed = new bool[doors.Count]; lost = 0; deadList.Clear(); refugeDoors.Clear(); RemoveRaidThings();
         placesCache = null; ruinsCache = null;   // (a new map: found again)
         group0.Clear(); foreach (var o in objs) group0[o] = o.group;   // (the groups as the map was made: a fallen village's buildings get theirs back when mended)
-        FindRuins(objs);   // the ruined village: its monsters, and the people keep away
+        TM("homes"); FindRuins(objs); TM("ruins");   // the ruined village: its monsters, and the people keep away
         if (manorN > 0) { works.Add(new Vector2(manorSum.x / manorN, manorLow - 3)); workBuildings.Add(new Vector2(manorSum.x / manorN, manorLow - 3)); }   // (the castle, by its gate)
         for (int i = 0; i < nodes.Count; i++) if (adj[i].Count >= 3 && !InRuin(nodes[i])) works.Add(nodes[i]);
         if (works.Count == 0 && nodes.Count > 0) works.Add(nodes[0]);
         ClearPaths(); roadDist.Clear();
         atmosphere = GetComponent<DotMapAtmosphere>();
-        BuildSpots(objs, fixedTrees);
-        lgWet = null; EnsureLandGrid();   // (the ground the monsters cross, once per map: DotMapWalkers.Raid)
+        TM("works");
+        { var job = System.Threading.Tasks.Task.Run(() => BuildSpots(objs, objPos, fixedTrees));
+          if (wait) job.Wait(); else while (!job.IsCompleted) yield return null;
+          if (job.IsFaulted) throw job.Exception.InnerException; }
+        TM("spots");
+        StartLandGrid(); TM("landgrid"); InitTimes = TS.ToString();   // (the ground the monsters cross, once per map: DotMapWalkers.Raid)
     }
 
     // ---- graph: segments split where another segment's end touches them, ends closer than 3 px merged ----
@@ -154,12 +173,12 @@ public partial class DotMapWalkers : MonoBehaviour
         for (int k = 1; k < n; k++) if (wet(Vector2.Lerp(a, b, k / (float)n))) return false;
         return true;
     }
-    void LinkPieces(Texture2D water)
+    // (wp: the water mask's pixels, null without one; runs on a worker thread: no Unity calls)
+    void LinkPieces(Color32[] wp, int ww, int wh)
     {
         wetMap = null; mapW = 440; mapH = 450;
-        if (water != null && water.isReadable)
+        if (wp != null)
         {
-            var wp = water.GetPixels32(); int ww = water.width, wh = water.height;
             mapW = ww / 2; mapH = wh / 2; wetMap = new bool[mapW * mapH];
             for (int my = 0; my < mapH; my++) for (int mx = 0; mx < mapW; mx++) wetMap[my * mapW + mx] = wp[(wh - 1 - my * 2) * ww + mx * 2].r > 128;
         }
@@ -294,14 +313,20 @@ public partial class DotMapWalkers : MonoBehaviour
     {
         Nearest(p, out edge, out t, out at, out _);
         if (edge < 0 || DryLine(p, at)) return;
+        // the 64 nearest roads, nearest first (ties: the lower index), kept sorted as they come: the same as sorting them
+        // all (thousands on a big map, for every shore spot) and taking the first 64
         nearCand.Clear();
         for (int e = 0; e < edges.Count; e++)
         {
             Vector2 a = nodes[edges[e][0]], b = nodes[edges[e][1]], d = b - a; float l2 = d.sqrMagnitude;
             float u = l2 > 0 ? Mathf.Clamp01(Vector2.Dot(p - a, d) / l2) : 0;
-            nearCand.Add(new KeyValuePair<float, int>((p - (a + d * u)).sqrMagnitude, e));
+            float key = (p - (a + d * u)).sqrMagnitude;
+            if (nearCand.Count == 64 && key >= nearCand[63].Key) continue;   // (equal: the later index comes after it)
+            int lo = 0, hi = nearCand.Count;
+            while (lo < hi) { int mid = (lo + hi) >> 1; if (nearCand[mid].Key <= key) lo = mid + 1; else hi = mid; }   // (after every one not farther: lower indices first)
+            nearCand.Insert(lo, new KeyValuePair<float, int>(key, e));
+            if (nearCand.Count > 64) nearCand.RemoveAt(64);
         }
-        nearCand.Sort((x, y) => x.Key != y.Key ? x.Key.CompareTo(y.Key) : x.Value.CompareTo(y.Value));
         for (int k = 0; k < nearCand.Count && k < 64; k++)
         {
             int e = nearCand[k].Value; Vector2 a = nodes[edges[e][0]], b = nodes[edges[e][1]], d = b - a; float l2 = d.sqrMagnitude;
@@ -1356,11 +1381,12 @@ public partial class DotMapWalkers : MonoBehaviour
         }
         return false;
     }
-    void BuildSpots(List<DotMapObject> objs, List<DotMapLayers.Entry> fixedTrees)
+    // (objPos: each object's place, as objs; runs on a worker thread: no Unity calls)
+    void BuildSpots(List<DotMapObject> objs, Vector2[] objPos, List<DotMapLayers.Entry> fixedTrees)
     {
         fishSpots.Clear(); fishLeft.Clear(); woodSpots.Clear(); woodLeft.Clear(); coverGrid.Clear(); coverFoot.Clear();
         if (edges.Count == 0) return;
-        foreach (var o in objs) { var lp = (Vector2)o.transform.localPosition; AddCover(lp.x, lp.y, lp.x + o.boxSize.x, lp.y + o.boxSize.y, o.foot.y); }
+        for (int i = 0; i < objs.Count; i++) { var o = objs[i]; var lp = objPos[i]; AddCover(lp.x, lp.y, lp.x + o.boxSize.x, lp.y + o.boxSize.y, o.foot.y); }
         if (fixedTrees != null) foreach (var e in fixedTrees) AddCover(e.x - mapW / 2f, mapH / 2f - (e.y + e.h), e.x + e.w - mapW / 2f, mapH / 2f - e.y, e.localFootY);
         Vector2 Local(int mx, int my) => new Vector2(mx - mapW / 2f + 0.5f, mapH / 2f - my - 0.5f);
         bool W(int mx, int my) => wetMap == null || mx < 0 || my < 0 || mx >= mapW || my >= mapH || wetMap[my * mapW + mx];

@@ -125,10 +125,13 @@ public class MapViewer : MonoBehaviour
     /// <summary>Make a new map in memory with these options (the settings window) and show it; the camera goes back to
     /// the start view.</summary>
     /// <summary>A map is being made in the background (Play mode): the current one stays until the new one is ready.</summary>
-    public bool IsGenerating => job != null;
-    /// <summary>The background build's last finished step (for a progress line), "" when none runs.</summary>
-    public string GenerationStage => job != null ? job.Stage : "";
+    public bool IsGenerating => job != null || building != null;
+    /// <summary>The background build's last finished step (for a progress line; "scene" while the new map's objects are
+    /// put together), "" when none runs.</summary>
+    public string GenerationStage => job != null ? job.Stage : building != null ? "scene" : "";
     DotMapUnity.Job job; float jobStart; bool jobGpuOnly; string jobKeepDir;
+    // the finished map put into the scene a little each frame (ApplySteps), the old one on screen until then
+    System.Collections.IEnumerator building;
 
     // ---- the map the app made, kept on the device (user choice: the app opens again as it was left) ----
     public static string SavedMapDir => System.IO.Path.Combine(Application.persistentDataPath, "saved_map");
@@ -141,11 +144,34 @@ public class MapViewer : MonoBehaviour
         try
         {
             if (!System.IO.File.Exists(System.IO.Path.Combine(jobKeepDir, "layer_objects.csv"))) return;
+            System.IO.File.WriteAllText(System.IO.Path.Combine(jobKeepDir, SavedMark), SavedManifest(jobKeepDir));   // last: the files are all there
             if (System.IO.Directory.Exists(SavedMapDir)) System.IO.Directory.Delete(SavedMapDir, true);
             System.IO.Directory.Move(jobKeepDir, SavedMapDir); HasSavedMap = true;
         }
         catch (System.Exception ex) { Debug.LogWarning("DotMap: the map was not kept: " + ex.Message); }
         jobKeepDir = null;
+    }
+    // the saved map's mark, written when it is complete: every file's name, size and time. A folder whose files don't
+    // match it (none written, one added, changed or gone: a map of two builds showed no roads) is never shown; the map is
+    // made again from the saved options instead
+    const string SavedMark = "saved_map.ok";
+    static string SavedManifest(string dir)
+    {
+        var names = new List<string>();
+        foreach (var f in System.IO.Directory.GetFiles(dir)) { string n = System.IO.Path.GetFileName(f); if (n != SavedMark) names.Add(n); }
+        names.Sort(System.StringComparer.Ordinal);
+        var sb = new System.Text.StringBuilder();
+        foreach (var n in names)
+        {
+            var fi = new System.IO.FileInfo(System.IO.Path.Combine(dir, n));
+            sb.Append(n).Append('|').Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append('\n');
+        }
+        return sb.ToString();
+    }
+    static bool SavedComplete(string dir)
+    {
+        string mark = System.IO.Path.Combine(dir, SavedMark);
+        return System.IO.File.Exists(mark) && System.IO.File.ReadAllText(mark) == SavedManifest(dir);
     }
     /// <summary>Show the saved map (Play mode): its pictures and tables as they were written when it was made. False
     /// when there is none (or it can't be read).</summary>
@@ -153,6 +179,8 @@ public class MapViewer : MonoBehaviour
     {
         string dir = SavedMapDir;
         if (job != null || !System.IO.File.Exists(System.IO.Path.Combine(dir, "layer_objects.csv"))) return false;
+        try { if (!SavedComplete(dir)) { Debug.LogWarning("DotMap: the saved map is incomplete or was changed: it is made again"); return false; } }
+        catch (System.Exception ex) { Debug.LogWarning("DotMap: the saved map could not be checked: " + ex.Message); return false; }
         var r = new DotMapUnity.Result { textures = new Dictionary<string, Texture2D>(), texts = new Dictionary<string, string>(), summary = "saved" };
         try
         {
@@ -180,7 +208,7 @@ public class MapViewer : MonoBehaviour
 
     public void GenerateWith(DotMapUnity.Options o)
     {
-        if (job != null) return;   // one at a time
+        if (job != null || building != null) return;   // one at a time
         runtimeOptions = o;
         // the scene may keep the Editor machine's pack folder (D:\...): on a phone or another PC use this device's own
         if (string.IsNullOrEmpty(runtimeOptions.packDir) || !System.IO.Directory.Exists(runtimeOptions.packDir)) runtimeOptions.packDir = DotMapPaths.PackDir;
@@ -214,15 +242,38 @@ public class MapViewer : MonoBehaviour
         if (j.error != null) { genStatus = "생성 실패: " + j.error.Message; if (!(j.error is System.OperationCanceledException)) Debug.LogException(j.error); return; }
         lastSeconds = (float)j.result.seconds;
         KeepSaved();
-        try
-        {
-            ApplyGenerated(j.result);
-            // lights, walkers and the cloud data have read what they need: the last CPU copies go (half the memory)
-            if (jobGpuOnly) DotMapUnity.DropCpuCopies(generatedObjects.OfType<Texture2D>());
-        }
-        catch (System.Exception ex) { genStatus = "생성 실패: " + ex.Message; Debug.LogException(ex); }
+        // the scene from it a little each frame (user: no stop when the new map comes in; a 4x map took about 2 s in one
+        // frame), pumped by Update
+        building = ApplySteps(j.result);
     }
-    void OnDisable() { if (job != null) { job.Cancel(); job = null; } }
+    void PumpBuilding()
+    {
+        if (building == null) return;
+        try { if (building.MoveNext()) return; }
+        catch (System.Exception ex) { genStatus = "생성 실패: " + ex.Message; Debug.LogException(ex); }
+        building = null;
+    }
+    System.Collections.IEnumerator ApplySteps(DotMapUnity.Result r)
+    {
+        var layers = DotMapUnity.LayersFrom(r);
+        var layerTex = new List<Texture2D>();
+        foreach (var n in new List<string>(r.textures.Keys)) if (n.StartsWith("layer_")) { layerTex.Add(r.textures[n]); r.textures.Remove(n); }
+        var ov = ObjectsView();
+        if (ov != null && layers.terrain != null && layers.atlas != null) { var it = ov.UseStepped(layers); while (it.MoveNext()) yield return null; }
+        // the old map is gone: its pictures go too, the new ones take their place (as ApplyGenerated)
+        zoomIndex = -1; pan = Vector2.zero;
+        int keep = index; UseGenerated(r.textures); index = keep;
+        generatedObjects.AddRange(layerTex);
+        Show();
+        lastSeconds = Time.realtimeSinceStartup - jobStart;
+        genStatus = "Play 중 생성: seed " + runtimeOptions.seed + " (" + lastSeconds.ToString("0.0") + "초)";
+        // lights, walkers and the cloud data have read what they need: the last CPU copies go (half the memory), one
+        // texture a frame (each is uploaded again: about 10-30 ms for a 4x map's)
+        if (jobGpuOnly)
+            foreach (var t in generatedObjects.OfType<Texture2D>().ToList())
+                if (t != null && t.isReadable) { yield return null; if (t != null) t.Apply(false, true); }
+    }
+    void OnDisable() { if (job != null) { job.Cancel(); job = null; } building = null; }
 
     void ApplyGenerated(DotMapUnity.Result r)
     {
@@ -241,7 +292,7 @@ public class MapViewer : MonoBehaviour
         }
     }
     /// <summary>Seconds the last (or running) generation took.</summary>
-    public float GenerationSeconds => job != null ? Time.realtimeSinceStartup - jobStart : lastSeconds;
+    public float GenerationSeconds => IsGenerating ? Time.realtimeSinceStartup - jobStart : lastSeconds;
     float lastSeconds;
 
     void LoadCloudData(Texture2D m, Texture2D c)
@@ -342,6 +393,7 @@ public class MapViewer : MonoBehaviour
     void Update()
     {
         PollJob();
+        PumpBuilding();
         // Enter Play Mode Options can skip the domain and scene reload, so OnEnable does not run again on Play:
         // pick up the switch between edit and play mode here.
         if (Application.isPlaying != wasPlaying)
