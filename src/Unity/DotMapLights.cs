@@ -163,7 +163,14 @@ public class DotMapLights : MonoBehaviour
         int keep = Mathf.RoundToInt(plain.Count * stayLitShare);
         for (int k = 0; k < keep; k++) stayLit.Add(plain[k].order);
     }
-    int nightCursor; int pendX0 = int.MaxValue, pendY0 = int.MaxValue, pendX1 = int.MinValue, pendY1 = int.MinValue;
+    int nightCursor; int pendX0 = int.MaxValue, pendY0 = int.MaxValue, pendX1 = int.MinValue, pendY1 = int.MinValue, pendR;
+    static int Reach(double[] e)
+    {
+        if (e[0] < 0.5) return (int)DotMapMaker.LightLen + 2 + (e[6] > 0.5 ? 48 : 16);
+        if (e[0] > 1.5) return (int)DotMapMaker.LampLen + 2;
+        return (int)(DotMapMaker.LightLen * 0.8) + 2;
+    }
+    static int Reach(Src s) { int r = 0; foreach (var e in s.emit) r = Mathf.Max(r, Reach(e)); return r; }
     public int DarkHouses => dark.Count;
 
     // the castle (group manor), the mines and the old manor in a huge village (group special, the manor's own buildings)
@@ -214,7 +221,7 @@ public class DotMapLights : MonoBehaviour
     void SetLit(Src s, bool lit)
     {
         if (!(lit ? dark.Remove(s.order) : dark.Add(s.order))) return;
-        if (Box(s, out int bx, out int by)) { pendX0 = Mathf.Min(pendX0, bx); pendY0 = Mathf.Min(pendY0, by); pendX1 = Mathf.Max(pendX1, bx + s.w); pendY1 = Mathf.Max(pendY1, by + s.h); }
+        if (Box(s, out int bx, out int by)) { pendX0 = Mathf.Min(pendX0, bx); pendY0 = Mathf.Min(pendY0, by); pendX1 = Mathf.Max(pendX1, bx + s.w); pendY1 = Mathf.Max(pendY1, by + s.h); pendR = Mathf.Max(pendR, Reach(s)); }
         else extraMoved = true;
         dirty = true;
     }
@@ -232,11 +239,18 @@ public class DotMapLights : MonoBehaviour
             foreach (var s in houses) { bool want = WantsDark(s, h); if (want != dark.Contains(s.order)) SetLit(s, !want); }
             return;
         }
-        for (int n = 0; n < houses.Count; n++)
+        // one house per pass, and with it any other waiting to change close by (within 48 px: one window of work covers
+        // them all; user: fewer passes, the lights change the same, only a few at a time)
+        int fx0 = 0, fy0 = 0, fx1 = 0, fy1 = 0, got = 0;
+        for (int n = 0; n < houses.Count && got < 4; n++)
         {
             var s = houses[nightCursor]; nightCursor = (nightCursor + 1) % houses.Count;
             bool want = WantsDark(s, h);
-            if (want != dark.Contains(s.order)) { SetLit(s, !want); return; }
+            if (want == dark.Contains(s.order)) continue;
+            if (!Box(s, out int bx, out int by)) { if (got == 0) { SetLit(s, !want); return; } continue; }
+            if (got == 0) { fx0 = bx; fy0 = by; fx1 = bx + s.w; fy1 = by + s.h; }
+            else if (bx > fx1 + 48 || by > fy1 + 48 || bx + s.w < fx0 - 48 || by + s.h < fy0 - 48) continue;   // (far off: a later pass)
+            SetLit(s, !want); got++;
         }
     }
 
@@ -257,6 +271,7 @@ public class DotMapLights : MonoBehaviour
             if (o.transform.position != o.lastPos || sr.sprite != o.lastSprite || act != o.lastActive) { o.lastPos = o.transform.position; o.lastSprite = sr.sprite; o.lastActive = act; dirty = true; extraMoved = true; }
         }
         float now = Time.realtimeSinceStartup;
+        if (fullJob != null) { if (!TakeFull()) return; }   // (a full pass still being worked out: changes wait for it)
         if (dirty && now - lastTime >= minInterval) Recompute();
     }
 
@@ -296,9 +311,11 @@ public class DotMapLights : MonoBehaviour
     }
 
     // the emitters as they stand now (window sources need `topAll`: a covered window gives no light)
-    List<double[]> Emitters()
+    // near: only the sources of objects whose box lies within this rectangle (x0, y0, x1, y1) widened by the farthest
+    // reach (a local pass: not every window on the map worked out and thrown away each time)
+    List<double[]> Emitters(RectInt? near = null)
     {
-        int W = mapW, H = mapH;
+        int W = mapW, H = mapH, RM = (int)DotMapMaker.LightLen + 2 + 48;
         var em = new List<double[]>();
         foreach (var e in staticEmit) if (!dark.Contains((int)e[11])) em.Add(e);
         var placed = new List<double[]>();
@@ -306,6 +323,7 @@ public class DotMapLights : MonoBehaviour
         {
             if (!Box(s, out int bx, out int by)) continue;
             if (dark.Contains(s.order)) continue;   // its people went to bed
+            if (near.HasValue) { var n = near.Value; if (bx >= n.xMax + RM || by >= n.yMax + RM || bx + s.w <= n.xMin - RM || by + s.h <= n.yMin - RM) continue; }
             double fx = bx + s.footInBox.x, fy = by + s.footInBox.y;
             foreach (var r in s.emit)
             {
@@ -321,23 +339,47 @@ public class DotMapLights : MonoBehaviour
         return em;
     }
 
+    // the whole light map. In Play mode its heavy part (ComputeLightMap, pure numbers) runs on a worker thread (user: no
+    // frame drop; a full pass took about 45 ms on a 2x map): the old light stays on screen until it is ready, and any
+    // change meanwhile is worked in by a local pass right after. Elsewhere (tests, the Editor) it runs at once.
+    System.Threading.Tasks.Task<(double[] light, Color32[] px)> fullJob;
     void Full()
     {
         int W = mapW, H = mapH;
         occAll = (byte[])terrainOcc.Clone(); topAll = new int[W * H];
         foreach (var s in srcs) if (Box(s, out int bx, out int by)) { Raster(s, bx, by, 0, 0, W, H); s.boxX = bx; s.boxY = by; s.boxOn = true; } else s.boxOn = false;
         foreach (var o in extra) if (o != null && o.isActiveAndEnabled) Rasterize(o, occAll, W, H);
-        lightAll = DotMapMaker.ComputeLightMap(W, H, Emitters(), occAll, topAll);   // topAll: the castle's windows keep to their own piece
-        var px = new Color32[W * H];
-        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
-            px[(H - 1 - y) * W + x] = new Color32(255, 192, 112, (byte)(int)(lightAll[y * W + x] * 255));   // warm light, alpha = intensity (like lake_map_lights_1x)
-        LightTexture.SetPixels32(px); LightTexture.Apply(false);
+        var em = Emitters(); var occ = occAll; var top = topAll;
+        System.Func<(double[], Color32[])> work = () =>
+        {
+            var light = DotMapMaker.ComputeLightMap(W, H, em, occ, top);   // top: the castle's windows keep to their own piece
+            var px = new Color32[W * H];
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+                px[(H - 1 - y) * W + x] = new Color32(255, 192, 112, (byte)(int)(light[y * W + x] * 255));   // warm light, alpha = intensity (like lake_map_lights_1x)
+            return (light, px);
+        };
+        if (Application.isPlaying && !forceFull) { fullJob = System.Threading.Tasks.Task.Run(work); return; }
+        var r = work(); lightAll = r.Item1; LightTexture.SetPixels32(r.Item2); LightTexture.Apply(false);
+    }
+    // the worker's full pass is ready: on screen with it (true when it was taken in)
+    bool TakeFull()
+    {
+        if (fullJob == null || !fullJob.IsCompleted) return false;
+        var job = fullJob; fullJob = null;
+        if (job.IsFaulted) { Debug.LogWarning("DotMapLights: " + job.Exception); dirty = true; extraMoved = true; return true; }
+        lightAll = job.Result.light; LightTexture.SetPixels32(job.Result.px); LightTexture.Apply(false);
+        if (atmosphere != null) { atmosphere.lightMap = LightTexture; atmosphere.Apply(); }
+        return true;
     }
 
     // recompute around the boxes in `changed` (x0, y0, x1, y1 half-open, already the union of old and new); false: too big
-    bool Local(int cx0, int cy0, int cx1, int cy1)
+    bool Local(int cx0, int cy0, int cx1, int cy1, int rIn)
     {
-        int W = mapW, H = mapH, R = (int)DotMapMaker.LightLen + 2 + 48;   // a window's light can first cross up to 16 px of its own facade (48 on the castle)
+        // R: the farthest any light reaches (a window can first cross up to 16 px of its own facade, 48 on the castle);
+        // rIn: how far the pixels that can change lie from the change (a house switched: its own lights' reach; a moved
+        // object shades every light: R). Same light map as a full pass (checked), with far fewer sources worked out.
+        int W = mapW, H = mapH, R = (int)DotMapMaker.LightLen + 2 + 48;
+        rIn = Mathf.Min(R, rIn);
         cx0 = Mathf.Max(0, cx0 - 1); cy0 = Mathf.Max(0, cy0 - 1); cx1 = Mathf.Min(W, cx1 + 1); cy1 = Mathf.Min(H, cy1 + 1);
         if (cx1 <= cx0 || cy1 <= cy0) return true;
         // 1. the scene inside the changed boxes again: ground, then every object touching them in draw order, then extras
@@ -358,16 +400,17 @@ public class DotMapLights : MonoBehaviour
         }
         foreach (var o in extra) if (o != null && o.isActiveAndEnabled) Rasterize(o, occAll, W, H);   // unchanged ones: same pixels again
         // 2. light: pixels within R of the change, from a window R + 2 wider
-        int ix0 = Mathf.Max(0, cx0 - R - 1), iy0 = Mathf.Max(0, cy0 - R - 1), ix1 = Mathf.Min(W, cx1 + R + 1), iy1 = Mathf.Min(H, cy1 + R + 1);
+        int ix0 = Mathf.Max(0, cx0 - rIn - 1), iy0 = Mathf.Max(0, cy0 - rIn - 1), ix1 = Mathf.Min(W, cx1 + rIn + 1), iy1 = Mathf.Min(H, cy1 + rIn + 1);
         int wx0 = Mathf.Max(0, ix0 - R - 2), wy0 = Mathf.Max(0, iy0 - R - 2), wx1 = Mathf.Min(W, ix1 + R + 2), wy1 = Mathf.Min(H, iy1 + R + 2);
         int ww = wx1 - wx0, wh = wy1 - wy0;
         if ((long)ww * wh > (long)W * H / 3) return false;   // most of the map: the full pass is as quick
         var occW = new byte[ww * wh]; var topW = new int[ww * wh];
         for (int y = 0; y < wh; y++) { System.Array.Copy(occAll, (wy0 + y) * W + wx0, occW, y * ww, ww); System.Array.Copy(topAll, (wy0 + y) * W + wx0, topW, y * ww, ww); }
         var emW = new List<double[]>();
-        foreach (var e in Emitters())
+        foreach (var e in Emitters(new RectInt(ix0, iy0, ix1 - ix0, iy1 - iy0)))
         {
-            if (e[1] < wx0 - 1 || e[1] >= wx1 + 1 || e[2] < wy0 - 1 || e[2] >= wy1 + 1) continue;   // too far to reach the middle
+            int re = Reach(e) + 1;   // (only a source whose light reaches the pixels to redo)
+            if (e[1] < ix0 - re || e[1] >= ix1 + re || e[2] < iy0 - re || e[2] >= iy1 + re) continue;
             emW.Add(new[] { e[0], e[1] - wx0, e[2] - wy0, e[3], e[4], e[5], e[6], e[7] - wx0, e[8] - wy0, e[9] - wx0, e[10] - wy0, e[11] });
         }
         var Iw = DotMapMaker.ComputeLightMap(ww, wh, emW, occW, topW);
@@ -387,6 +430,7 @@ public class DotMapLights : MonoBehaviour
     public void Recompute()
     {
         if (terrainOcc == null) return;
+        if (fullJob != null) { fullJob.Wait(); TakeFull(); }   // (asked for at once, e.g. a check: the worker's pass first)
         var t0 = System.Diagnostics.Stopwatch.StartNew();
         int W = mapW, H = mapH;
         bool done = false; LastWasLocal = false;
@@ -402,13 +446,14 @@ public class DotMapLights : MonoBehaviour
                 if (on) { x0 = Mathf.Min(x0, bx); y0 = Mathf.Min(y0, by); x1 = Mathf.Max(x1, bx + s.w); y1 = Mathf.Max(y1, by + s.h); }
                 s.boxOn = on; s.boxX = bx; s.boxY = by; any = true;
             }
-            if (pendX0 < pendX1) { x0 = Mathf.Min(x0, pendX0); y0 = Mathf.Min(y0, pendY0); x1 = Mathf.Max(x1, pendX1); y1 = Mathf.Max(y1, pendY1); any = true; }   // houses switched on or off
-            done = !any || Local(x0, y0, x1, y1);
+            int rIn = x0 < x1 ? int.MaxValue : 0;   // (something moved: every light it may shade)
+            if (pendX0 < pendX1) { x0 = Mathf.Min(x0, pendX0); y0 = Mathf.Min(y0, pendY0); x1 = Mathf.Max(x1, pendX1); y1 = Mathf.Max(y1, pendY1); any = true; rIn = Mathf.Max(rIn, pendR); }   // houses switched on or off: their own lights
+            done = !any || Local(x0, y0, x1, y1, rIn);
             LastWasLocal = done;
         }
         if (!done) Full();
-        extraMoved = false; pendX0 = pendY0 = int.MaxValue; pendX1 = pendY1 = int.MinValue;
-        if (atmosphere != null) { atmosphere.lightMap = LightTexture; atmosphere.Apply(); }
+        extraMoved = false; pendX0 = pendY0 = int.MaxValue; pendX1 = pendY1 = int.MinValue; pendR = 0;
+        if (atmosphere != null && fullJob == null) { atmosphere.lightMap = LightTexture; atmosphere.Apply(); }
         dirty = false; lastTime = Time.realtimeSinceStartup; Recomputes++;
         LastMs = (float)t0.Elapsed.TotalMilliseconds;
     }
