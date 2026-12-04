@@ -2,8 +2,8 @@
 // One quad per light source (a window, a hidden wall's window, a lamp's glass) over everything it can reach. Per pixel:
 // the stamp (built on the CPU from the generator's own double arithmetic) tells whether the source lights it at all and,
 // for each number of tree pixels in the way (0..7), which light band it gets; this shader only walks from the source to
-// the pixel through the occluder map in whole numbers (the generator's NetRound steps), counting tree pixels and stopping
-// at a building, and writes the band. Brightest source wins: BlendOp Max. Pass 1 clears a rectangle (a local pass).
+// the pixel through the occluder map in whole numbers (the generator's NetRound steps), counting tree pixels, stopping
+// at a building in the way and deciding how deep the light shows in the object it falls on (LightTrees), and writes the band. Brightest source wins: BlendOp Max. Pass 1 clears a rectangle (a local pass).
 Shader "DotMap/LightPass"
 {
     Properties { _Occ ("occluders", 2D) = "black" {} _Stamp ("stamps", 2D) = "black" {} }
@@ -41,19 +41,51 @@ Shader "DotMap/LightPass"
             if (2 * r > n || (2 * r == n && (q & 1) != 0)) q++;
             return q;
         }
-        // LightPass / LightPassHigh: the tree pixels between (x0, y0) and (x1, y1); -1 = a building stops it
-        int March(int x0, int y0, int x1, int y1, int skip, bool high)
+        // FaceLit: light that came d pixels into an object along (dx, dy) still shows there (DotMapMaker.FaceLit)
+        bool FaceLit(int d, int dx, int dy)
+        {
+            if (d <= 0) return true;
+            if (dy >= 0) return false;
+            int a = d - 1; return a * a * (dx * dx + dy * dy) < 49 * dy * dy;   // (FaceDepth 8: (8 - 1)^2)
+        }
+        // LightPassHigh: the tree pixels between (x0, y0) and (x1, y1), over every building
+        int MarchHigh(int x0, int y0, int x1, int y1)
         {
             int dx = x1 - x0, dy = y1 - y0, n = max(abs(dx), abs(dy)); if (n <= 1) return 0;
             int W = (int)_Map.x, H = (int)_Map.y, trees = 0;
+            [loop] for (int k = 1; k < n; k++)
+            {
+                int x = x0 + RoundDiv(dx * k, n), y = y0 + RoundDiv(dy * k, n);
+                if (x < 0 || y < 0 || x >= W || y >= H) break;
+                if (OccAt(x, y).x == 1) trees++;
+            }
+            return trees;
+        }
+        // LightTrees (LightPass): the tree pixels the light went through, -1 = nothing arrives. Runs of object pixels: one
+        // followed by ground is in the way (a building stops it, leaves dim it); the run right before the target is the
+        // object it lights (FaceLit decides how deep it shows)
+        int March(int x0, int y0, int x1, int y1, int skip)
+        {
+            int dx = x1 - x0, dy = y1 - y0, n = max(abs(dx), abs(dy)); if (n <= 1) return 0;
+            int W = (int)_Map.x, H = (int)_Map.y, trees = 0, run = 0, runTrees = 0; bool runB = false;
             [loop] for (int k = skip; k < n; k++)
             {
                 int x = x0 + RoundDiv(dx * k, n), y = y0 + RoundDiv(dy * k, n);
                 if (x < 0 || y < 0 || x >= W || y >= H) break;
-                if (!high && x == x1 && y == y1) break;
+                if (x == x1 && y == y1) break;
                 int o = OccAt(x, y).x;
-                if (o == 1) trees++;
-                else if (o == 2 && !high && k > skip + 1) return -1;
+                if (o == 2 && k <= skip + 1) o = 0;   // the source's own wall
+                if (o == 0)
+                {
+                    if (run > 0) { if (runB) return -1; trees += runTrees; }
+                    run = 0; runTrees = 0; runB = false; continue;
+                }
+                run++; if (o == 1) runTrees++; else runB = true;
+            }
+            if (run > 0)
+            {
+                if (OccAt(x1, y1).x == 0) { if (runB) return -1; trees += runTrees; }
+                else if (!FaceLit(run, dx, dy)) return -1;
             }
             return trees;
         }
@@ -88,8 +120,8 @@ Shader "DotMap/LightPass"
                 if (mode <= 1 && oc.x == 2) { uint4 t1 = St(tx + 1, ty); table = t1.r | (t1.g << 8) | (t1.b << 16); }   // its own wall below the window: x 0.3
                 if (mode == 1 && pk && oc.x == 2) discard;   // own-light windows: no light on any other building's wall
                 int cls = 0;
-                if (mode >= 2) cls = March(x0, y0, x, y, 1, false);
-                else if (p1) cls = pk ? March(ox, oy, x, y, 1, mode == 1) : (oc.x == 2 ? 0 : March(x0, y0, x, y, 3, false));
+                if (mode >= 2) cls = March(x0, y0, x, y, 1);
+                else if (p1) cls = pk ? (mode == 1 ? MarchHigh(ox, oy, x, y) : March(ox, oy, x, y, 1)) : (oc.x == 2 ? 0 : March(x0, y0, x, y, 3));
                 if (cls < 0 || cls > 7) discard;   // a building in the way, or so many leaves that nothing is left
                 return Out((table >> (3 * cls)) & 7u);
             }

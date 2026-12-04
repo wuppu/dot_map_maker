@@ -99,7 +99,7 @@ public class DotMapAtmosphere : MonoBehaviour
     public float WeatherBlend => blend;   // 0..1 progress of the current weather change
     public float RainNow => cur.rain;     // 0..1 rain strength right now
     public float SnowNow => cur.snow;     // 0..1 snow strength right now
-    public bool SunShadows { get; private set; }   // _DM_Light.y: the sun casts shadows right now
+    public bool SunShadows { get; private set; }   // the sun casts shadows right now (_DM_Light.y > 0: how strong, ShadowShare)
     public float LampLight { get; private set; }   // 0..1 how strongly windows and lamps shine right now (0: plain daylight)
 
     // Snow that settles: while it snows the cover grows to full in snowAccumSeconds, after it melts away in
@@ -136,6 +136,13 @@ public class DotMapAtmosphere : MonoBehaviour
     void OnValidate() { if (!Application.isPlaying) curSet = false; }   // in Play, an Inspector change blends like any other
     void OnDisable() { Shader.SetGlobalFloat("_DM_On", 0); }
 
+    // how strong the daylight drop shadows show at a darkness (time + weather): full in bright daylight, 0.75 cloudy,
+    // 0.5 at a clear dusk, gone before night; four steps. The same as DotMapMaker.SunShadowShare (the condition shots)
+    public static float ShadowShare(float dark)
+    {
+        float s = Mathf.Clamp01(1f - (dark - 0.04f) / 0.3f);
+        return Mathf.Floor(s * 4f + 0.5f) / 4f;
+    }
     public void Apply()
     {
         float h = steppedTime ? Mathf.Floor(SunHour * 4f) / 4f : SunHour;
@@ -146,7 +153,8 @@ public class DotMapAtmosphere : MonoBehaviour
         float light = Mathf.Min(1f, t.light + cur.light) * lamps;
         LampLight = light;
         bool sun = !night && cur.rain < 0.5f && cur.snow < 0.5f;              // daylight shadows only under the sun
-        SunShadows = sun;
+        float shadowShare = sun ? ShadowShare(dark) : 0;                    // fainter as it grows dark (dusk, clouds)
+        SunShadows = shadowShare > 0;
         Color darkCol = t.darkCol;
         Color mistCol = night ? Hex("#2a3242") : Hex("#a3abb5");
 
@@ -161,7 +169,7 @@ public class DotMapAtmosphere : MonoBehaviour
         Shader.SetGlobalColor("_DM_TintCol", t.tint);
         Shader.SetGlobalColor("_DM_DarkCol", darkCol);
         Shader.SetGlobalColor("_DM_MistCol", mistCol);
-        Shader.SetGlobalVector("_DM_Light", new Vector4(light, sun ? 1 : 0, cur.rain, Application.isPlaying ? Time.time : 0));
+        Shader.SetGlobalVector("_DM_Light", new Vector4(light, shadowShare, cur.rain, Application.isPlaying ? Time.time : 0));
         Shader.SetGlobalVector("_DM_Snow", new Vector4(cur.snow, night ? 1 : 0, Mathf.Floor(snowCover * 12f) / 12f, 0));   // strength, night, cover (12 steps)
     }
 }

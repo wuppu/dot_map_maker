@@ -30,7 +30,7 @@ Shader "DotMap/Atmosphere"
             float4 _DM_Clouds;   // shift x, shift y (px), shadow level (1: thin and thick, 2: thick only, 3: none), reflections (0/1)
             float4 _DM_Grade;    // desaturate, time tint amount, darken amount, mist strength
             float4 _DM_TintCol, _DM_DarkCol, _DM_MistCol;
-            float4 _DM_Light;    // light strength, sun (1: keep daylight shadows), rain strength, time (s)
+            float4 _DM_Light;    // light strength, sun (how strong daylight shadows show, 0..1 in quarters), rain strength, time (s)
             float4 _DM_Snow;     // snow strength, night (1: the cold cast is darker)
             float _DM_On;
 
@@ -218,7 +218,7 @@ Shader "DotMap/Atmosphere"
                 }
                 float li = tex2D(_DM_Lights, muv).a;
                 float v = li * _DM_Light.x;
-                float3 c = (_DM_Light.y < 0.5 || v > 0) ? bare : day.rgb;   // daylight shadows only where the sun is the light
+                float3 c = v > 0 ? bare : lerp(bare, day.rgb, _DM_Light.y);   // daylight shadows only where the sun is the light, fainter as it grows dark
 
                 // settled snow (SnowCover in DotMapMaker.cs is the same rule): a pixel turns white once the cover passes
                 // its own threshold. Tops of objects (nothing of the sprite right above) go first, then the ground in

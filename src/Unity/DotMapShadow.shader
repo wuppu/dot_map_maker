@@ -1,6 +1,6 @@
 // Drop shadow for things moving on a generated map (DotMapWalkers): darkens whatever is already drawn under it, like
 // the generator's own object shadows (ground x 0.7). It only shows while the sun is the light: DotMapAtmosphere's
-// _DM_Light.y (sun) turns it off at night and in rain; with the effects off (_DM_On = 0) it always shows.
+// _DM_Light.y (sun: 0 at night and in rain, less as it grows dark) fades it; with the effects off (_DM_On = 0) it always shows.
 Shader "DotMap/Shadow"
 {
     Properties
@@ -26,8 +26,9 @@ Shader "DotMap/Shadow"
             fixed4 frag(v2f i) : SV_Target
             {
                 if (tex2D(_MainTex, i.uv).a < 0.5) discard;
-                if (_DM_On > 0.5 && _DM_Light.y < 0.5) discard;   // no sun, no shadow
-                return fixed4(_Mul, _Mul, _Mul, 1);
+                if (_DM_On > 0.5 && _DM_Light.y < 0.01) discard;   // no sun, no shadow
+                float m = _DM_On > 0.5 ? lerp(1, _Mul, _DM_Light.y) : _Mul;   // fainter as it grows dark, like the objects' shadows
+                return fixed4(m, m, m, 1);
             }
             ENDCG
         }

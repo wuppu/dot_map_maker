@@ -1870,7 +1870,7 @@ public static class DotMapMaker
             }
             px[ty * W + tx] = c; stamped[ty * W + tx] = true; owner[ty * W + tx] = curOwner; objId[ty * W + tx] = curObj; AddSpriteCol(c);
             if (Variant == 7 && isVeg) castleCols.Add(c);   // a withered tree keeps its dry browns
-            if (isBld) { bldCols.Add(c); if (stampRuin || name.StartsWith("buildings/castle_", StringComparison.Ordinal)) castleCols.Add(c); treeMask[ty * W + tx] = false; if (!stampRuin && s.p[sy * s.w + sx] == (name == MineName ? MineDoorCol : WindowCol)) { windows.Add(ty * W + tx); windowAng.Add(name.StartsWith("buildings/castle_", StringComparison.Ordinal) ? 0 : WindowFacing(s, sx, sy)); windowObj.Add(curObj); } }   // the castle's windows all face the front (a side facing lit the open ground between its towers)
+            if (isBld) { bldCols.Add(c); if (stampRuin || name.StartsWith("buildings/castle_", StringComparison.Ordinal)) castleCols.Add(c); treeMask[ty * W + tx] = false; if (!stampRuin && s.p[sy * s.w + sx] == (name == MineName ? MineDoorCol : WindowCol)) { windows.Add(ty * W + tx); windowAng.Add(name.StartsWith("buildings/castle_", StringComparison.Ordinal) ? 0 : WindowFacing(s, sx, sy, angle)); windowObj.Add(curObj); } }   // the castle's windows all face the front (a side facing lit the open ground between its towers)
             else if (isTree) treeMask[ty * W + tx] = true;
             else if (isLamp)
             {
@@ -1883,29 +1883,36 @@ public static class DotMapMaker
             // footprint on screen (native px) for the side/back window lights
             int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
             for (int sy = 0; sy < s.h; sy++) for (int sx = 0; sx < s.w; sx++) if (s.p[sy * s.w + sx] != 0) { x0 = Math.Min(x0, sx); x1 = Math.Max(x1, sx); y0 = Math.Min(y0, sy); y1 = Math.Max(y1, sy); }
-            if (x1 >= 0 && name != MineName && !stampRuin) bRects.Add(new[]{ ox + x0, oy + y0, ox + x1, oy + y1, x + y * 7, curObj, name == CastleFront ? 1 : 0 });   // a mine has one opening, lit in front only; the castle's front wall has no back light (it would light its own court)
+            if (x1 >= 0 && name != MineName && !stampRuin) bRects.Add(new[]{ ox + x0, oy + y0, ox + x1, oy + y1, x + y * 7, curObj, name == CastleFront ? 1 : 0, angle });   // a mine has one opening, lit in front only; the castle's front wall has no back light (it would light its own court)
         }
     }
-    static List<int[]> bRects = new List<int[]>(); // x0,y0,x1,y1,seed,owner object id
+    static List<int[]> bRects = new List<int[]>(); // x0,y0,x1,y1,seed,owner object id,no back light,pack angle
     // Which way a window pixel shines: out of the wall it sits in, not the building's overall facing (a window on a side
     // wall used to aim its light into its own walls and roof, which swallowed it). From the window, step through the
     // sprite down, down-right, down-left, right and left; the way that leaves the building soonest is the wall's outside
     // (ties in that order). Returned as a pack angle: 0 down, 45 down-right, 315 down-left, 90 right, 270 left.
-    static readonly int[] WinDx = { 0, 1, -1, 1, -1 }, WinDy = { 1, 1, 1, 0, 0 }, WinAng = { 0, 45, 315, 90, 270 };
-    static int WindowFacing(Spr s, int sx, int sy)
+    // A window lights along its own wall's facing (user choice: a building stands at one of the 8 pack angles, so its four
+    // walls face that angle, +90, +180 and +270, and so does its light). The walls the camera sees (facing down or
+    // sideways on screen, cos >= 0) are the window's candidates; it takes the one that leaves its sprite soonest from
+    // the window pixel (ties: the order below, its front first). Screen steps per pack angle: 0 = down, 90 = right.
+    static readonly int[] DirDx = { 0, 1, 1, 1, 0, -1, -1, -1 }, DirDy = { 1, 1, 0, -1, -1, -1, 0, 1 };   // angle / 45
+    static int WindowFacing(Spr s, int sx, int sy, int angle)
     {
-        int best = 0, bestSteps = int.MaxValue;
-        for (int d = 0; d < 5; d++)
+        int a0 = ((angle % 360) + 360) % 360 / 45 * 45;
+        int best = a0, bestSteps = int.MaxValue;
+        foreach (int turn in new[] { 0, 90, 270, 180 })
         {
+            int a = (a0 + turn) % 360, d = a / 45;
+            if (DirDy[d] < 0) continue;   // a wall facing away: hidden (its light comes from LightEmitters' hidden walls)
             int k = 1;
             for (; k <= 16; k++)
             {
-                int x = sx + WinDx[d] * k, y = sy + WinDy[d] * k;
+                int x = sx + DirDx[d] * k, y = sy + DirDy[d] * k;
                 if (x < 0 || y < 0 || x >= s.w || y >= s.h || s.p[y * s.w + x] == 0) break;
             }
-            if (k < bestSteps) { bestSteps = k; best = d; }
+            if (k < bestSteps) { bestSteps = k; best = a; }
         }
-        return WinAng[best];
+        return best;
     }
     // street lamps (random layout): placed along the village roads by GenLayout (name, angle, x, y in core px); their
     // glass pixels (where the ON sprite differs from the OFF one) become round light sources at night
@@ -2511,15 +2518,29 @@ public static class DotMapMaker
             if (!includeCovered && objId[windows[n]] != windowObj[n]) continue;
             list.Add(new double[]{ 0, windows[n] % W, windows[n] / W, windowAng[n], 0, 0, objInfos[windowObj[n] - 1].name.StartsWith("buildings/castle_", StringComparison.Ordinal) ? 1 : 0, 0, 0, 0, 0, windowObj[n] });   // [6] = 1: lights its own front only (the castle's back and front were split so their lights stay apart)
         }
-        // windows / doors on the other walls (left, right, back): not visible from this camera, but their light
-        // falls on the ground beside and behind the building. Each wall gets one with some probability.
+        // windows / doors on the walls the camera does not see: their light falls on the ground beside and behind the
+        // building. The walls follow the building's angle (user choice: 8 directions): a building square to the screen
+        // (0 / 90 / 180 / 270) has hidden walls facing left, right and up; a turned one (45 / 135 / 225 / 315) up-left and
+        // up-right (its down-left and down-right walls are seen: their windows are pixels). Each wall gets one with
+        // some probability; the light leaves the middle of that wall of the box (for a turned one, of the diamond in it).
         foreach (var r in bRects)
         {
             int bx0 = r[0], by0 = r[1], bx1 = r[2], by1 = r[3], seed = r[4], owner = r[5];
             int midY = (by0 + by1) / 2 + 1, midX = (bx0 + bx1) / 2;
-            if (Hash(seed, 1, 301) < 0.75) list.Add(new double[]{ 1, bx0 - 1, midY, 0, -1, 0.15, 0.75, bx0, by0, bx1, by1, owner });
-            if (Hash(seed, 2, 302) < 0.75) list.Add(new double[]{ 1, bx1 + 1, midY, 0, 1, 0.15, 0.75, bx0, by0, bx1, by1, owner });
-            if (r[6] == 0 && Hash(seed, 3, 303) < 0.6) list.Add(new double[]{ 1, midX, by0 - 1, 0, 0, -1, 0.55, bx0, by0, bx1, by1, owner });
+            bool turned = (((r[7] % 360) + 360) % 360 / 45) % 2 == 1;
+            const double D = 0.70710678118654757;   // 1 / sqrt(2)
+            if (!turned)
+            {
+                if (Hash(seed, 1, 301) < 0.75) list.Add(new double[]{ 1, bx0 - 1, midY, 0, -1, 0, 0.75, bx0, by0, bx1, by1, owner });
+                if (Hash(seed, 2, 302) < 0.75) list.Add(new double[]{ 1, bx1 + 1, midY, 0, 1, 0, 0.75, bx0, by0, bx1, by1, owner });
+                if (r[6] == 0 && Hash(seed, 3, 303) < 0.6) list.Add(new double[]{ 1, midX, by0 - 1, 0, 0, -1, 0.55, bx0, by0, bx1, by1, owner });
+            }
+            else if (r[6] == 0)
+            {
+                int qy = (by0 + midY) / 2 - 1;
+                if (Hash(seed, 4, 304) < 0.65) list.Add(new double[]{ 1, (bx0 + midX) / 2 - 1, qy, 0, -D, -D, 0.6, bx0, by0, bx1, by1, owner });
+                if (Hash(seed, 5, 305) < 0.65) list.Add(new double[]{ 1, (midX + bx1) / 2 + 1, qy, 0, D, -D, 0.6, bx0, by0, bx1, by1, owner });
+            }
         }
         // kind 2 = a street lamp's glass pixel: a round pool of light (covered glass gives none, like a window)
         for (int n = 0; n < lampLight.Count; n++)
@@ -2721,21 +2742,60 @@ public static class DotMapMaker
     }
     static double LightPass(byte[] occ, int w, int h, int x0, int y0, int x1, int y1, int skipNear)
     {
-        int dx = x1 - x0, dy = y1 - y0, n = Math.Max(Math.Abs(dx), Math.Abs(dy)); if (n <= 1) return 1;
-        double pass = 1; bool leaves = false;
+        int t = LightTrees(occ, w, h, x0, y0, x1, y1, skipNear);
+        return t < 0 ? 0 : PassOf(t);
+    }
+    // The march behind LightPass: how many tree pixels the light went through on its way (each passes TreeLeak), or -1
+    // when nothing arrives. Another building in the way stops it (the source's own wall, the first steps, does not).
+    // An object the light falls on (user choice; the camera looks down at a slant from below): light going down the
+    // screen meets the object's far side, so only the pixel where it comes in (its rim facing the light) is lit; light
+    // going up meets the side the camera sees, so it spreads into the object, up to FaceDepth (8) px straight up and
+    // fewer the more it goes sideways (depth d allowed while d < 1 + (FaceDepth - 1) * up, up = -dy / distance; in whole
+    // numbers, so the GPU gives the same). The pixels of that object (the run of object pixels right before the target)
+    // are its face, not leaves in the way: they do not dim it.
+    public const int FaceDepth = 8;
+    internal static int LightTrees(byte[] occ, int w, int h, int x0, int y0, int x1, int y1, int skipNear)
+    {
+        int dx = x1 - x0, dy = y1 - y0, n = Math.Max(Math.Abs(dx), Math.Abs(dy)); if (n <= 1) return 0;
+        int trees = 0, run = 0, runTrees = 0; bool runBuilding = false;
         for (int k = skipNear; k < n; k++)
         {
             int x = x0 + (int)NetRound(dx * k / (double)n), y = y0 + (int)NetRound(dy * k / (double)n);
             if (x < 0 || y < 0 || x >= w || y >= h) break;
             if (x == x1 && y == y1) break;
-            byte o = occ[y * w + x]; if (o == 0) continue;
-            if (o == 1) { pass *= TreeLeak; leaves = true; continue; }   // a tree crown in the way: a little gets through
-            if (k > skipNear + 1) return 0;                              // another building (or the far side of this one)
+            byte o = occ[y * w + x];
+            if (o == 2 && k <= skipNear + 1) o = 0;                      // the source's own wall
+            if (o == 0)
+            {
+                if (run > 0) { if (runBuilding) return -1; trees += runTrees; }   // passed an object: a building stops it, leaves dim it
+                run = 0; runTrees = 0; runBuilding = false; continue;
+            }
+            run++; if (o == 1) runTrees++; else runBuilding = true;
         }
-        return leaves ? Math.Min(pass, TreeLeakMax) : pass;
+        if (run > 0)
+        {
+            if (occ[y1 * w + x1] == 0) { if (runBuilding) return -1; trees += runTrees; }   // ground just past an object
+            else if (!FaceLit(run, dx, dy)) return -1;                                        // too deep into the object it lights
+        }
+        return trees;
+    }
+    // light that came d pixels into an object along (dx, dy) still shows there (see LightTrees)
+    internal static bool FaceLit(int d, int dx, int dy)
+    {
+        if (d <= 0) return true;
+        if (dy >= 0) return false;
+        long a = d - 1; return a * a * ((long)dx * dx + (long)dy * dy) < (long)(FaceDepth - 1) * (FaceDepth - 1) * dy * dy;
     }
     // ---------- condition shots: time of day x weather, with lights and a cloud-shadow snapshot ----------
     static double[] lightI;
+    // how strong the objects' daylight drop shadows show at a darkness (time + weather, the grade's darken amount):
+    // full in bright daylight, fading as it grows dark, gone before night; in four steps (pixel art: no smooth fade).
+    // DotMapAtmosphere.ShadowShare is the same rule (_DM_Light.y)
+    internal static double SunShadowShare(double dark)
+    {
+        double s = 1 - (dark - 0.04) / 0.3; if (s < 0) s = 0; if (s > 1) s = 1;
+        return Math.Floor(s * 4 + 0.5) / 4;
+    }
     public static void SaveConditions(string dir)
     {
         const int T = 256; var cl = new int[T * T];
@@ -2759,13 +2819,16 @@ public static class DotMapMaker
             double light = Math.Min(1, tLight[ti] + (wth == "rain" ? 0.45 : wth == "mist" ? 0.25 : wth == "cloudy" ? 0.15 : wth == "snow" ? 0.3 : 0));
             if (ti == 1 && wth != "rain" && wth != "snow") light = 0; // no lights in clear-ish daytime
             double shadowCover = wth == "sunny" ? 1 : wth == "cloudy" ? 2 : 0; // which cloud levels cast shadows (rain/mist: diffuse, none)
+            double shadowShare = SunShadowShare(Math.Min(0.8, tDark[ti] + wDark));
             int ox = 37 * (ti * 4 + wi), oy = 19 * (ti * 4 + wi); // different cloud position per shot
             for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
             {
                 int j = y * W + x;
                 double v = lightI != null ? lightI[j] * light : 0;
-                // daylight drop shadows only where the sun is the light: not at night, not under rain, not under a lamp
+                // daylight drop shadows only where the sun is the light: not at night, not under rain, not under a lamp;
+                // fainter as it grows dark (SunShadowShare: dusk, clouds)
                 int c = (ti == 3 || wth == "rain" || wth == "snow" || v > 0) ? sunless[j] : px[j];
+                if (c == px[j] && c != sunless[j] && shadowShare < 1) c = Mix(sunless[j], px[j], shadowShare);
                 int sc = wth == "snow" && SnowSettles ? SnowCover(x, y, 0.7) : 0; if (sc != 0) c = sc;   // settled snow (70 % in the shots, when on)
                 bool water = kind[j] == 1 && !stamped[j]; int lv = cl[((y + oy) % T) * T + ((x + ox) % T)];
                 if (shadowCover > 0 && !water && lv >= (shadowCover == 1 ? 2 : 1)) c = Lift(c, lv == 2 ? 0.8 : 0.88);

@@ -987,11 +987,34 @@ public partial class DotMapWalkers
         if (fireGlowMat == null && ShaderMat(ref fireGlowMat, "DotMap/Glow") != null) fireGlowMat.SetColor("_Warm", new Color(2.4f, 1.15f, 0.3f));   // (user choice: a bright fire)
         if (fireGlowMat != null)
         {
+            // the fire lights its own walls and the ground round it: a pool the house's size in whole map pixels (a
+            // stretched 9x5 pool had bands 1.6-2.2 px wide off the pixel grid), 4 px out at the sides, 3 below the foot,
+            // drawn over the building and its stain, under the flames (behind the building, it only showed as a ring
+            // round a dark house); objects in front still cover it
+            int gw = box.x + 8, gh = box.y + 4;
             var gl = new GameObject("fire light") { hideFlags = HideFlags.DontSave }; gl.transform.SetParent(g.transform, false);
-            gl.transform.localScale = new Vector3(Mathf.Max(1.6f, box.x / 6f), 2.2f, 1); gl.transform.localPosition = new Vector3(box.x / 2f - 4.5f * gl.transform.localScale.x, -2.5f * gl.transform.localScale.y + box.y * 0.2f, 0.02f);
-            var r = gl.AddComponent<SpriteRenderer>(); r.sharedMaterial = fireGlowMat; r.sprite = GlowShape(); r.sortingOrder = sr.sortingOrder;
+            gl.transform.localPosition = new Vector3(-4, -3, 0.5e-6f);   // (fire at -3e-6, stain -2e-6: in between)
+            var r = gl.AddComponent<SpriteRenderer>(); r.sharedMaterial = fireGlowMat; r.sprite = FireGlowShape(gw, gh); r.sortingOrder = sr.sortingOrder;
         }
         return g;
+    }
+    // a stepped oval pool of w x h map pixels, the lantern's bands (GlowShape), one per size
+    readonly Dictionary<int, Sprite> fireGlowShapes = new Dictionary<int, Sprite>();
+    Sprite FireGlowShape(int w, int h)
+    {
+        int key = w * 1000 + h;
+        if (fireGlowShapes.TryGetValue(key, out var s) && s != null) return s;
+        var tex = new Texture2D(w, h, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave };
+        var px = new Color32[w * h];
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+        {
+            float dx = (x + 0.5f - w / 2f) / (w / 2f), dy = (y + 0.5f - h / 2f) / (h / 2f), d = Mathf.Sqrt(dx * dx + dy * dy);
+            byte band = d < 0.45f ? (byte)255 : d < 0.75f ? (byte)150 : d < 1.0f ? (byte)75 : (byte)0;
+            px[y * w + x] = new Color32(band, 0, 0, band > 0 ? (byte)255 : (byte)0);
+        }
+        tex.SetPixels32(px); tex.Apply(false);
+        s = Sprite.Create(tex, new Rect(0, 0, w, h), Vector2.zero, 1f, 0, SpriteMeshType.FullRect); s.hideFlags = HideFlags.DontSave;
+        made.Add(tex); made.Add(s); fireGlowShapes[key] = s; return s;
     }
     // flames flicker; fires die out in the morning; repairs wear the stains away (by daylight game hours)
     void DamageTick(float dtReal)
