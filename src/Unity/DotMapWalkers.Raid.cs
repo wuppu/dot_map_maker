@@ -431,13 +431,17 @@ public partial class DotMapWalkers
         {
             m.timer -= dt; PlaceMonster(m, false); if (m.timer > 0) return;
             bool castleDown = CastleFallen(), keepOff = v.kind != DotMapVillage.Kind.Castle && !castleDown;
+            bool castle = v.kind == DotMapVillage.Kind.Castle;
             for (int k = 0; k < 24 && !m.wandering; k++)
             {
-                // the village first; none (it stopped across the water from it: it stood there all night) round where it is
-                var r = Random.insideUnitCircle * (k < 12 ? Mathf.Max(8f, v.radius * 0.8f) : 14f);
+                // the village first (the castle: round its walls, its own circle is all its ground); none (it stopped across
+                // the water from it: it stood there all night) round where it is, then under the trees too (deep in the
+                // woods after the castle's last stand none was open: it stood still all night)
+                var r = Random.insideUnitCircle * (k < 12 ? (castle ? 60f : Mathf.Max(8f, v.radius * 0.8f)) : k < 18 ? 14f : 24f);
                 var c = k < 12 ? v.centre : m.pos;
                 var q = new Vector2(Mathf.Round(c.x + r.x), Mathf.Round(c.y + r.y));
-                if ((q - m.pos).sqrMagnitude < 9f || Covered(q)) continue;
+                if ((q - m.pos).sqrMagnitude < 9f || (k < 18 && Covered(q))) continue;
+                if (castle && k < 12 && !castleDown && CastleGap(q) < 12f) continue;   // (not up against the walls it could not take)
                 if (castleDown ? (wetMap != null && WetOnly(q)) || !DryLineM(m.pos, q) : wet(q) || !DryLine(m.pos, q)) continue;   // (the castle fallen: its ground is theirs too - lingering there they found no spot all night)
                 if (keepOff && !LineOffCastle(m.pos, q, 30f)) continue;   // (the way there too: MoveMonster stops a step toward the castle, and it tried the same again and again)
                 m.target = q; m.wandering = true;
@@ -764,7 +768,7 @@ public partial class DotMapWalkers
     {
         var pos = spreadPos; pos.Clear(); var who = spreadWho; who.Clear();
         foreach (var w in fighters) if (w.fighting && w.outIn <= 0) { pos.Add(w.pos); who.Add(w); }
-        foreach (var m in band) if (m.state == MState.Raid && !m.linger) { pos.Add(m.pos); who.Add(m); }
+        foreach (var m in band) if (m.state == MState.Raid && !m.linger && m.arrived) { pos.Add(m.pos); who.Add(m); }   // (one still on its way keeps to its way: pushed 1-2 px off a long straight leg along a shore, the rest of the leg ran over the water)
         for (int i = 0; i < pos.Count; i++)
         {
             Vector2 push = Vector2.zero;
