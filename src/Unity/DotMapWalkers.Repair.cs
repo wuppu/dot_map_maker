@@ -85,7 +85,7 @@ public partial class DotMapWalkers
     void StartRepairJob(Walker w)
     {
         var door = DoorOf(w.job.house);
-        Vector2? spot = Random.value < 0.6f ? TradeSpot(door) : null;
+        Vector2? spot = Random.value < 0.6f && !Wet() ? TradeSpot(door) : null;   // (rain or snow: inside)
         if (!spot.HasValue) { w.pos = door; GoIn(w, Random.Range(20f, 40f)); w.inMine = true; return; }   // (inside: out of sight, its own home empty)
         w.spot = spot.Value; w.timer = Random.Range(20f, 40f); w.anim = Random.value * 4f;
         if (!w.go.activeSelf) w.go.SetActive(true);

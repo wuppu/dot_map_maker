@@ -258,7 +258,7 @@ public class DotMapLights : MonoBehaviour
         else extraMoved = true;
         dirty = true;
     }
-    readonly List<int> changedIdx = new List<int>(); readonly List<bool> changedWant = new List<bool>();
+    readonly List<int> changedIdx = new List<int>(); readonly List<bool> changedWant = new List<bool>(); readonly List<int> changedGroup = new List<int>();
     void StepNight()
     {
         // a ruin (a village fallen to the monsters) gives no light at all, its inn, smithy, chapel and boathouse too (user
@@ -284,13 +284,16 @@ public class DotMapLights : MonoBehaviour
         changedIdx.Clear(); changedWant.Clear();
         for (int n = 0, i = nightCursor; n < houses.Count; n++, i = (i + 1) % houses.Count) { bool want = WantsDark(houses[i], h); if (want != dark.Contains(houses[i].order)) { changedIdx.Add(i); changedWant.Add(want); } }
         if (changedIdx.Count == 0) return;
-        if (changedIdx.Count > Mathf.Max(1, nightGroups) * 3) { for (int k = 0; k < changedIdx.Count; k++) SetLit(houses[changedIdx[k]], !changedWant[k]); return; }
-        int ng = 0; var gb = new int[Mathf.Max(1, nightGroups) * 6];   // per group x0, y0, x1, y1, reach, count
-        for (int c = 0; c < changedIdx.Count; c++)
+        // they go into groups first; more than `nightGroups` groups needed (or over nightGroups x 3 houses): all at once (a
+        // full pass costs about what four local ones do; group by group the rest waited a pass of their own, 0.1 s each)
+        int maxG = Mathf.Max(1, nightGroups);
+        bool atOnce = changedIdx.Count > maxG * 3;
+        int ng = 0; var gb = new int[maxG * 6];   // per group x0, y0, x1, y1, reach, count
+        changedGroup.Clear();
+        for (int c = 0; c < changedIdx.Count && !atOnce; c++)
         {
-            nightCursor = changedIdx[c]; var s = houses[nightCursor];
-            bool want = changedWant[c];
-            if (!Box(s, out int bx, out int by)) { SetLit(s, !want); nightCursor = (nightCursor + 1) % houses.Count; continue; }   // (hidden: a full pass)
+            var s = houses[changedIdx[c]];
+            if (!Box(s, out int bx, out int by)) { changedGroup.Add(-1); continue; }   // (hidden: a full pass)
             int gi = -1;
             for (int k = 0; k < ng; k++)
             {
@@ -300,13 +303,19 @@ public class DotMapLights : MonoBehaviour
             }
             if (gi < 0)
             {
-                if (ng == Mathf.Max(1, nightGroups)) break;   // (the rest: the next pass, from this house on)
+                if (ng == maxG) { atOnce = true; break; }
                 gi = ng++; int o = gi * 6; gb[o] = bx; gb[o + 1] = by; gb[o + 2] = bx + s.w; gb[o + 3] = by + s.h; gb[o + 4] = 0; gb[o + 5] = 0;
             }
-            nightCursor = (nightCursor + 1) % houses.Count;
             int q = gi * 6;
             gb[q] = Mathf.Min(gb[q], bx); gb[q + 1] = Mathf.Min(gb[q + 1], by); gb[q + 2] = Mathf.Max(gb[q + 2], bx + s.w); gb[q + 3] = Mathf.Max(gb[q + 3], by + s.h);
             gb[q + 4] = Mathf.Max(gb[q + 4], Reach(s)); gb[q + 5]++;
+            changedGroup.Add(gi);
+        }
+        if (atOnce) { for (int k = 0; k < changedIdx.Count; k++) SetLit(houses[changedIdx[k]], !changedWant[k]); return; }
+        for (int c = 0; c < changedIdx.Count; c++)
+        {
+            var s = houses[changedIdx[c]]; bool want = changedWant[c];
+            if (changedGroup[c] < 0) { SetLit(s, !want); continue; }
             dark.Remove(s.order); if (want) dark.Add(s.order); dirty = true;
         }
         for (int k = 0; k < ng; k++) { int o = k * 6; pendList.Add(new[] { gb[o], gb[o + 1], gb[o + 2], gb[o + 3], gb[o + 4] }); }

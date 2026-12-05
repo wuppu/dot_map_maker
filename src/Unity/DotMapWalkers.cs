@@ -348,6 +348,7 @@ public partial class DotMapWalkers : MonoBehaviour
         NearestDryWork(p, out edge, out t, out at);
         lock (dryMemo) { if (dryMemo.Count > 50000) dryMemo.Clear(); dryMemo[p] = (edge, t, at); }
     }
+    bool RoadFrom(Vector2 p) { NearestDry(p, out int e, out _, out _); return e >= 0; }
     void NearestDryWork(Vector2 p, out int edge, out float t, out Vector2 at)
     {
         Nearest(p, out edge, out t, out at, out _);
@@ -594,7 +595,8 @@ public partial class DotMapWalkers : MonoBehaviour
                     if (w.pattern == Pattern.Repairer && w.job != null && w.job.house != null && damages.Contains(w.job)) Walk(w, Goal.Work, DoorOf(w.job.house)); else Walk(w, Goal.Work, w.work);
                 }
                 else if (outdoor && !w.fleeing && (w.state == State.Working || w.onBreak || w.goal == Goal.Work)) { w.sitting = false; EndShift(w); }
-                else if (w.pattern == Pattern.Repairer && w.state == State.Working && !w.repairing) continue;   // (a repairer at the house it mends goes on)
+                else if (w.pattern == Pattern.Repairer && w.state == State.Working && w.repairing && w.job != null && w.job.house != null && damages.Contains(w.job) && w.job.worker == w)
+                { HideTool(w); w.repairing = false; Walk(w, Goal.Work, DoorOf(w.job.house)); }   // a repairer pacing before the building it mends goes in and works on there (it walked home, up to an hour, and out to it again in the rain)
                 else if (w.goal == Goal.Stroll || w.state == State.Working) { HideTool(w); w.repairing = false; w.sitting = false; Walk(w, Goal.Home, doors[w.home]); }
             }
         wasWet = wetNow;
@@ -986,18 +988,19 @@ public partial class DotMapWalkers : MonoBehaviour
             return;
         }
         if (w.state == State.Inside && w.visit >= 0) { w.visit = -1; w.go.SetActive(true); Walk(w, Goal.Home, doors[w.home]); return; }   // leaving the neighbour's
+        if (!atHome && w.goal == Goal.Inn && w.state == State.Walking) { GoIn(w, Random.Range(20f, 40f)); w.lodging = true; return; }   // in at the inn for the night
+        // a worker's break is over (a stroll, or a rest by the door): back to work, unless the day is over (also when the
+        // stroll ended at its own door: it went in and set out to work a second time)
+        if (w.onBreak && IsWorker(w.pattern) && (!atHome || w.state != State.Inside))
+        {
+            w.onBreak = false;
+            if (ShiftOver(w)) { EndShift(w); return; }
+            if (w.pattern == Pattern.Fisher || w.pattern == Pattern.Woodcutter) { if (!NearSpot(w) && !GiveSpot(w)) { EndShift(w); return; } Walk(w, Goal.Work, w.spot); return; }   // on to the next spot (none left out of a ruin: home)
+            if (w.pattern == Pattern.Repairer && w.job != null && w.job.house != null && damages.Contains(w.job)) { Walk(w, Goal.Work, DoorOf(w.job.house)); return; }   // back to the house it mends
+            Walk(w, Goal.Work, w.work); return;
+        }
         if (!atHome)
         {
-            if (w.goal == Goal.Inn && w.state == State.Walking) { GoIn(w, Random.Range(20f, 40f)); w.lodging = true; return; }   // in at the inn for the night
-            // a worker's break is over (a stroll, or a rest by the door): back to work, unless the day is over
-            if (w.onBreak && IsWorker(w.pattern))
-            {
-                w.onBreak = false;
-                if (ShiftOver(w)) { EndShift(w); return; }
-                if (w.pattern == Pattern.Fisher || w.pattern == Pattern.Woodcutter) { if (!NearSpot(w) && !GiveSpot(w)) { EndShift(w); return; } Walk(w, Goal.Work, w.spot); return; }   // on to the next spot (none left out of a ruin: home)
-                if (w.pattern == Pattern.Repairer && w.job != null && w.job.house != null && damages.Contains(w.job)) { Walk(w, Goal.Work, DoorOf(w.job.house)); return; }   // back to the house it mends
-                Walk(w, Goal.Work, w.work); return;
-            }
             if (w.goal == Goal.Work && IsWorker(w.pattern))
             {
                 if (w.state == State.Walking) { ArriveAtWork(w); return; }   // at work for the day
@@ -1008,7 +1011,7 @@ public partial class DotMapWalkers : MonoBehaviour
             if (w.goal == Goal.Visit && w.state == State.Walking) { GoIn(w, Random.Range(6f, 15f), true); return; }
             Walk(w, Goal.Home, doors[w.home]); return;
         }
-        if (w.fleeing && atHome) { w.fleeing = false; w.onBreak = false; w.mustGoHome = false; GoIn(w, Random.Range(40f, 80f)); return; }   // safe home: in for a good while
+        if (w.fleeing && atHome) { w.fleeing = false; w.onBreak = false; w.mustGoHome = false; if (IsWorker(w.pattern)) w.doneToday = true; GoIn(w, Random.Range(40f, 80f)); return; }   // safe home: in for a good while, a worker's day over (it went back to work after the scare, into the dark where the monsters were)
         w.onBreak = false; w.mustGoHome = false;
         bool doneForDay = IsWorker(w.pattern) && w.doneToday && !w.dayOff;
         if (w.state == State.Walking) { GoIn(w, doneForDay ? Random.Range(60f, 120f) : w.home >= doorsAtInit ? Random.Range(90f, 200f) : RestTime(w.pattern)); return; }   // just came home (to a shelter: in for long, user: they kept going in and out)
@@ -1084,7 +1087,13 @@ public partial class DotMapWalkers : MonoBehaviour
                 Walk(w, Goal.Work, w.work); return;
             case Pattern.Miner:
                 if (mines.Count == 0) { Stroll(w, Random.Range(3, 8)); return; }
-                { int best = RoadNearest(mines, doors[w.home], out _); w.work = mines[best]; Walk(w, Goal.Work, w.work); } return;   // the nearest mine along the roads
+                {
+                    // the nearest mine along the roads not in a ruin (one in a fallen village's ground: it walked there, turned back at
+                    // its door and set out again, six times a day); none: a stroll
+                    var open = mines.FindAll(m => !InRuin(m));
+                    if (open.Count == 0) { Stroll(w, Random.Range(3, 8)); return; }
+                    int best = RoadNearest(open, doors[w.home], out _); w.work = open[best]; Walk(w, Goal.Work, w.work);
+                } return;
             case Pattern.Fisher: case Pattern.Woodcutter:
                 if ((w.pattern == Pattern.Fisher ? fishSpots : woodSpots).Count == 0) { Stroll(w, Random.Range(3, 8)); return; }
                 if (!GiveSpot(w)) { Stroll(w, Random.Range(3, 8)); return; }   // (every spot in a ruin: a stroll, like a map with none)
@@ -1137,6 +1146,7 @@ public partial class DotMapWalkers : MonoBehaviour
                     StartRepairJob(w); return;   // on with it: pacing, or inside
                 }
                 if (ClaimRepair(w)) return;   // that one done: the next nearest
+                if (InRuin(w.work)) { GoToWork(w); return; }   // none, and its old workplace lies in a ruin: a standing one for the rest of the day (it went home and out to work again)
                 goto default;
             default:
                 if (InRuin(w.work)) { GoHomeOrInn(w); return; }   // (its workplace fell meanwhile)
@@ -1157,7 +1167,7 @@ public partial class DotMapWalkers : MonoBehaviour
             for (int t = 0; t < 6; t++)
             {
                 var p = at + new Vector2(Random.Range(-4, 5), Random.Range(-4, 0));
-                if (!wet(p) && !Covered(p) && DryLine(at, p)) { w.pos = p; break; }
+                if (!wet(p) && !Covered(p) && DryLine(at, p) && RoadFrom(p)) { w.pos = p; break; }   // (and a road still reached from there: a woodcutter sat down across a bend of a stream, found no way on and was put home)
             }
             w.state = State.Standing; w.timer = Random.Range(10f, 25f); w.sitting = true; w.goal = Goal.Work;
             Place(w, w.pos, false, 0, true); return;
@@ -1205,7 +1215,17 @@ public partial class DotMapWalkers : MonoBehaviour
         float dusk = followSun ? DotMapAtmosphere.ModelSunset + w.dusk : nightHours.x + w.dusk;
         return Night(w) ? 0f : Mathf.Repeat(dusk - atmosphere.SunHour, 24f);   // (by day the dusk is always ahead, however early the morning)
     }
-    bool ShiftOver(Walker w) { return Night(w) || HoursToDusk(w) <= TripHours(w.homeTrip) + homeMargin; }
+    bool ShiftOver(Walker w)
+    {
+        if (Night(w)) return true;
+        float left = HoursToDusk(w);
+        if (w.pattern == Pattern.Repairer && w.job != null && w.job.ruin && atmosphere != null)   // mending in a fallen village: home by sunset, no late hours (its monsters come out after it)
+        {
+            float h = atmosphere.SunHour, set = followSun ? DotMapAtmosphere.ModelSunset : nightHours.x, rise = followSun ? DotMapAtmosphere.ModelSunrise : nightHours.y;
+            left = Mathf.Min(left, set > rise ? (h >= rise && h < set ? set - h : 0f) : Mathf.Repeat(set - h, 24f));
+        }
+        return left <= TripHours(w.homeTrip) + homeMargin;
+    }
 
     // the walking length from a to b on the roads (as Walk would go), for timing the way home
     float RouteLen(Vector2 a, Vector2 b)
@@ -1376,6 +1396,7 @@ public partial class DotMapWalkers : MonoBehaviour
         {
             bool roofed = w.pattern == Pattern.Commuter || w.pattern == Pattern.Miner || w.pattern == Pattern.Repairer;
             if (w.onBreak && roofed && (w.pos - doors[w.home]).sqrMagnitude > 1f) { w.onBreak = false; w.goal = Goal.Work; GoIn(w, 30f); w.inMine = true; return; }   // (a break at a work building no road reaches: back inside it, not home and out to work again)
+            if (w.onBreak && (w.pos - doors[w.home]).sqrMagnitude > 1f) { w.state = State.Standing; w.timer = Random.Range(10f, 25f); w.sitting = true; w.goal = Goal.Work; Place(w, w.pos, false, 0, true); return; }   // (a fisher's or woodcutter's break at a spot no road reaches: a rest where it is - it was put at its door, in, and out to work again)
             w.pos = doors[w.home]; GoIn(w, RestTime(w.pattern)); return;
         }
         Add(w, pa, 0);
