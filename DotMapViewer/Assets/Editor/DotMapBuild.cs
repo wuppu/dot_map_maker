@@ -13,7 +13,8 @@ using UnityEngine;
 //   - build from a short path: Windows' 260-character limit breaks Gradle's native step deep inside a temp folder
 // DotMap > Windows 빌드 (or batch: -buildTarget Win64 -executeMethod DotMapBuild.Windows): the same app for another PC.
 //   - the pack in StreamingAssets as above (a desktop player reads it in place), the condition shots left out
-//   - 64-bit Windows (Mono), named "Dot Map Clock" (its saved map and settings go to LocalLow/DefaultCompany/Dot Map Clock)
+//   - 64-bit Windows (Mono), named "Dot Map Clock" (its saved map and settings go to LocalLow/DefaultCompany/Dot Map Clock),
+//     running on in the background (another window in front, or minimized)
 //   - writes <repo>/out/windows/DotMapClock/DotMapClock.exe (copy or zip the whole folder), or DOTMAP_WIN_OUT
 public static class DotMapBuild
 {
@@ -129,6 +130,10 @@ public static class DotMapBuild
         IncludeShaders();
         string name0 = PlayerSettings.productName;
         PlayerSettings.productName = "Dot Map Clock";   // (put back afterwards: the Editor's own players keep their name)
+        // a clock on the desk keeps going with another window in front (user choice): without this a PC player stops
+        // whenever it loses focus (no time, weather, people or music) and catches up only when clicked again
+        bool bg0 = PlayerSettings.runInBackground;
+        PlayerSettings.runInBackground = true;
         string outDir = System.Environment.GetEnvironmentVariable("DOTMAP_WIN_OUT");
         if (string.IsNullOrEmpty(outDir)) outDir = Path.Combine(repo, "out", "windows", "DotMapClock");
         if (File.Exists(Path.Combine(outDir, "DotMapClock.exe"))) Directory.Delete(outDir, true);   // a clean folder to hand over (only an earlier build of it)
@@ -136,7 +141,7 @@ public static class DotMapBuild
         string exe = Path.Combine(outDir, "DotMapClock.exe");
         BuildReport report;
         try { report = BuildWithoutShots(exe, BuildTarget.StandaloneWindows64); }
-        finally { PlayerSettings.productName = name0; }
+        finally { PlayerSettings.productName = name0; PlayerSettings.runInBackground = bg0; }
         // Unity's debug symbols for crash reports are not part of the app
         foreach (var d in Directory.GetDirectories(outDir, "*DoNotShip*")) Directory.Delete(d, true);
         Report(report, exe);

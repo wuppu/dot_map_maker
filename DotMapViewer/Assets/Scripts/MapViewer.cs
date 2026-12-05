@@ -74,8 +74,18 @@ public class MapViewer : MonoBehaviour
         var all = new Dictionary<string, Sprite>();
         foreach (var s in Resources.LoadAll<Sprite>("Maps")) all[s.name] = s;
         Arrange(all);
-        LoadCloudData(Resources.Load<Texture2D>("MapData/lake_map_water_mask_1x"), Resources.Load<Texture2D>("MapData/cloud_tile_512"));
+        resourceMaps.Clear(); foreach (var s in maps) if (s != null && s.texture != null) resourceMaps.Add(s.texture);
+        LoadResourceCloudData();
         Show();
+    }
+    // Memory (Play mode): the cloud data's pictures are read into water / cloud and let go (Resources.UnloadAsset), and
+    // the imported maps go once a map made in Play (or the saved one) takes their place (UseGenerated)
+    readonly List<Texture2D> resourceMaps = new List<Texture2D>();
+    void LoadResourceCloudData()
+    {
+        Texture2D m = Resources.Load<Texture2D>("MapData/lake_map_water_mask_1x"), c = Resources.Load<Texture2D>("MapData/cloud_tile_512");
+        LoadCloudData(m, c);
+        if (Application.isPlaying) { if (m != null) Resources.UnloadAsset(m); if (c != null) Resources.UnloadAsset(c); }
     }
 
     void Arrange(Dictionary<string, Sprite> all)
@@ -93,6 +103,8 @@ public class MapViewer : MonoBehaviour
     public void UseGenerated(Dictionary<string, Texture2D> tex)
     {
         FreeGenerated();
+        if (Application.isPlaying) foreach (var t in resourceMaps) if (t != null) Resources.UnloadAsset(t);
+        resourceMaps.Clear();
         var all = new Dictionary<string, Sprite>();
         foreach (var kv in tex)
         {
@@ -362,7 +374,7 @@ public class MapViewer : MonoBehaviour
         if (ov != null) ov.SetVisible(overlay);
         sr.enabled = !overlay;
         if (overlaySr != null) overlaySr.enabled = false;
-        if (water == null && !generated) LoadCloudData(Resources.Load<Texture2D>("MapData/lake_map_water_mask_1x"), Resources.Load<Texture2D>("MapData/cloud_tile_512"));
+        if (water == null && !generated) LoadResourceCloudData();
         // objects mode: DotMapAtmosphere draws clouds, time and weather in the shader, no CPU frame needed
         animating = !overlay && (Application.isPlaying || forceAnimate) && water != null && Modes.TryGetValue(s.name, out mode) && s.texture.isReadable;
         if (!animating) return;

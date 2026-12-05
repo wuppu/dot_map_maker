@@ -48,11 +48,38 @@ public class MapObjectsView : MonoBehaviour
     void Use(DotMapLayers.Layers L, bool assets)
     {
         Clear();
+        // the imported pictures as loaded (Play mode: those the built map no longer uses are let go, see FreeImported)
+        var imported = assets && Application.isPlaying ? new[] { L.terrain, L.terrainSunless, L.roads, L.roadsSunless, L.outline, L.atlas, L.waterMask,
+                                                                  L.cloudTile, L.lightMap, L.objectsOcc, L.terrainOcc, L.liveGround, L.liveInfo, L.liveRaw } : null;
         if (assets) copies.AddRange(DotMapLayers.LiveCopies(L));
         if (material == null) material = DotMapLayers.AtmosphereMaterial();
         if (material != null) material.hideFlags = HideFlags.DontSave;
         root = DotMapLayers.Build(transform, L, material);
+        if (imported != null) FreeImported(imported, L);
         Shown();
+    }
+    // Memory (Play mode, a map built from Resources/Layers): the built map has read what it needs, as a map made in Play
+    // has (MapViewer drops those CPU copies the same way). The imported pictures it no longer uses go at once
+    // (Resources.UnloadAsset: the originals of the live ground's copies, the occluders and layer_live_*, which only the
+    // build reads); the copies keep their GPU picture only (the live ground writes them on the GPU); the ones still drawn
+    // straight from the import (cloud tile, light map) go when this map does (ReleaseAssets). Measured on PC: see CLAUDE.md.
+    readonly System.Collections.Generic.List<Texture2D> heldAssets = new System.Collections.Generic.List<Texture2D>();
+    void FreeImported(Texture2D[] imported, DotMapLayers.Layers L)
+    {
+        var used = new System.Collections.Generic.HashSet<Texture2D> { L.terrain, L.terrainSunless, L.roads, L.roadsSunless, L.outline, L.atlas, L.waterMask, L.cloudTile, L.lightMap };
+        var done = new System.Collections.Generic.HashSet<Texture2D>();
+        foreach (var t in imported)
+        {
+            if (t == null || !done.Add(t)) continue;
+            if (used.Contains(t)) heldAssets.Add(t); else Resources.UnloadAsset(t);
+        }
+        DotMapUnity.DropCpuCopies(copies);
+    }
+    // the imported pictures the map on screen still draws, let go with it (Play mode)
+    void ReleaseAssets()
+    {
+        if (Application.isPlaying) foreach (var t in heldAssets) if (t != null) Resources.UnloadAsset(t);
+        heldAssets.Clear();
     }
     /// <summary>Build from a map made in memory a little each frame (Play mode; a coroutine, see
     /// DotMapLayers.BuildStepped): the map on screen stays until the new one is whole, then the two swap at once.</summary>
@@ -97,6 +124,7 @@ public class MapObjectsView : MonoBehaviour
         }
         foreach (var t in copies) if (t != null) { if (Application.isPlaying) Destroy(t); else DestroyImmediate(t); }
         copies.Clear();
+        ReleaseAssets();
         root = null; ObjectCount = 0; RoadCount = 0; Atmosphere = null;
     }
     void Update() { if (dying.Count > 0) DestroyDying(HidePerFrame, DestroyPerFrame); }
@@ -164,6 +192,7 @@ public class MapObjectsView : MonoBehaviour
         }
         foreach (var t in copies) if (t != null) { if (Application.isPlaying) Destroy(t); else DestroyImmediate(t); }
         copies.Clear();
+        ReleaseAssets();
         root = null; ObjectCount = 0; RoadCount = 0; Atmosphere = null;
     }
 }
