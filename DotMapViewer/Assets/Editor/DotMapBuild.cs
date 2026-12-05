@@ -11,6 +11,10 @@ using UnityEngine;
 //   - leaves the flat condition shots of Resources/Maps out of the build (put back afterwards): the app uses objects
 //   - writes <repo>/out/android/DotMapClock.apk (out/ is gitignored), or DOTMAP_APK_OUT
 //   - build from a short path: Windows' 260-character limit breaks Gradle's native step deep inside a temp folder
+// DotMap > Windows 빌드 (or batch: -buildTarget Win64 -executeMethod DotMapBuild.Windows): the same app for another PC.
+//   - the pack in StreamingAssets as above (a desktop player reads it in place), the condition shots left out
+//   - 64-bit Windows (Mono), named "Dot Map Clock" (its saved map and settings go to LocalLow/DefaultCompany/Dot Map Clock)
+//   - writes <repo>/out/windows/DotMapClock/DotMapClock.exe (copy or zip the whole folder), or DOTMAP_WIN_OUT
 public static class DotMapBuild
 {
     // The map's materials are made at run time with Shader.Find ("DotMap/Atmosphere", Glow, Lantern, Shadow) and no
@@ -32,13 +36,11 @@ public static class DotMapBuild
         if (changed) { so.ApplyModifiedProperties(); AssetDatabase.SaveAssets(); Debug.Log("[DotMapBuild] DotMap shaders added to Always Included Shaders"); }
     }
 
-    [MenuItem("DotMap/Android APK 빌드", priority = 40)]
-    public static void Android()
+    // the pack into StreamingAssets, with a list of its files; false if the pack is missing
+    static bool CopyPack(string repo)
     {
-        string repo = DotMapPaths.RepoRoot, pack = Path.Combine(repo, "packs", DotMapPaths.PackName);
-        if (!Directory.Exists(pack)) { Debug.LogError("[DotMap] sprite pack not found: " + pack); if (Application.isBatchMode) EditorApplication.Exit(1); return; }
-
-        // the pack into StreamingAssets, with a list of its files
+        string pack = Path.Combine(repo, "packs", DotMapPaths.PackName);
+        if (!Directory.Exists(pack)) { Debug.LogError("[DotMap] sprite pack not found: " + pack); if (Application.isBatchMode) EditorApplication.Exit(1); return false; }
         string sa = Path.Combine(Application.dataPath, "StreamingAssets", DotMapPaths.PackName);
         if (Directory.Exists(sa)) Directory.Delete(sa, true);
         var files = Directory.GetFiles(pack, "*", SearchOption.AllDirectories).Where(f => !f.EndsWith(".md")).ToArray();
@@ -52,7 +54,52 @@ public static class DotMapBuild
         }
         File.WriteAllText(Path.Combine(sa, "files.txt"), list.ToString());
         AssetDatabase.Refresh();
+        return true;
+    }
 
+    // the app shows the map as objects: the flat condition shots and previews in Resources/Maps (19 full-size images,
+    // over 200 MB for a 2x map) stay out of a player build; they are set aside and put back afterwards
+    static BuildReport BuildWithoutShots(string path, BuildTarget target)
+    {
+        var scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
+        if (scenes.Length == 0) scenes = new[] { "Assets/Scenes/MapView.unity" };
+        string maps = Path.Combine(Application.dataPath, "Resources", "Maps"), hold = Path.Combine(Application.dataPath, "..", "Library", "DotMapBuildHold");
+        var held = new System.Collections.Generic.List<string>();
+        if (Directory.Exists(maps))
+        {
+            Directory.CreateDirectory(hold);
+            foreach (var f in Directory.GetFiles(maps, "*.png"))
+            {
+                string n = Path.GetFileName(f); if (n == "lake_map_1x.png") continue;
+                File.Move(f, Path.Combine(hold, n)); if (File.Exists(f + ".meta")) File.Move(f + ".meta", Path.Combine(hold, n + ".meta"));
+                held.Add(n);
+            }
+            AssetDatabase.Refresh();
+        }
+        try { return BuildPipeline.BuildPlayer(new BuildPlayerOptions { scenes = scenes, locationPathName = path, target = target, options = BuildOptions.None }); }
+        finally
+        {
+            foreach (var n in held)
+            {
+                File.Move(Path.Combine(hold, n), Path.Combine(maps, n));
+                if (File.Exists(Path.Combine(hold, n + ".meta"))) File.Move(Path.Combine(hold, n + ".meta"), Path.Combine(maps, n + ".meta"));
+            }
+            if (held.Count > 0) AssetDatabase.Refresh();
+        }
+    }
+
+    static void Report(BuildReport report, string path)
+    {
+        var sum = report.summary;
+        Debug.Log("[DotMapBuild] " + sum.result + ": " + path + " (" + (sum.totalSize / 1048576.0).ToString("0.0") + " MB, " + sum.totalTime.TotalSeconds.ToString("0") + " s, " + sum.totalErrors + " errors)");
+        if (Application.isBatchMode) EditorApplication.Exit(sum.result == BuildResult.Succeeded ? 0 : 1);
+    }
+
+    [MenuItem("DotMap/Android APK 빌드", priority = 40)]
+    public static void Android()
+    {
+        string repo = DotMapPaths.RepoRoot;
+        if (!CopyPack(repo)) return;
         IncludeShaders();
 
         // phone settings
@@ -71,37 +118,27 @@ public static class DotMapBuild
         if (string.IsNullOrEmpty(outDir)) outDir = Path.Combine(repo, "out", "android");
         Directory.CreateDirectory(outDir);
         string apk = Path.Combine(outDir, "DotMapClock.apk");
-        var scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
-        if (scenes.Length == 0) scenes = new[] { "Assets/Scenes/MapView.unity" };
+        Report(BuildWithoutShots(apk, BuildTarget.Android), apk);
+    }
 
-        // the app shows the map as objects: the flat condition shots and previews in Resources/Maps (19 full-size
-        // images, over 200 MB for a 2x map) stay out of the phone build; they are set aside and put back afterwards
-        string maps = Path.Combine(Application.dataPath, "Resources", "Maps"), hold = Path.Combine(Application.dataPath, "..", "Library", "DotMapBuildHold");
-        var held = new System.Collections.Generic.List<string>();
-        if (Directory.Exists(maps))
-        {
-            Directory.CreateDirectory(hold);
-            foreach (var f in Directory.GetFiles(maps, "*.png"))
-            {
-                string n = Path.GetFileName(f); if (n == "lake_map_1x.png") continue;
-                File.Move(f, Path.Combine(hold, n)); if (File.Exists(f + ".meta")) File.Move(f + ".meta", Path.Combine(hold, n + ".meta"));
-                held.Add(n);
-            }
-            AssetDatabase.Refresh();
-        }
+    [MenuItem("DotMap/Windows 빌드", priority = 41)]
+    public static void Windows()
+    {
+        string repo = DotMapPaths.RepoRoot;
+        if (!CopyPack(repo)) return;
+        IncludeShaders();
+        string name0 = PlayerSettings.productName;
+        PlayerSettings.productName = "Dot Map Clock";   // (put back afterwards: the Editor's own players keep their name)
+        string outDir = System.Environment.GetEnvironmentVariable("DOTMAP_WIN_OUT");
+        if (string.IsNullOrEmpty(outDir)) outDir = Path.Combine(repo, "out", "windows", "DotMapClock");
+        if (File.Exists(Path.Combine(outDir, "DotMapClock.exe"))) Directory.Delete(outDir, true);   // a clean folder to hand over (only an earlier build of it)
+        Directory.CreateDirectory(outDir);
+        string exe = Path.Combine(outDir, "DotMapClock.exe");
         BuildReport report;
-        try { report = BuildPipeline.BuildPlayer(new BuildPlayerOptions { scenes = scenes, locationPathName = apk, target = BuildTarget.Android, options = BuildOptions.None }); }
-        finally
-        {
-            foreach (var n in held)
-            {
-                File.Move(Path.Combine(hold, n), Path.Combine(maps, n));
-                if (File.Exists(Path.Combine(hold, n + ".meta"))) File.Move(Path.Combine(hold, n + ".meta"), Path.Combine(maps, n + ".meta"));
-            }
-            if (held.Count > 0) AssetDatabase.Refresh();
-        }
-        var sum = report.summary;
-        Debug.Log("[DotMapBuild] " + sum.result + ": " + apk + " (" + (sum.totalSize / 1048576.0).ToString("0.0") + " MB, " + sum.totalTime.TotalSeconds.ToString("0") + " s, " + sum.totalErrors + " errors)");
-        if (Application.isBatchMode) EditorApplication.Exit(sum.result == BuildResult.Succeeded ? 0 : 1);
+        try { report = BuildWithoutShots(exe, BuildTarget.StandaloneWindows64); }
+        finally { PlayerSettings.productName = name0; }
+        // Unity's debug symbols for crash reports are not part of the app
+        foreach (var d in Directory.GetDirectories(outDir, "*DoNotShip*")) Directory.Delete(d, true);
+        Report(report, exe);
     }
 }
