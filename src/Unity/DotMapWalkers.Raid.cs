@@ -144,7 +144,8 @@ public partial class DotMapWalkers
             m.path.Clear();   // (its way is worked out when it sets out: not all of the band's in one frame)
             m.state = MState.Raid; m.band = band; m.hp = startHp; m.foe = null; m.bld = null; m.timer = 0; m.burn = 0; m.arrived = false;
             m.step = 0; m.delay = Random.Range(0f, 1f); m.pace = Random.Range(0.8f, 1.15f); m.linger = false; m.wandering = false; m.fadeT = 0; m.hasSpot = false; m.atSpot = false; m.hop.Clear(); m.noReach.Clear(); m.stuckT = 0; m.sr.enabled = true; ShowGlow(m, true);
-            m.go.SetActive(false);   // (out of its ruin when its own start comes)
+            // (one inside comes out of its ruin when its own start comes; one already out roaming it stays in sight and sets out
+            // from where it stands: it was hidden and came out at its home spot, a jump of up to the ruin's size)
             band.members.Add(m);
         }
         if (band.members.Count == 0) return false;
@@ -336,7 +337,7 @@ public partial class DotMapWalkers
             if (m.state != MState.Raid) continue;
             anyLeft = true;
             if (!m.linger) continue;
-            if (m.delay > 0 || !m.go.activeSelf) { HomeAgain(m); continue; }   // never set out
+            if (m.delay > 0 || !m.go.activeSelf) { BackToRuin(m); continue; }   // never set out
             if (!NightNow() || m.fadeDelay < 0)   // (sunrise; or the band routed: at once)
             {
                 m.fadeDelay -= hours;
@@ -360,15 +361,17 @@ public partial class DotMapWalkers
             alive++;
             if (m.delay > 0)
             {
-                if (dawn) { HomeAgain(m); continue; }   // (sunrise and it never set out: it stays home - no march by day)
+                if (dawn) { BackToRuin(m); continue; }   // (sunrise and it never set out: it stays home - no march by day)
                 m.delay -= hours; waiting++;
                 if (m.delay <= 0)   // out of its ruin, on its way (worked out now, one at a time)
                 {
                     var aim = b.target.centre + Random.insideUnitCircle * Mathf.Max(6f, b.target.radius * 0.5f);
                     bool toC = b.target.kind == DotMapVillage.Kind.Castle;
-                    if (!LandPath(m.home, aim, toC, m.path, b.target) && !LandPath(m.home, b.target.centre, toC, m.path, b.target)) { HomeAgain(m); continue; }   // (no way there: it stays home)
-                    m.pos = m.home; m.step = 0; m.go.SetActive(true);
+                    var from = m.go.activeSelf ? m.pos : m.home;   // (one out in its ruin sets out from where it stands)
+                    if (!LandPath(from, aim, toC, m.path, b.target) && !LandPath(from, b.target.centre, toC, m.path, b.target)) { BackToRuin(m); continue; }   // (no way there: it stays home)
+                    m.pos = from; m.step = 0; m.go.SetActive(true);
                 }
+                else if (m.go.activeSelf) PlaceMonster(m, false);   // (out in its ruin: it waits there for its start)
                 continue;
             }
             // near the village (its reach + 40 px): the people there see it coming; it leaves its way to fight and burn
@@ -420,6 +423,13 @@ public partial class DotMapWalkers
     {
         m.state = MState.Hidden; m.pos = m.home; m.band = null; m.timer = Random.Range(0f, 4f); m.go.SetActive(false);
         m.linger = false; m.arrived = false; m.sr.enabled = true; ShowGlow(m, true);
+    }
+    // a raider that never set out goes back to its ruin: one inside stays in, one out in it roams it again (hiding it there
+    // showed it again at its home spot a moment later)
+    void BackToRuin(Monster m)
+    {
+        if (!m.go.activeSelf) { HomeAgain(m); return; }
+        m.state = MState.Pausing; m.band = null; m.linger = false; m.arrived = false; m.timer = Random.Range(0.5f, 2f); m.sr.enabled = true; ShowGlow(m, true);
     }
     void StartLinger(Monster m) { m.linger = true; m.foe = null; m.bld = null; m.fadeDelay = Random.Range(0f, 0.15f);   // (at sunrise, one a little after the other: within some 10 game minutes)
         m.fadeT = 0; m.timer = Random.Range(0f, 2f); m.wandering = false; }
@@ -715,14 +725,13 @@ public partial class DotMapWalkers
             bool busy = false; foreach (var m in b.members) if (m.state == MState.Raid && !m.linger && m.arrived && m.delay <= 0) busy = true;
             if (!busy) EndBand(b);   // (each lingers once nothing it can reach is left unburnt)
         }
-        // the people won (user choice): every monster that came is dead; those still on their way give up and fade out,
-        // and the village goes home
+        // the people won (user choice: only once one side is wholly beaten): every monster of the band is dead, those still on
+        // their way or not yet out of their ruin too (they come on and are fought); the village goes home. (Won when the ones
+        // that came were dead, those on their way flickered out and came out of their ruin again the same night: a "teleport")
         if (!b.target.ruined && bands.Contains(b) && b.phase == RaidPhase.Fight && alive > 0)
         {
-            // (won: some of them fell and none that came is left; at the castle, where the fight starts before they come, none on the way either)
-            bool castleFight = b.target.kind == DotMapVillage.Kind.Castle;
-            bool any = !b.anyFell; foreach (var m in b.members) if (m.state == MState.Raid && !m.linger && (m.arrived || (castleFight && (m.go.activeSelf || m.delay > 0)))) any = true;
-            if (!any) { EndBand(b); foreach (var m in b.members) if (m.state == MState.Raid) m.fadeDelay = -1f; }
+            bool any = !b.anyFell; foreach (var m in b.members) if (m.state == MState.Raid && !m.linger) any = true;
+            if (!any) EndBand(b);
         }
     }
     // the nearest monster across dry ground (free only: one nobody fights yet), as a scan for the smallest distance with a

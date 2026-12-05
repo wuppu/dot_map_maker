@@ -302,7 +302,7 @@ public partial class DotMapWalkers
             if (m.state == MState.Raid && !LoadMonsterRaid(m, f)) m.state = MState.Returning;   // (an older save: it heads home)
             m.pos = new Vector2(Flt(f[2]), Flt(f[3])); m.target = new Vector2(Flt(f[4]), Flt(f[5]));
             m.timer = Flt(f[6]); m.anim = Flt(f[7]); m.dusk = Flt(f[8]); m.dawn = Flt(f[9]); m.left = f[10] == "1";
-            if (m.state != MState.Hidden && m.state != MState.Dead && !(m.state == MState.Raid && m.delay > 0)) { m.go.SetActive(true); PlaceMonster(m, m.state == MState.Moving || m.state == MState.Returning || m.state == MState.Raid); }
+            if (m.state != MState.Hidden && m.state != MState.Dead && !(m.state == MState.Raid && m.delay > 0 && (m.pos - m.home).sqrMagnitude < 0.01f)) { m.go.SetActive(true); PlaceMonster(m, m.state == MState.Moving || m.state == MState.Returning || m.state == MState.Raid); }
             monsterList.Add(m);
         }
         return true;
