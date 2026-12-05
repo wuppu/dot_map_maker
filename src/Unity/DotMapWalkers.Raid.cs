@@ -20,6 +20,7 @@ public partial class DotMapWalkers
     [Tooltip("사람과 몬스터의 체력")] public int startHp = 3;
     const float FullDark = 21f, DarkUntil = 4.5f;   // the sky fully dark (DotMapAtmosphere.Stops: night from 21:00 to 4:30, light hours)
     [Tooltip("마지막 결전: 성이 몬스터를 알아채는 거리 (성 둘레에서 맵 픽셀, 마을은 40)")] public float castleSight = 120f;
+    [Tooltip("습격 때 피난처로 가는 길이 이 시간(게임 시간)보다 길면 피난 가지 않고 집에 숨어요")] public float evacHours = 0.5f;
     [Tooltip("살아남은 사람이 얼룩진 집을 다 고치는 데 걸리는 게임 일수")] public float repairDays = 2f;
 
     enum RaidPhase { None, March, Fight, Retreat }
@@ -365,7 +366,7 @@ public partial class DotMapWalkers
                 continue;
             }
             // near the village (its reach + 40 px): the people there see it coming; it leaves its way to fight and burn
-            float reach = Mathf.Max(20f, b.target.radius + (b.target.kind == DotMapVillage.Kind.Castle ? castleSight : 40f));   // (the castle, the last stand: its watch sees them far off, user choice)
+            float reach = FightReach(b.target);   // (the castle, the last stand: its watch sees them far off, user choice)
             if (!m.arrived && (m.pos - b.target.centre).sqrMagnitude < reach * reach) m.arrived = true;
             if (dawn && !m.arrived) { StartLinger(m); m.fadeDelay = -1f; continue; }   // (sunrise and still on its way: it gives up and fades out)
             if (!m.arrived)
@@ -510,6 +511,16 @@ public partial class DotMapWalkers
         m.pos = to; if (Mathf.Abs(d.x) > 0.01f) m.left = d.x < 0; m.anim += step / 2f;
     }
 
+    // how far round a place its people see the monsters coming (its reach + 40 px; the castle's last stand + castleSight)
+    float FightReach(DotMapVillage t) { return Mathf.Max(20f, t.radius + (t.kind == DotMapVillage.Kind.Castle ? castleSight : 40f)); }
+    // a place's fighters keep to it (they ran after a monster 140 px out into the woods, and the castle's after those on their
+    // way all over the map, and walked home from there for an hour or two in the small hours): they go only for monsters
+    // within its reach, or one right on them; the castle's last stand meets them on their way within its watch's sight
+    bool InFightReach(Band b, Walker w, Monster m)
+    {
+        if ((m.pos - w.pos).sqrMagnitude < 9f) return true;
+        float r = FightReach(b.target); return (m.pos - b.target.centre).sqrMagnitude < r * r;
+    }
     // the first of the band is there: the village's fighters come out, the others run home and hide (once per village)
     void BeginFight(Band b)
     {
@@ -522,7 +533,8 @@ public partial class DotMapWalkers
         var evac = new List<(float len, Vector2 door, int cap)>(); int[] evacLoad = null;
         if (b.target.kind != DotMapVillage.Kind.Castle)
         {
-            foreach (var rf in Refuges(b.target)) evac.Add((RouteLen(b.target.centre, rf.door), rf.door, rf.cap));
+            // (only a shelter within evacHours' walk: one went for an inn 1.5 h away and was still on the road in the small hours)
+            foreach (var rf in Refuges(b.target)) { float len = RouteLen(b.target.centre, rf.door); if (TripHours(len) <= evacHours) evac.Add((len, rf.door, rf.cap)); }
             evac.Sort((x, y) => x.len.CompareTo(y.len));
             evacLoad = new int[evac.Count]; for (int k = 0; k < evac.Count; k++) evacLoad[k] = ShelterLoad(evac[k].door);
         }
@@ -536,6 +548,7 @@ public partial class DotMapWalkers
             if ((lastStand || IsFighter(w)) && (!w.inMine || lastStand))
             {
                 HideTool(w); w.fighting = true; w.hp = startHp; w.atk = Random.value; w.onBreak = false; w.lodging = false;
+                w.fleeing = false; w.lane = 0;   // (one running from a monster before: it stayed "fleeing" through the fight and the walk home, 3 h and more)
                 // not all at once (user choice): each comes out at its own moment (real seconds) - out of the house after 0.5-4 s, out of the
                 // mine (the castle's last stand: the miners come too, user choice) after 0.3-2 s, one already out after 0-1 s
                 if (w.inMine) { w.inMine = false; w.pos = w.work; w.go.SetActive(true); w.outIn = Random.Range(0.3f, 2f) * Pace(); }
@@ -594,11 +607,11 @@ public partial class DotMapWalkers
                 if (!w.go.activeSelf) { w.pos = doors[w.home]; w.go.SetActive(true); }   // out of its door now
             }
             Monster foe = null; float best = float.MaxValue;
-            foreach (var m in people) if (m.state == MState.Raid && !m.linger && m.foe == w) { foe = m; break; }
+            foreach (var m in people) if (m.state == MState.Raid && !m.linger && m.foe == w && InFightReach(b, w, m)) { foe = m; break; }
             // else a monster nobody fights yet (they spread over the band instead of all on one), else the nearest
-            if (foe == null) foe = NearestDryFoe(w, people, true);
-            if (foe == null) foe = NearestDryFoe(w, people, false);   // (across dry ground only: never stuck at the water)
-            if (foe == null) foreach (var m in band) { if (m.state != MState.Raid || m.linger) continue; float d = (m.pos - w.pos).sqrMagnitude; if (d < best) { best = d; foe = m; } }
+            if (foe == null) foe = NearestDryFoe(b, w, people, true);
+            if (foe == null) foe = NearestDryFoe(b, w, people, false);   // (across dry ground only: never stuck at the water)
+            if (foe == null) foreach (var m in band) { if (m.state != MState.Raid || m.linger || !InFightReach(b, w, m)) continue; float d = (m.pos - w.pos).sqrMagnitude; if (d < best) { best = d; foe = m; } }
             if (foe == null) { Place(w, w.pos, false, 0); continue; }
             var d2 = foe.pos - w.pos; float l = d2.magnitude;
             if (l > 2f)
@@ -679,12 +692,12 @@ public partial class DotMapWalkers
     // the nearest monster across dry ground (free only: one nobody fights yet), as a scan for the smallest distance with a
     // dry line would find it (ties: the earlier in the list), testing the lines nearest first and stopping at the first dry
     readonly List<KeyValuePair<float, int>> foeCand = new List<KeyValuePair<float, int>>();
-    Monster NearestDryFoe(Walker w, List<Monster> people, bool freeOnly)
+    Monster NearestDryFoe(Band b, Walker w, List<Monster> people, bool freeOnly)
     {
         foeCand.Clear();
         for (int i = 0; i < people.Count; i++)
         {
-            var m = people[i]; if (m.state != MState.Raid || m.linger || (freeOnly && m.foe != null)) continue;
+            var m = people[i]; if (m.state != MState.Raid || m.linger || (freeOnly && m.foe != null) || !InFightReach(b, w, m)) continue;
             foeCand.Add(new KeyValuePair<float, int>((m.pos - w.pos).sqrMagnitude, i));
         }
         foeCand.Sort((x, y) => x.Key != y.Key ? x.Key.CompareTo(y.Key) : x.Value.CompareTo(y.Value));
@@ -706,7 +719,7 @@ public partial class DotMapWalkers
         foreach (var w in fighters)
         {
             if (w.outIn > 0) return false;   // (still coming out)
-            foreach (var m in b.members) if (m.state == MState.Raid && !m.linger && DryLine(w.pos, m.pos)) return false;
+            foreach (var m in b.members) if (m.state == MState.Raid && !m.linger && InFightReach(b, w, m) && DryLine(w.pos, m.pos)) return false;   // (one out of the village's reach: its fighters don't go)
         }
         return true;
     }
