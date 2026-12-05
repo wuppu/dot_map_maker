@@ -143,7 +143,7 @@ public partial class DotMapWalkers
             if (m.path == null) m.path = new List<Vector2>();
             m.path.Clear();   // (its way is worked out when it sets out: not all of the band's in one frame)
             m.state = MState.Raid; m.band = band; m.hp = startHp; m.foe = null; m.bld = null; m.timer = 0; m.burn = 0; m.arrived = false;
-            m.step = 0; m.delay = Random.Range(0f, 1f); m.pace = Random.Range(0.8f, 1.15f); m.linger = false; m.wandering = false; m.fadeT = 0; m.hasSpot = false; m.atSpot = false; m.hop.Clear(); m.noReach.Clear(); m.stuckT = 0; m.sr.enabled = true; if (m.glow != null) m.glow.enabled = true;
+            m.step = 0; m.delay = Random.Range(0f, 1f); m.pace = Random.Range(0.8f, 1.15f); m.linger = false; m.wandering = false; m.fadeT = 0; m.hasSpot = false; m.atSpot = false; m.hop.Clear(); m.noReach.Clear(); m.stuckT = 0; m.sr.enabled = true; ShowGlow(m, true);
             m.go.SetActive(false);   // (out of its ruin when its own start comes)
             band.members.Add(m);
         }
@@ -344,7 +344,7 @@ public partial class DotMapWalkers
                 {
                     m.fadeT += dt / Mathf.Max(0.01f, Pace());   // (real seconds: a fast clock doesn't hurry the fading)
                     bool show = Random.value > Mathf.Pow(Mathf.Clamp01(m.fadeT / 1.5f), 0.7f);   // flickering out, more off than on
-                    m.sr.enabled = show; if (m.glow != null) m.glow.enabled = show;
+                    m.sr.enabled = show; ShowGlow(m, show);
                     if (m.fadeT >= 1.5f) { HomeAgain(m); continue; }
                 }
             }
@@ -419,7 +419,7 @@ public partial class DotMapWalkers
     void HomeAgain(Monster m)
     {
         m.state = MState.Hidden; m.pos = m.home; m.band = null; m.timer = Random.Range(0f, 4f); m.go.SetActive(false);
-        m.linger = false; m.arrived = false; m.sr.enabled = true; if (m.glow != null) m.glow.enabled = true;
+        m.linger = false; m.arrived = false; m.sr.enabled = true; ShowGlow(m, true);
     }
     void StartLinger(Monster m) { m.linger = true; m.foe = null; m.bld = null; m.fadeDelay = Random.Range(0f, 0.15f);   // (at sunrise, one a little after the other: within some 10 game minutes)
         m.fadeT = 0; m.timer = Random.Range(0f, 2f); m.wandering = false; }
@@ -840,7 +840,7 @@ public partial class DotMapWalkers
     // ruin) rise again the next day in their ruin (user choice)
     void MonsterDies(Monster m)
     {
-        m.state = MState.Dead; m.foe = null; m.bld = null; m.linger = false; m.go.SetActive(false); m.sr.enabled = true; if (m.glow != null) m.glow.enabled = true;
+        m.state = MState.Dead; m.foe = null; m.bld = null; m.linger = false; m.go.SetActive(false); m.sr.enabled = true; ShowGlow(m, true);
         Flash(m.pos); if (!IsBaseMonster(m)) deadMonsters.Add(m);
         if (m.band != null) m.band.anyFell = true;
     }
@@ -1043,8 +1043,49 @@ public partial class DotMapWalkers
     // a building to mend: a fire's stain, or (ruin) a fallen village's building; repairLeft 0: not before the raid is over
     class Damage { public DotMapObject house; public GameObject stain, fire; public float repairLeft, repairTotal; public bool ruin; public Walker worker; public MaterialPropertyBlock block; public DotMapVillage place; }   // place: a fallen village's building's village
     readonly List<Damage> damages = new List<Damage>();
-    Material stainMat, fireGlowMat; Sprite[] flameFrames;
+    Material stainMat, fireGlowMat, flameGlowMat; Sprite[] flameFrames; Sprite flameGlowShape;
     bool Damaged(DotMapObject b) { foreach (var d in damages) if (d.house == b && d.fire != null) return true; return false; }
+    /// <summary>The building is on fire now (DotMapLights keeps its windows lit, in the fire's colour).</summary>
+    public bool IsBurning(DotMapObject b) { return b != null && Damaged(b); }
+
+    // The fire map (soft lights, a test; user: a burning house looks on fire inside): per map pixel, red = a burning
+    // building's box (its windows and doors shine in the fire's colours, flickering), green = that box + BurnReach (its
+    // window light on the ground takes the fire's colour and flickers), blue = the building's own flicker phase. Drawn
+    // again whenever the set of fires changes; DotMap/Atmosphere reads it as _DM_Burn (_DM_BurnOn 0: no fire anywhere).
+    const int BurnReach = 12;
+    Texture2D burnTex; Color32[] burnPx; int burnSig = -1;
+    void UpdateBurnMap()
+    {
+        int sig = 17, n = 0;
+        foreach (var d in damages) if (d.fire != null && d.house != null) { sig = sig * 31 + d.house.order + 1; n++; }
+        if (sig == burnSig) return;
+        burnSig = sig;
+        if (n == 0) { Shader.SetGlobalFloat("_DM_BurnOn", 0); return; }
+        int W = atmosphere != null ? (int)atmosphere.mapSize.x : 0, H = atmosphere != null ? (int)atmosphere.mapSize.y : 0;
+        if (W <= 0 || H <= 0) return;
+        if (burnTex == null || burnTex.width != W || burnTex.height != H)
+        {
+            burnTex = new Texture2D(W, H, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = "DotMap fire map", hideFlags = HideFlags.DontSave };
+            made.Add(burnTex); burnPx = new Color32[W * H];
+        }
+        System.Array.Clear(burnPx, 0, burnPx.Length);
+        foreach (var d in damages)
+        {
+            if (d.fire == null || d.house == null) continue;
+            var p = transform.InverseTransformPoint(d.house.transform.position); var box = d.house.boxSize;
+            int bx = Mathf.RoundToInt(p.x + W / 2f), by = Mathf.RoundToInt(H / 2f - p.y - box.y);   // the box's top-left map pixel (as DotMapLights.Box)
+            byte ph = (byte)((d.house.order * 73) & 255);
+            for (int y = Mathf.Max(0, by - BurnReach); y < Mathf.Min(H, by + box.y + BurnReach); y++)
+                for (int x = Mathf.Max(0, bx - BurnReach); x < Mathf.Min(W, bx + box.x + BurnReach); x++)
+                {
+                    int k = (H - 1 - y) * W + x; bool inBox = x >= bx && x < bx + box.x && y >= by && y < by + box.y;   // (row 0 = the bottom, like the light map)
+                    if (inBox) burnPx[k] = new Color32(255, 255, ph, 255);
+                    else if (burnPx[k].g == 0) burnPx[k] = new Color32(0, 255, ph, 255);
+                }
+        }
+        burnTex.SetPixels32(burnPx); burnTex.Apply(false);
+        Shader.SetGlobalTexture("_DM_Burn", burnTex); Shader.SetGlobalFloat("_DM_BurnOn", 1);
+    }
     Damage DamageOf(DotMapObject b) { foreach (var d in damages) if (d.house == b) return d; return null; }
 
     void SetFire(DotMapObject b)
@@ -1085,6 +1126,13 @@ public partial class DotMapWalkers
             var f = new GameObject("flame") { hideFlags = HideFlags.DontSave }; f.transform.SetParent(g.transform, false);
             f.transform.localPosition = new Vector3(Random.Range(1, Mathf.Max(2, box.x - 3)), Random.Range(box.y / 2, Mathf.Max(box.y / 2 + 1, box.y - 3)), 0);
             var r = f.AddComponent<SpriteRenderer>(); r.sprite = flameFrames[k % 3]; r.sortingOrder = sr.sortingOrder;
+            // soft lights: the flame shines, a glow added round it (and over it), flickering (DamageTick)
+            if (SoftLights && FlameGlowMat() != null)
+            {
+                var h = new GameObject("flame glow") { hideFlags = HideFlags.DontSave }; h.transform.SetParent(f.transform, false);
+                h.transform.localPosition = new Vector3(0, 0, -1e-6f);   // over the flame
+                var hr = h.AddComponent<SpriteRenderer>(); hr.sharedMaterial = flameGlowMat; hr.sprite = FlameGlowShape(); hr.sortingOrder = sr.sortingOrder;
+            }
         }
         if (fireGlowMat == null && ShaderMat(ref fireGlowMat, "DotMap/Glow") != null) fireGlowMat.SetColor("_Warm", new Color(2.4f, 1.15f, 0.3f));   // (user choice: a bright fire)
         if (fireGlowMat != null)
@@ -1094,23 +1142,52 @@ public partial class DotMapWalkers
             // drawn over the building and its stain, under the flames (behind the building, it only showed as a ring
             // round a dark house); objects in front still cover it
             int gw = box.x + 8, gh = box.y + 4;
+            bool soft = SoftLights;   // soft lights (a test): the same middle, 1.6 x as wide and 1.8 x as tall, fading smoothly
+            int sw = soft ? Mathf.RoundToInt(gw * 1.6f) : gw, sh = soft ? Mathf.RoundToInt(gh * 1.8f) : gh;
             var gl = new GameObject("fire light") { hideFlags = HideFlags.DontSave }; gl.transform.SetParent(g.transform, false);
-            gl.transform.localPosition = new Vector3(-4, -3, 0.5e-6f);   // (fire at -3e-6, stain -2e-6: in between)
-            var r = gl.AddComponent<SpriteRenderer>(); r.sharedMaterial = fireGlowMat; r.sprite = FireGlowShape(gw, gh); r.sortingOrder = sr.sortingOrder;
+            gl.transform.localPosition = new Vector3(-4 + (gw - sw) * 0.5f, -3 + (gh - sh) * 0.5f, 0.5e-6f);   // (fire at -3e-6, stain -2e-6: in between)
+            var r = gl.AddComponent<SpriteRenderer>(); r.sharedMaterial = fireGlowMat; r.sprite = FireGlowShape(sw, sh, soft); r.sortingOrder = sr.sortingOrder;
         }
         return g;
     }
     // a stepped oval pool of w x h map pixels, the lantern's bands (GlowShape), one per size
     readonly Dictionary<int, Sprite> fireGlowShapes = new Dictionary<int, Sprite>();
-    Sprite FireGlowShape(int w, int h)
+    // the flames' own light: added on top (Blend One One), so it shows on the darkest night ground and brightens the flame
+    Material FlameGlowMat()
     {
-        int key = w * 1000 + h;
+        if (flameGlowMat == null && ShaderMat(ref flameGlowMat, "DotMap/Glow") != null)
+        {
+            flameGlowMat.name = "DotMap flame glow"; flameGlowMat.SetColor("_Warm", new Color(0.55f, 0.26f, 0.05f));
+            flameGlowMat.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.One); flameGlowMat.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.One);
+        }
+        return flameGlowMat;
+    }
+    // a smooth 13 x 13 disc centred on a 3 x 4 flame's middle (pivot), 4 texels a map pixel
+    Sprite FlameGlowShape()
+    {
+        if (flameGlowShape != null) return flameGlowShape;
+        const int S = 13, Q = 4; var tex = new Texture2D(S * Q, S * Q, TextureFormat.RGBA32, false) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave };
+        var px = new Color32[S * Q * S * Q];
+        for (int y = 0; y < S * Q; y++) for (int x = 0; x < S * Q; x++)
+        {
+            float dx = (x + 0.5f) / (S * Q / 2f) - 1, dy = (y + 0.5f) / (S * Q / 2f) - 1, t = Mathf.Clamp01(1 - Mathf.Sqrt(dx * dx + dy * dy));
+            px[y * S * Q + x] = new Color32((byte)Mathf.RoundToInt(t * t * 255), 0, 0, 255);   // brightest in the middle, a long faint tail
+        }
+        tex.SetPixels32(px); tex.Apply(false);
+        flameGlowShape = Sprite.Create(tex, new Rect(0, 0, S * Q, S * Q), new Vector2((S / 2f - 1.5f) / S, (S / 2f - 2f) / S), Q, 0, SpriteMeshType.FullRect); flameGlowShape.hideFlags = HideFlags.DontSave;
+        made.Add(tex); made.Add(flameGlowShape); return flameGlowShape;
+    }
+    // soft: a smooth pool (smoothstep of 1 - distance), read bilinearly, never cut by the alpha test (alpha 255 everywhere)
+    Sprite FireGlowShape(int w, int h, bool soft = false)
+    {
+        int key = (w * 1000 + h) * 2 + (soft ? 1 : 0);
         if (fireGlowShapes.TryGetValue(key, out var s) && s != null) return s;
-        var tex = new Texture2D(w, h, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave };
+        var tex = new Texture2D(w, h, TextureFormat.RGBA32, false) { filterMode = soft ? FilterMode.Bilinear : FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave };
         var px = new Color32[w * h];
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
         {
             float dx = (x + 0.5f - w / 2f) / (w / 2f), dy = (y + 0.5f - h / 2f) / (h / 2f), d = Mathf.Sqrt(dx * dx + dy * dy);
+            if (soft) { float t = Mathf.Clamp01(1 - d); px[y * w + x] = new Color32((byte)Mathf.RoundToInt(t * t * (3 - 2 * t) * 255), 0, 0, 255); continue; }
             byte band = d < 0.45f ? (byte)255 : d < 0.75f ? (byte)150 : d < 1.0f ? (byte)75 : (byte)0;
             px[y * w + x] = new Color32(band, 0, 0, band > 0 ? (byte)255 : (byte)0);
         }
@@ -1121,6 +1198,7 @@ public partial class DotMapWalkers
     // flames flicker; fires die out in the morning; repairs wear the stains away (by daylight game hours)
     void DamageTick(float dtReal)
     {
+        UpdateBurnMap();
         if (damages.Count == 0) return;
         bool day = atmosphere != null && atmosphere.SunHour >= DotMapAtmosphere.ModelSunrise && atmosphere.SunHour < DotMapAtmosphere.ModelSunset;
         float hours = dtReal * HoursPerSecond();
@@ -1134,7 +1212,14 @@ public partial class DotMapWalkers
                 // out by day, house by house (user: a village that held kept burning while another raid was still on):
                 // unless its own village is still being fought over
                 if (day && !UnderAttack(d.house)) { Destroy(d.fire); d.fire = null; if (d.ruin && d.stain != null) { Destroy(d.stain); d.stain = null; } }   // (a fallen village's: a ruin by morning, no burn stain on it)
-                else foreach (Transform f in d.fire.transform) { var r = f.GetComponent<SpriteRenderer>(); if (r != null && r.sharedMaterial != fireGlowMat && flameFrames != null) r.sprite = flameFrames[(int)(Time.time * 6 + f.GetSiblingIndex()) % 3]; }
+                else foreach (Transform f in d.fire.transform)
+                {
+                    var r = f.GetComponent<SpriteRenderer>(); if (r == null) continue;
+                    float n = Mathf.PerlinNoise(Time.time * 3.1f, d.house.order * 0.37f + f.GetSiblingIndex() * 1.7f);   // each its own flicker
+                    if (r.sharedMaterial == fireGlowMat) { r.color = new Color(1, 1, 1, 0.78f + 0.22f * n); continue; }   // the pool breathes a little
+                    if (flameFrames != null) r.sprite = flameFrames[(int)(Time.time * 6 + f.GetSiblingIndex()) % 3];
+                    if (f.childCount > 0) { var hr = f.GetChild(0).GetComponent<SpriteRenderer>(); if (hr != null) hr.color = new Color(1, 1, 1, 0.55f + 0.45f * n); }
+                }
             }
             // a building burnt in an earlier raid its village held (no fire now, its stain waiting to be mended) whose village
             // fell since: a ruin like the rest once it grows light, no burn stain on it (it was never set alight again)
@@ -1297,7 +1382,7 @@ public partial class DotMapWalkers
         for (int k = 0; k < n && 31 + 2 * k < f.Length; k++) m.path.Add(new Vector2(Flt(f[30 + 2 * k]), Flt(f[31 + 2 * k])));
         int at = 30 + 2 * n; m.hasSpot = false; m.atSpot = false;
         if (f.Length > at + 2) { int sf = int.Parse(f[at]); m.hasSpot = (sf & 1) != 0; m.atSpot = (sf & 2) != 0; m.spot = new Vector2(Flt(f[at + 1]), Flt(f[at + 2])); }
-        if (m.fadeT > 0) { bool show = Random.value > Mathf.Pow(Mathf.Clamp01(m.fadeT / 1.5f), 0.7f); m.sr.enabled = show; if (m.glow != null) m.glow.enabled = show; }
+        if (m.fadeT > 0) { bool show = Random.value > Mathf.Pow(Mathf.Clamp01(m.fadeT / 1.5f), 0.7f); m.sr.enabled = show; ShowGlow(m, show); }
         return true;
     }
     // after the walkers are back: each monster's foe

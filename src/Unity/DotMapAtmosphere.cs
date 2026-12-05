@@ -135,6 +135,46 @@ public class DotMapAtmosphere : MonoBehaviour
 
     void OnValidate() { if (!Application.isPlaying) curSet = false; }   // in Play, an Inspector change blends like any other
     void OnDisable() { Shader.SetGlobalFloat("_DM_On", 0); }
+    void OnDestroy() { FreeSoft(); }
+
+    // Soft lights (user choice, a test: light and shadow may break the pixel rules): the light map stays as it is made
+    // (stepped, the same as the generator's), and DotMap/LightSoft blurs it into softLights whenever it changes
+    // (LightsChanged, or another lightMap); DotMap/Atmosphere reads that one bilinearly at the fragment's own position,
+    // so window pools are smooth glows. A burning house's light is a wide smooth pool too (DotMapWalkers.FireGlowShape).
+    [Tooltip("창문 불빛과 불난 집 빛을 부드럽게 (시험: 픽셀 규칙 없이)")] public bool smoothLights = true;
+    public static bool SoftLightsOn { get; private set; }   // the walkers' fire glow follows it (read when a fire starts)
+    RenderTexture softLights, softTmp; Material softMat; Texture softFrom; bool softDirty = true;
+    public void LightsChanged() { softDirty = true; }
+    void FreeSoft()
+    {
+        if (softLights != null) { softLights.Release(); DestroyImmediate(softLights); softLights = null; }
+        if (softTmp != null) { softTmp.Release(); DestroyImmediate(softTmp); softTmp = null; }
+        if (softMat != null) { DestroyImmediate(softMat); softMat = null; }
+        softFrom = null; softDirty = true;
+    }
+    void UpdateSoft()
+    {
+        bool on = smoothLights && lightMap != null;
+        if (on && softMat == null) { var sh = Shader.Find("DotMap/LightSoft"); if (sh != null) softMat = new Material(sh) { hideFlags = HideFlags.DontSave }; else on = false; }
+        SoftLightsOn = smoothLights;
+        if (!on) { Shader.SetGlobalFloat("_DM_Smooth", 0); return; }
+        int w = Mathf.Max(1, (int)mapSize.x), h = Mathf.Max(1, (int)mapSize.y);
+        if (softLights == null || softLights.width != w || softLights.height != h || !softLights.IsCreated())
+        {
+            FreeSoft(); softMat = new Material(Shader.Find("DotMap/LightSoft")) { hideFlags = HideFlags.DontSave };
+            softLights = new RenderTexture(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp, name = "DotMap soft lights", hideFlags = HideFlags.DontSave, useMipMap = false };
+            softTmp = new RenderTexture(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = "DotMap soft lights (across)", hideFlags = HideFlags.DontSave, useMipMap = false };
+            softLights.Create(); softTmp.Create();
+        }
+        if (softFrom != lightMap) { softFrom = lightMap; softDirty = true; }
+        if (softDirty)
+        {
+            softMat.SetVector("_Size", new Vector4(w, h, 0, 0));
+            Graphics.Blit(lightMap, softTmp, softMat, 0); Graphics.Blit(softTmp, softLights, softMat, 1);
+            softDirty = false;
+        }
+        Shader.SetGlobalTexture("_DM_LightsSoft", softLights); Shader.SetGlobalFloat("_DM_Smooth", 1);
+    }
 
     // how strong the daylight drop shadows show at a darkness (time + weather): full in bright daylight, 0.5 cloudy,
     // 0.5 at a clear dusk, gone before night; four steps. The same as DotMapMaker.SunShadowShare (the condition shots)
@@ -162,6 +202,7 @@ public class DotMapAtmosphere : MonoBehaviour
         if (cloudTile != null) Shader.SetGlobalTexture("_DM_Cloud", cloudTile);
         if (waterMask != null) Shader.SetGlobalTexture("_DM_Water", waterMask);
         if (lightMap != null) Shader.SetGlobalTexture("_DM_Lights", lightMap);
+        UpdateSoft();
         var p = transform.position;
         Shader.SetGlobalVector("_DM_Map", new Vector4(p.x, p.y, mapSize.x, mapSize.y));
         Shader.SetGlobalVector("_DM_Clouds", new Vector4(Mathf.Floor(windTime * 7f), Mathf.Floor(windTime * 2.5f), cur.shadowLevel, cur.reflect));

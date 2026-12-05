@@ -214,8 +214,12 @@ public class DotMapLights : MonoBehaviour
         return o.spriteName.EndsWith("central_keep", System.StringComparison.Ordinal) || o.spriteName.EndsWith("island_tower", System.StringComparison.Ordinal) || o.spriteName.EndsWith("/warehouse", System.StringComparison.Ordinal);
     }
     DotMapWalkers walkers;
+    // a building on fire shines from inside, whoever lives there or not, ruin or not (user choice; its windows take the
+    // fire's colours in DotMap/Atmosphere)
+    bool Burning(DotMapObject o) { if (walkers == null && atmosphere != null) walkers = atmosphere.GetComponent<DotMapWalkers>(); return walkers != null && walkers.IsBurning(o); }
     bool WantsDark(Src s, float h)
     {
+        if (Burning(s.obj)) return false;
         // a ruin (a village fallen to the monsters) and the house of the dead stay dark for good (user choice)
         if (s.obj != null && s.obj.group == "ruin") return true;
         if (walkers == null) walkers = atmosphere.GetComponent<DotMapWalkers>();
@@ -265,7 +269,12 @@ public class DotMapLights : MonoBehaviour
         // choice): all at once (one went dark a pass: a fallen village's twenty buildings took twenty passes, seconds lit)
         bool all = settleAll; settleAll = false;
         bool ruinOff = false;
-        foreach (var s in emitting) if (s.obj != null && s.obj.group == "ruin" && !dark.Contains(s.order)) { SetLit(s, false); ruinOff = true; }
+        foreach (var s in emitting)
+        {
+            if (s.obj == null || s.obj.group != "ruin") continue;
+            bool burn = Burning(s.obj);   // (on fire: lit from inside till the fire is out)
+            if (burn == dark.Contains(s.order)) { SetLit(s, burn); ruinOff = true; }
+        }
         if (ruinOff && !all) return;
         if (houses.Count == 0 || atmosphere == null) return;
         float h = atmosphere.SunHour;
@@ -450,7 +459,7 @@ public class DotMapLights : MonoBehaviour
         var job = fullJob; fullJob = null;
         if (job.IsFaulted) { Debug.LogWarning("DotMapLights: " + job.Exception); dirty = true; extraMoved = true; return true; }
         lightAll = job.Result.light; LightTexture.SetPixels32(job.Result.px); LightTexture.Apply(false);
-        if (atmosphere != null) { atmosphere.lightMap = LightMap; atmosphere.Apply(); }
+        if (atmosphere != null) { atmosphere.lightMap = LightMap; atmosphere.LightsChanged(); atmosphere.Apply(); }
         return true;
     }
 
@@ -558,7 +567,7 @@ public class DotMapLights : MonoBehaviour
         }
         if (!done) Full();
         extraMoved = false; pendX0 = pendY0 = int.MaxValue; pendX1 = pendY1 = int.MinValue; pendR = 0; pendList.Clear();
-        if (atmosphere != null && fullJob == null) { atmosphere.lightMap = LightMap; atmosphere.Apply(); }
+        if (atmosphere != null && fullJob == null) { atmosphere.lightMap = LightMap; atmosphere.LightsChanged(); atmosphere.Apply(); }
         dirty = false; lastTime = Time.realtimeSinceStartup; Recomputes++;
         LastMs = (float)t0.Elapsed.TotalMilliseconds;
     }

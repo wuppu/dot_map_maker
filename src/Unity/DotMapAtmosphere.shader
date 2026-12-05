@@ -26,6 +26,8 @@ Shader "DotMap/Atmosphere"
 
             sampler2D _MainTex, _SunlessTex; float _Ground; float4 _MainTex_TexelSize;
             sampler2D _DM_Cloud, _DM_Water, _DM_Lights;
+            sampler2D _DM_Burn; float _DM_BurnOn;   // the fire map (DotMapWalkers.UpdateBurnMap): r a burning building's box, g its light's reach, b its flicker phase
+            sampler2D _DM_LightsSoft; float _DM_Smooth;   // soft lights (DotMapAtmosphere.smoothLights): the light map blurred, read at the fragment's own position
             float4 _DM_Map;      // map centre x, y (world), width, height (native px = units)
             float4 _DM_Clouds;   // shift x, shift y (px), shadow level (1: thin and thick, 2: thick only, 3: none), reflections (0/1)
             float4 _DM_Grade;    // desaturate, time tint amount, darken amount, mist strength
@@ -216,8 +218,27 @@ Shader "DotMap/Atmosphere"
                     bool wtr = _Ground > 0.5 && _Ground < 1.5 && tex2D(_DM_Water, muv).r > 0.5;
                     day.rgb = Ruined(day.rgb, i.uv, mx, my, i.col, wtr); bare = Ruined(bare, i.uv, mx, my, i.col, wtr);
                 }
-                float li = tex2D(_DM_Lights, muv).a;
-                float v = li * _DM_Light.x;
+                float li = tex2D(_DM_Lights, muv).a;   // as made: the window pixel itself is li 1
+                float ls = li;
+                if (_DM_Smooth > 0.5)
+                {
+                    float2 fuv = float2((i.wpos.x - _DM_Map.x + _DM_Map.z * 0.5) / _DM_Map.z, 1 - (_DM_Map.y - i.wpos.y + _DM_Map.w * 0.5) / _DM_Map.w);
+                    ls = tex2D(_DM_LightsSoft, fuv).a; if (ls < 0.01) ls = 0;   // (the faint tail stays dark: no sun shadow lifted there)
+                }
+                float v = ls * _DM_Light.x;
+                // a building on fire: its windows and doors shine in the fire's colours and its light on the ground turns
+                // orange, both flickering (each building its own phase)
+                float4 bm = _DM_BurnOn > 0.5 ? tex2D(_DM_Burn, muv) : float4(0, 0, 0, 0);
+                float fl = 1;
+                if (bm.g > 0.5)
+                {
+                    float t = _DM_Light.w, ph = bm.b * 61.0;
+                    fl = saturate(0.5 + 0.5 * sin(t * 9.3 + ph) * cos(t * 5.1 + ph * 1.7) + 0.25 * sin(t * 23.0 + ph * 3.1));
+                }
+                // soft lights: a window's light breathes a little, like a small fire (user choice: faintly), the same over a
+                // house's pool (a slow noise of about 11 px drifting with time)
+                float wf = 1;
+                if (_DM_Smooth > 0.5 && v > 0 && bm.g < 0.5) { wf = 1 - 0.2 * vnoise(float2(mx, my) * 0.09 + float2(_DM_Light.w * 1.7, _DM_Light.w * 1.1)); v *= wf; }
                 float3 c = v > 0 ? bare : lerp(bare, day.rgb, _DM_Light.y);   // daylight shadows only where the sun is the light, fainter as it grows dark
 
                 // settled snow (SnowCover in DotMapMaker.cs is the same rule): a pixel turns white once the cover passes
@@ -271,12 +292,19 @@ Shader "DotMap/Atmosphere"
                 if (_DM_Snow.x > 0) c = lerp(c, _DM_Snow.y > 0.5 ? float3(0.227, 0.271, 0.345) : float3(0.875, 0.902, 0.933), 0.12 * _DM_Snow.x);   // a cold, pale cast
                 if (v > 0)
                 {
-                    if (li >= 0.99 && _DM_Light.x > 0.3) c = float3(1.0, 0.890, 0.604);   // the lit window itself
+                    if (li >= 0.99 && _DM_Light.x > 0.3) c = bm.r > 0.5 ? lerp(float3(0.80, 0.24, 0.06), float3(1.0, 0.80, 0.32), fl) : float3(1.0, 0.890, 0.604);   // the lit window itself (on fire: the flames' colours)
+                    else if (bm.g > 0.5)
+                    {
+                        float3 lit = saturate(float3(bare.r * 1.35 + 44.0 / 255, bare.g * 0.78 + 8.0 / 255, bare.b * 0.32));   // fire light: deep orange
+                        c = lerp(c, lit, min(1, v * 1.25 * (0.65 + 0.35 * fl)));
+                    }
                     else
                     {
                         float3 lit = saturate(float3(bare.r * 1.15 + 24.0 / 255, bare.g * 0.98 + 10.0 / 255, bare.b * 0.62));
                         c = lerp(c, lit, min(1, v * 1.25));
                     }
+                    // and a faint glow added round it, strongest by the window (soft lights only; the window pixel keeps its colour)
+                    if (_DM_Smooth > 0.5 && li < 0.99) c = saturate(c + (bm.g > 0.5 ? float3(0.12, 0.05, 0.01) * fl : float3(0.07, 0.045, 0.012) * wf) * ls * ls * _DM_Light.x);
                 }
                 if (_DM_Light.z > 0)
                 {

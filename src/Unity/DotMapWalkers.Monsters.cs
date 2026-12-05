@@ -68,7 +68,7 @@ public partial class DotMapWalkers
     enum MState { Hidden, Moving, Pausing, Returning, Raid, Dead }   // Raid: with the band (DotMapWalkers.Raid); Dead: gone (the base ruin's: back by day)
     class Monster
     {
-        public GameObject go; public Transform t; public SpriteRenderer sr, glow; public int kind;   // 0 purple, 1 white
+        public GameObject go; public Transform t; public SpriteRenderer sr, glow, halo; public int kind;   // 0 purple, 1 white
         public Vector2 home, pos, target; public MState state = MState.Hidden; public float timer, anim, dusk, dawn; public bool left;
         public Vector3 area;   // the ruin it roams (x, y, radius)
         public int hp = 3; public Walker foe; public DotMapObject bld; public float burn;   // in a raid
@@ -186,7 +186,7 @@ public partial class DotMapWalkers
         m.t.localPosition = new Vector3(size == FigureSize.Small ? fx - 1 : fx, fy, 0);
         m.sr.sprite = monsterFrames[m.kind][moving ? (((int)(m.anim * 2)) & 1) : 0];
         m.sr.flipX = m.left;
-        int order = SortingFor(fy); m.sr.sortingOrder = order; if (m.glow != null) m.glow.sortingOrder = order;
+        int order = SortingFor(fy); m.sr.sortingOrder = order; if (m.glow != null) m.glow.sortingOrder = order; if (m.halo != null) m.halo.sortingOrder = order;
     }
 
     Monster MakeMonster(int index, int kind)
@@ -203,10 +203,29 @@ public partial class DotMapWalkers
             var g = new GameObject("glow") { hideFlags = HideFlags.DontSave }; g.transform.SetParent(go.transform, false);
             m.glow = g.AddComponent<SpriteRenderer>(); m.glow.sharedMaterial = mat; m.glow.sprite = GlowShape();
             g.transform.localPosition = new Vector3(size == FigureSize.Small ? -3 : -4, -2, 0.02f);   // the 9x5 pool centred under its feet, on the ground (like a lantern's)
+            if (SoftLights)
+            {
+                // soft lights: its light breathes and a faint glow of its colour shines round its body (like a fire, faintly)
+                var phase = new Color(Random.value, 1, 1, 1); m.glow.color = phase; mat.SetFloat("_Flicker", lightFlicker);
+                var hm = HaloMatM(kind);
+                if (hm != null)
+                {
+                    var h = new GameObject("monster glow") { hideFlags = HideFlags.DontSave }; h.transform.SetParent(go.transform, false);
+                    h.transform.localPosition = size == FigureSize.Small ? new Vector3(1.5f, 3f, -0.001f) : new Vector3(0.5f, 1.5f, -0.001f);   // the body's middle, over it
+                    m.halo = h.AddComponent<SpriteRenderer>(); m.halo.sharedMaterial = hm; m.halo.sprite = HaloShape(size == FigureSize.Small ? 15 : 11); m.halo.color = phase;
+                }
+            }
         }
         go.SetActive(false);
         return m;
     }
+    Material haloPurple, haloWhite;
+    Material HaloMatM(int kind)
+    {
+        return kind == 0 ? HaloMat(ref haloPurple, "DotMap monster glow added (purple)", new Color(0.09f, 0.04f, 0.13f))
+                         : HaloMat(ref haloWhite, "DotMap monster glow added (white)", new Color(0.08f, 0.085f, 0.10f));
+    }
+    void ShowGlow(Monster m, bool show) { if (m.glow != null) m.glow.enabled = show; if (m.halo != null) m.halo.enabled = show; }
     [Tooltip("몬스터 둘레 빛의 세기 (등불 빛에 곱하는 수)")] [Range(0, 1)] public float monsterGlow = 0.45f;
     Material GlowMat(int kind)
     {

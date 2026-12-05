@@ -429,7 +429,39 @@ public partial class DotMapWalkers : MonoBehaviour
     Material shadowMat, lanternMat, glowMat, leakMat;
     const int LeakOrder = 32000;   // above every object (objects use 2 * row + 2, a few thousand at most)
     readonly Dictionary<int, Sprite> shadowShapes = new Dictionary<int, Sprite>();
-    Sprite glowShape;
+    Sprite glowShape, glowShapeSoft;
+    // soft lights (DotMapAtmosphere.smoothLights, a test): lanterns, monsters and fires get smooth pools (read when made)
+    bool SoftLights => atmosphere != null ? atmosphere.smoothLights : DotMapAtmosphere.SoftLightsOn;
+    // with soft lights a lantern and a monster shine a little like a fire (user choice: faintly): a small glow added round
+    // it (HaloShape, Blend One One) and both their lights breathe (_Flicker), each in its own phase (the renderers' colour red)
+    [Tooltip("부드러운 빛일 때 등불과 몬스터 빛이 살짝 일렁여요 (0: 그대로)")] [Range(0, 0.5f)] public float lightFlicker = 0.25f;
+    Material lanternHaloMat;
+    readonly Dictionary<int, Sprite> haloShapes = new Dictionary<int, Sprite>();
+    // a smooth disc s map px across, centred on its pivot, brightest in the middle (t^2), 4 texels a map pixel
+    Sprite HaloShape(int s)
+    {
+        if (haloShapes.TryGetValue(s, out var sp) && sp != null) return sp;
+        const int Q = 4; int n = s * Q; var tex = new Texture2D(n, n, TextureFormat.RGBA32, false) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave };
+        var px = new Color32[n * n];
+        for (int y = 0; y < n; y++) for (int x = 0; x < n; x++)
+        {
+            float dx = (x + 0.5f) / (n / 2f) - 1, dy = (y + 0.5f) / (n / 2f) - 1, t = Mathf.Clamp01(1 - Mathf.Sqrt(dx * dx + dy * dy));
+            px[y * n + x] = new Color32((byte)Mathf.RoundToInt(t * t * 255), 0, 0, 255);
+        }
+        tex.SetPixels32(px); tex.Apply(false);
+        sp = Sprite.Create(tex, new Rect(0, 0, n, n), new Vector2(0.5f, 0.5f), Q, 0, SpriteMeshType.FullRect); sp.hideFlags = HideFlags.DontSave;
+        made.Add(tex); made.Add(sp); haloShapes[s] = sp; return sp;
+    }
+    // an added glow (Blend One One) of colour `col`, breathing by lightFlicker
+    Material HaloMat(ref Material m, string name, Color col)
+    {
+        if (m == null && ShaderMat(ref m, "DotMap/Glow") != null)
+        {
+            m.name = name; m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.One); m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.One);
+        }
+        if (m != null) { m.SetColor("_Warm", col); m.SetFloat("_Flicker", lightFlicker); }
+        return m;
+    }
     Material ShaderMat(ref Material m, string name)
     {
         if (m != null) return m;
@@ -453,8 +485,25 @@ public partial class DotMapWalkers : MonoBehaviour
         made.Add(tex); made.Add(s); shadowShapes[w] = s; return s;
     }
     // the light pool: a 9x5 ellipse (oblique ground) in three stepped bands, strength in the red channel
-    Sprite GlowShape()
+    // soft: a smooth 15 x 9 pool round the same middle (it fades out, so it reaches further), read bilinearly, 4 texels a
+    // map pixel; its pivot puts the 9 x 5 pool's corner where the stepped one's is, so it is placed the same way
+    Sprite GlowShape() { return GlowShape(SoftLights); }
+    Sprite GlowShape(bool soft)
     {
+        if (soft)
+        {
+            if (glowShapeSoft != null) return glowShapeSoft;
+            const int SW = 15, SH = 9, Q = 4; var st = new Texture2D(SW * Q, SH * Q, TextureFormat.RGBA32, false) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave };
+            var sp = new Color32[SW * Q * SH * Q];
+            for (int y = 0; y < SH * Q; y++) for (int x = 0; x < SW * Q; x++)
+            {
+                float dx = (x + 0.5f - SW * Q / 2f) / (SW * Q / 2f), dy = (y + 0.5f - SH * Q / 2f) / (SH * Q / 2f), t = Mathf.Clamp01(1 - Mathf.Sqrt(dx * dx + dy * dy));
+                sp[y * SW * Q + x] = new Color32((byte)Mathf.RoundToInt(t * t * (3 - 2 * t) * 255), 0, 0, 255);
+            }
+            st.SetPixels32(sp); st.Apply(false);
+            glowShapeSoft = Sprite.Create(st, new Rect(0, 0, SW * Q, SH * Q), new Vector2(3f / SW, 2f / SH), Q, 0, SpriteMeshType.FullRect); glowShapeSoft.hideFlags = HideFlags.DontSave;
+            made.Add(st); made.Add(glowShapeSoft); return glowShapeSoft;
+        }
         if (glowShape != null) return glowShape;
         const int W = 9, H = 5; var tex = new Texture2D(W, H, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave };
         var px = new Color32[W * H];
@@ -474,7 +523,7 @@ public partial class DotMapWalkers : MonoBehaviour
     enum Goal { Home, Work, Visit, Stroll, Inn }   // Inn: a night at the inn, too far from home
     class Walker
     {
-        public GameObject go; public Transform t; public SpriteRenderer sr, shadow, lantern, glow, leak; public Sprite[] frames;
+        public GameObject go; public Transform t; public SpriteRenderer sr, shadow, lantern, glow, leak, halo; public Sprite[] frames;
         public int home, shirt; public Pattern pattern; public Vector2 work;
         public string personName = "";   // random, never the same as another person's or a place's
         public State state; public float timer; public Goal goal; public int visit = -1;
@@ -540,6 +589,7 @@ public partial class DotMapWalkers : MonoBehaviour
     {
         if (partsKey < 0) return;
         if (w.lantern != null) w.lantern.enabled = (partsKey & 1) != 0;
+        if (w.halo != null) w.halo.enabled = (partsKey & 1) != 0;
         if (w.glow != null) w.glow.enabled = (partsKey & 2) != 0;
         if (w.leak != null) w.leak.enabled = (partsKey & 2) != 0;
         if (w.shadow != null) w.shadow.enabled = (partsKey & 4) != 0;
@@ -937,6 +987,16 @@ public partial class DotMapWalkers : MonoBehaviour
             w.lantern = lgo.AddComponent<SpriteRenderer>(); w.lantern.sharedMaterial = lanternMat; w.lantern.sprite = ShadowShape(1);   // a 1x1 white pixel
             var ggo = new GameObject("lantern light") { hideFlags = HideFlags.DontSave }; ggo.transform.SetParent(go.transform, false);
             w.glow = ggo.AddComponent<SpriteRenderer>(); w.glow.sharedMaterial = glowMat; w.glow.sprite = GlowShape();
+            if (SoftLights)
+            {
+                glowMat.SetFloat("_Flicker", lightFlicker); var phase = new Color(Random.value, 1, 1, 1); w.glow.color = phase;   // its own phase
+                if (HaloMat(ref lanternHaloMat, "DotMap lantern glow", new Color(0.10f, 0.07f, 0.025f)) != null)
+                {
+                    var hgo = new GameObject("lantern glow") { hideFlags = HideFlags.DontSave }; hgo.transform.SetParent(lgo.transform, false);
+                    hgo.transform.localPosition = new Vector3(0.5f, 0.5f, -0.001f);   // centred on the lantern pixel, over it
+                    w.halo = hgo.AddComponent<SpriteRenderer>(); w.halo.sharedMaterial = lanternHaloMat; w.halo.sprite = HaloShape(9); w.halo.color = phase;
+                }
+            }
             // the same pool again over every object, lighting only leaves a little: light through the trees in front
             if (leakThroughTrees && LeakMat() != null)
             {
@@ -1805,7 +1865,7 @@ public partial class DotMapWalkers : MonoBehaviour
             int hx = size == FigureSize.Small ? (w.left ? -1 : 3) : (w.left ? -1 : 1), hy = (size == FigureSize.Small ? 2 : 1) + bob;
             w.lantern.transform.localPosition = new Vector3(hx, hy, -0.01f);
             w.glow.transform.localPosition = new Vector3(hx - 4, -2, 0.02f);   // the 9x5 pool, centred under the lantern at ground level
-            w.lantern.sortingOrder = order; w.glow.sortingOrder = order;
+            w.lantern.sortingOrder = order; w.glow.sortingOrder = order; if (w.halo != null) w.halo.sortingOrder = order;
         }
     }
 

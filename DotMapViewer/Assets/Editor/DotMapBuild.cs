@@ -16,7 +16,7 @@ public static class DotMapBuild
     // The map's materials are made at run time with Shader.Find ("DotMap/Atmosphere", Glow, Lantern, Shadow) and no
     // scene asset refers to them, so a player build stripped them: on the phone the map had no live time, weather or
     // lights. They go into Graphics Settings > Always Included Shaders (kept in ProjectSettings).
-    public static readonly string[] Shaders = { "DotMap/Atmosphere", "DotMap/Glow", "DotMap/Lantern", "DotMap/Shadow", "DotMap/Highlight", "DotMap/Stain", "DotMap/LightPass" };
+    public static readonly string[] Shaders = { "DotMap/Atmosphere", "DotMap/Glow", "DotMap/Lantern", "DotMap/Shadow", "DotMap/Highlight", "DotMap/Stain", "DotMap/LightPass", "DotMap/LightSoft" };
     public static void IncludeShaders()
     {
         var gs = AssetDatabase.LoadAssetAtPath<UnityEngine.Rendering.GraphicsSettings>("ProjectSettings/GraphicsSettings.asset");
