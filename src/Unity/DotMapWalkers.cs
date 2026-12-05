@@ -91,12 +91,12 @@ public partial class DotMapWalkers : MonoBehaviour
         {
             if (o.kind != "building") continue;
             if (o.group == "manor") { manorSum += o.foot; manorN++; manorLow = Mathf.Min(manorLow, o.foot.y); continue; }
-            if (o.group == "mine") { mines.Add(o.foot + new Vector2(0, -1)); continue; }
+            if (o.group == "mine") { mines.Add(DoorOf(o)); continue; }
             if (o.group == "ruin") continue;   // an abandoned house: nobody lives there   // the miners' work, nobody's home
             // an inn, smithy, chapel or boathouse has its owner living in it (user choice; an old manor's buildings none)
-            if (o.group == "special" && DotMapVillage.BuildingKind(o) != "MANOR") { keeperDoors.Add(doors.Count); homeIndex[o] = doors.Count; doors.Add(o.foot + new Vector2(0, -1)); doorVillage.Add(o.village); }
-            if (o.group == "special") { workBuildings.Add(o.foot + new Vector2(0, -1)); if (o.spriteName != null && o.spriteName.Contains("_inn")) innDoors.Add(o.foot + new Vector2(0, -1)); works.Add(o.foot + new Vector2(0, -1)); if (o.village > 0) { landmarks.Add(o.foot + new Vector2(0, -1)); landmarkVillage.Add(o.village); } continue; }   // the inn, smithy, chapel, boathouse: places to go, not homes
-            homeIndex[o] = doors.Count; doors.Add(o.foot + new Vector2(0, -1)); doorVillage.Add(o.village);
+            if (o.group == "special" && DotMapVillage.BuildingKind(o) != "MANOR") { keeperDoors.Add(doors.Count); homeIndex[o] = doors.Count; doors.Add(DoorOf(o)); doorVillage.Add(o.village); }
+            if (o.group == "special") { workBuildings.Add(DoorOf(o)); if (o.spriteName != null && o.spriteName.Contains("_inn")) innDoors.Add(DoorOf(o)); works.Add(DoorOf(o)); if (o.village > 0) { landmarks.Add(DoorOf(o)); landmarkVillage.Add(o.village); } continue; }   // the inn, smithy, chapel, boathouse: places to go, not homes
+            homeIndex[o] = doors.Count; doors.Add(DoorOf(o)); doorVillage.Add(o.village);
         }
         away = new bool[doors.Count]; resident = new bool[doors.Count];
         doorsAtInit = doors.Count; closed = new bool[doors.Count]; lost = 0; deadList.Clear(); refugeDoors.Clear(); RemoveRaidThings();
@@ -160,6 +160,13 @@ public partial class DotMapWalkers : MonoBehaviour
     // (one flag per map pixel: the mask itself is the 1x map, 2 px per map pixel, about 50 MB as colours on a 4x map)
     bool[] wetMap; int mapW = 440, mapH = 450;
     readonly List<Vector4> castleRects = new List<Vector4>(); Vector4 castleBox;   // x0, y0, x1, y1 (local): no walking there, like water
+    // a building's door: one map pixel below its foot, kept on the map (a house at the edge of a medium village stood with
+    // its foot off the map: its door was water, its people never came out)
+    Vector2 DoorOf(DotMapObject o)
+    {
+        var d = o.foot + new Vector2(0, -1);
+        return new Vector2(Mathf.Clamp(d.x, -mapW / 2f + 0.5f, mapW / 2f - 0.5f), Mathf.Clamp(d.y, -mapH / 2f + 0.5f, mapH / 2f - 0.5f));
+    }
     bool wet(Vector2 p)
     {
         foreach (var c in castleRects) if (p.x >= c.x && p.x <= c.z && p.y >= c.y && p.y <= c.w) return true;

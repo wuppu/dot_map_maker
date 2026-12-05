@@ -553,6 +553,62 @@ public static class DotMapMaker
         }
         return m;
     }
+    // a straight line over land, as the walkers test it (DotMapWalkers.WetCrossed): no water (nor off the map) on the
+    // map pixels it passes through between its two end pixels (a grid walk over map pixels; a map pixel is water as its
+    // even core pixel is, as Downsample takes it)
+    static bool DryLine0(double ax, double ay, double bx, double by)
+    {
+        double u0 = (ax + OX) / 2, v0 = (ay + OY) / 2, u1 = (bx + OX) / 2, v1 = (by + OY) / 2;
+        int x = (int)Math.Floor(u0), y = (int)Math.Floor(v0), xe = (int)Math.Floor(u1), ye = (int)Math.Floor(v1);
+        double du = u1 - u0, dv = v1 - v0; int sx = du > 0 ? 1 : -1, sy = dv > 0 ? 1 : -1;
+        double tdx = du != 0 ? Math.Abs(1 / du) : double.MaxValue, tdy = dv != 0 ? Math.Abs(1 / dv) : double.MaxValue;
+        double tx = du != 0 ? (du > 0 ? x + 1 - u0 : u0 - x) * tdx : double.MaxValue, ty = dv != 0 ? (dv > 0 ? y + 1 - v0 : v0 - y) * tdy : double.MaxValue;
+        int nw = MapW / 2, nh = MapH / 2;
+        for (int guard = Math.Abs(xe - x) + Math.Abs(ye - y); guard > 0; guard--)
+        {
+            if (tx < ty) { x += sx; tx += tdx; } else { y += sy; ty += tdy; }
+            if (x == xe && y == ye) return true;
+            if (x < 0 || y < 0 || x >= nw || y >= nh || WaterAt0(2 * x - OX, 2 * y - OY)) return false;   // (off the map counts as water)
+        }
+        return true;
+    }
+    // a road reached from this point in a straight line over land, as a walker steps from its door to the road: one of
+    // the RoadReachPoints nearest points of the roads and bridges, 2 px apart (about as far along the roads as the
+    // walkers' 64 nearest segments reach; a farther one means a long walk round, and the walkers take it as no road). A
+    // door on the water (a boathouse's jetty) starts from the nearest dry ground.
+    const int RoadReachPoints = 200;
+    static bool RoadReach(int x, int y)
+    {
+        x = Math.Max(-OX + 1, Math.Min(MapW - OX - 2, x)); y = Math.Max(-OY + 1, Math.Min(MapH - OY - 2, y));   // (a door is kept on the map)
+        if (WaterAt0(x, y))
+        {
+            bool found = false;
+            for (int r = 2; r <= 16 && !found; r += 2)
+                for (int k = 0; k < 16 && !found; k++)
+                {
+                    int qx = x + (int)NetRound(DCos(k * Math.PI / 8) * r), qy = y + (int)NetRound(DSin(k * Math.PI / 8) * r);
+                    if (!WaterAt0(qx, qy)) { x = qx; y = qy; found = true; }
+                }
+        }
+        var cand = new List<double[]>();   // { squared distance, x, y }, nearest first (ties: in road order), at most RoadReachPoints
+        for (int k = 0; k < paths.Count + bridges.Count; k++)
+        {
+            var p = k < paths.Count ? paths[k] : bridges[k - paths.Count];
+            double t, far = cand.Count == RoadReachPoints ? cand[RoadReachPoints - 1][0] : double.MaxValue;
+            double sd = SegDist(x, y, p[0], p[1], p[2], p[3], out t); if (sd * sd > far) continue;
+            double len = Math.Sqrt((p[2] - p[0]) * (p[2] - p[0]) + (p[3] - p[1]) * (p[3] - p[1]));
+            for (double s = 0; s <= len + 1e-9; s += 2)
+            {
+                double u = len > 0 ? s / len : 0, qx = p[0] + (p[2] - p[0]) * u, qy = p[1] + (p[3] - p[1]) * u, d2 = (qx - x) * (qx - x) + (qy - y) * (qy - y);
+                if (cand.Count == RoadReachPoints && d2 >= cand[RoadReachPoints - 1][0]) continue;
+                int at = cand.Count; while (at > 0 && cand[at - 1][0] > d2) at--;
+                cand.Insert(at, new[]{ d2, qx, qy });
+                if (cand.Count > RoadReachPoints) cand.RemoveAt(RoadReachPoints);
+            }
+        }
+        foreach (var c in cand) if (DryLine0(x, y, c[1], c[2])) return true;
+        return false;
+    }
     // a building's box around its foot, in core px (sprite box with its outline, from the pack sprites): half width,
     // reach above the foot, reach below it
     // Would this building's picture touch a road? Tested on its real sprite at this angle, one pixel wider all round (its
@@ -1009,22 +1065,9 @@ public static class DotMapMaker
         }
         var nodes = new List<double[]>(); if (!Plaza) nodes.Add(new double[]{ manorX, manorY + 26 });
         var todo = new List<int[]>(targets);
-        while (todo.Count > 0)
+        // one place joins the road network by its cheapest road (none if water cuts it off)
+        Func<int[], bool> Join = t =>
         {
-            // pick the place closest to the network
-            int bi = 0; double bd = 1e18, bsx = 0, bsy = 0;
-            for (int q = 0; q < todo.Count; q++)
-            {
-                var t0 = todo[q];
-                if (Plaza)
-                {
-                    double ang0 = DAtan2((t0[1] - 140) / 100.0, (t0[0] - 320) / 212.0);
-                    double px0 = 320 + DCos(ang0) * 212 * 0.92, py0 = 140 + DSin(ang0) * 100 * 0.92, dd0 = (px0 - t0[0]) * (px0 - t0[0]) + (py0 - t0[1]) * (py0 - t0[1]);
-                    if (dd0 < bd) { bd = dd0; bi = q; bsx = px0; bsy = py0; }
-                }
-                foreach (var nd in nodes) { double dd = (nd[0] - t0[0]) * (nd[0] - t0[0]) + (nd[1] - t0[1]) * (nd[1] - t0[1]); if (dd < bd) { bd = dd; bi = q; bsx = nd[0]; bsy = nd[1]; } }
-            }
-            var t = todo[bi]; todo.RemoveAt(bi);
             // a village centre can lie in its cove's water: the road (and later roads from here) ends on the nearest dry
             // ground instead of a bridge running out to the centre
             if (WaterAt0(t[0], t[1]))
@@ -1050,9 +1093,9 @@ public static class DotMapMaker
                 }
                 src = bestC;
             }
-            if (src < 0) continue;
+            if (src < 0) return false;
             var cells = RgSearch(src, via);
-            if (cells == null) continue;
+            if (cells == null) return false;
             // where it meets the network: the nearest point of a road, else the plaza ring or the manor gate
             int gc = cells[cells.Count - 1]; double gx0 = RgX(gc), gy0 = RgY(gc), jx = gx0, jy = gy0, bestJ = 1e18;
             foreach (var p in paths) { double tt; double d = SegDist(gx0, gy0, p[0], p[1], p[2], p[3], out tt); if (d < bestJ) { bestJ = d; jx = p[0] + (p[2] - p[0]) * tt; jy = p[1] + (p[3] - p[1]) * tt; } }
@@ -1076,6 +1119,25 @@ public static class DotMapMaker
                     if (c >= 0 && !rgWater[c] && !rgBlock[c]) rgGoal[c] = true;
                 }
             }
+            return true;
+        };
+        while (todo.Count > 0)
+        {
+            // pick the place closest to the network
+            int bi = 0; double bd = 1e18, bsx = 0, bsy = 0;
+            for (int q = 0; q < todo.Count; q++)
+            {
+                var t0 = todo[q];
+                if (Plaza)
+                {
+                    double ang0 = DAtan2((t0[1] - 140) / 100.0, (t0[0] - 320) / 212.0);
+                    double px0 = 320 + DCos(ang0) * 212 * 0.92, py0 = 140 + DSin(ang0) * 100 * 0.92, dd0 = (px0 - t0[0]) * (px0 - t0[0]) + (py0 - t0[1]) * (py0 - t0[1]);
+                    if (dd0 < bd) { bd = dd0; bi = q; bsx = px0; bsy = py0; }
+                }
+                foreach (var nd in nodes) { double dd = (nd[0] - t0[0]) * (nd[0] - t0[0]) + (nd[1] - t0[1]) * (nd[1] - t0[1]); if (dd < bd) { bd = dd; bi = q; bsx = nd[0]; bsy = nd[1]; } }
+            }
+            var tj = todo[bi]; todo.RemoveAt(bi);
+            Join(tj);
         }
         // facing, first match wins: a house within WaterFaceDist of the water looks out over the nearest water; else a house near
         // a road turns its front to the nearest point of that road; else it faces its village centre.
@@ -1085,29 +1147,55 @@ public static class DotMapMaker
         // outline ring) would touch a road, its worn edge or a bridge moves to the nearest free spot beside it (rings of
         // 4..32 px, 16 directions, in a fixed order), where it passes every placement rule again and turns to face from
         // there. A house with no such spot gives way. The road reads as the village street, the village keeps its houses.
-        for (int i = genB.Count - 1; i >= 0; i--)
+        Action MoveOffRoads = () =>
         {
-            string nm = (string)genB[i][0]; int x0 = (int)genB[i][2], y0 = (int)genB[i][3], sz = genBsz[i];
-            if (nm == MineName) continue;   // the road comes to the mine's door: it stays, the road stops short (MarkNoRoad)
-            if (!SpriteNearRoad(nm, (int)genB[i][1], x0, y0)) continue;
-            bool moved = false;
-            for (int rr = 4; rr <= 32 && !moved; rr += 4)
-                for (int k = 0; k < 16 && !moved; k++)
-                {
-                    double a = k * Math.PI / 8;
-                    int x = x0 + (int)NetRound(DCos(a) * rr), y = y0 + (int)NetRound(DSin(a) * rr);
-                    if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
-                    if (x < cx0 + 13 || x > cx1 - 13 || y < cy0 + 16 || y > cy1 - 5) continue;
-                    if (InManorGrounds(x, y)) continue;
-                    bool clash = false;
-                    for (int j = 0; j < genB.Count && !clash; j++) if (j != i && HousesOverlap(nm, x, y, (string)genB[j][0], (int)genB[j][2], (int)genB[j][3])) clash = true;
-                    if (clash || (SpecialFamily(nm) != 3 && HouseNearWater(nm, x, y, HouseShoreGap))) continue;   // a boathouse stays by the water
-                    int ang = HouseFacing(x, y, genBv[i]);
-                    if (SpriteNearRoad(nm, ang, x, y)) continue;
-                    genB[i][1] = ang; genB[i][2] = x; genB[i][3] = y; moved = true;
-                }
-            if (!moved) { genB.RemoveAt(i); genBsz.RemoveAt(i); genBv.RemoveAt(i); }
+            for (int i = genB.Count - 1; i >= 0; i--)
+            {
+                string nm = (string)genB[i][0]; int x0 = (int)genB[i][2], y0 = (int)genB[i][3], sz = genBsz[i];
+                if (nm == MineName) continue;   // the road comes to the mine's door: it stays, the road stops short (MarkNoRoad)
+                if (!SpriteNearRoad(nm, (int)genB[i][1], x0, y0)) continue;
+                bool moved = false;
+                for (int rr = 4; rr <= 32 && !moved; rr += 4)
+                    for (int k = 0; k < 16 && !moved; k++)
+                    {
+                        double a = k * Math.PI / 8;
+                        int x = x0 + (int)NetRound(DCos(a) * rr), y = y0 + (int)NetRound(DSin(a) * rr);
+                        if (WaterAt0(x, y) || WaterAt0(x - 7, y) || WaterAt0(x + 7, y) || WaterAt0(x, y - 12) || PlazaD(x, y) < 1.3) continue;
+                        if (x < cx0 + 13 || x > cx1 - 13 || y < cy0 + 16 || y > cy1 - 5) continue;
+                        if (InManorGrounds(x, y)) continue;
+                        bool clash = false;
+                        for (int j = 0; j < genB.Count && !clash; j++) if (j != i && HousesOverlap(nm, x, y, (string)genB[j][0], (int)genB[j][2], (int)genB[j][3])) clash = true;
+                        if (clash || (SpecialFamily(nm) != 3 && HouseNearWater(nm, x, y, HouseShoreGap))) continue;   // a boathouse stays by the water
+                        int ang = HouseFacing(x, y, genBv[i]);
+                        if (SpriteNearRoad(nm, ang, x, y)) continue;
+                        genB[i][1] = ang; genB[i][2] = x; genB[i][3] = y; moved = true;
+                    }
+                if (!moved) { genB.RemoveAt(i); genBsz.RemoveAt(i); genBv.RemoveAt(i); }
+            }
+        };
+        MoveOffRoads();
+        // no house cut off from the roads (user: a village on both banks of a river, the far bank's houses had no bridge
+        // and their people could never come out): a house whose door no road reaches in a straight line over land
+        // (RoadReach, as the walkers go) gets a road of its own to the network from just in front of it, the same cheapest
+        // search with a bridge where it must, and the houses the new road touches move off it as before; one still cut
+        // off then gives way. Maps with none keep every road and house.
+        bool spurs = false;
+        for (int i = 0; i < genB.Count; i++)
+        {
+            int hx = (int)genB[i][2], hy = (int)genB[i][3];
+            if ((string)genB[i][0] == MineName || RoadReach(hx, hy + 2)) continue;
+            int sc = -1; double sd = 1e18;
+            for (int dy = -6; dy <= 6; dy++) for (int dx = -6; dx <= 6; dx++)
+            {
+                int c = RgCell(hx + dx * RG, hy + 10 + dy * RG); if (c < 0 || rgWater[c] || rgBlock[c] || rgGoal[c]) continue;
+                double qx = RgX(c), qy = RgY(c), d2 = (qx - hx) * (qx - hx) + (qy - hy - 10) * (qy - hy - 10);
+                if (d2 < sd && DryLine0(hx, hy + 2, qx, qy)) { sd = d2; sc = c; }
+            }
+            if (sc >= 0 && Join(new[]{ (int)RgX(sc), (int)RgY(sc) })) spurs = true;
         }
+        if (spurs) MoveOffRoads();   // (only the houses the new roads touch move)
+        for (int i = genB.Count - 1; i >= 0; i--)   // (still no road reached over land: it gives way)
+            if ((string)genB[i][0] != MineName && !RoadReach((int)genB[i][2], (int)genB[i][3] + 2)) { genB.RemoveAt(i); genBsz.RemoveAt(i); genBv.RemoveAt(i); }
         // a ruined village (user choice: one whole dead village rather than ruins mixed into the living ones): on a map
         // with 3 villages or more, the small or medium village farthest from the castle; every building of it (houses and
         // its landmarks, not a mine) is drawn as a ruin: faded, roof holes, moss, boarded windows (no light), nobody lives

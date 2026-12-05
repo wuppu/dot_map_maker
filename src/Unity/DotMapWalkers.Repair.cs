@@ -25,7 +25,6 @@ public partial class DotMapWalkers
     bool IsBaseMonster(Monster m) { return ruinDoors.Count > 0 && Mathf.Abs(m.area.x - ruinCentre.x) < 1f && Mathf.Abs(m.area.y - ruinCentre.y) < 1f && Mathf.Abs(m.area.z - ruinRadius) < 1f; }
     static Vector3 AreaOf(DotMapVillage p) { return new Vector3(p.centre.x, p.centre.y, Mathf.Max(25f, p.radius + 15f)); }
     DotMapVillage PlaceOf(DotMapObject b) { foreach (var p in Places()) if (p.buildings.Contains(b)) return p; return null; }
-    static Vector2 DoorOf(DotMapObject b) { return b.foot + new Vector2(0, -1); }
 
     // a mended building of a fallen village shows whole (the Atmosphere shader leaves a building whose vertex colour says
     // "mended" as it is: blue 0.6 instead of 0.8; only on sprites with that material, whose colour is never shown)

@@ -74,7 +74,7 @@ public partial class DotMapWalkers
         public int hp = 3; public Walker foe; public DotMapObject bld; public float burn;   // in a raid
         public List<Vector2> path; public int step; public float delay, pace = 1f; public Band band; public bool arrived;   // its own way there
         public bool linger, wandering; public float fadeDelay, fadeT; public int foeSaved = -1; public Vector2 spot; public bool hasSpot, atSpot;   // its own place in the village it raids
-        public readonly List<Vector2> hop = new List<Vector2>(); public Vector2 hopGoal; public float stuckT; public readonly HashSet<DotMapObject> noReach = new HashSet<DotMapObject>();   // its way round the water; what it found it cannot reach   // the fight decided: about the village till sunrise, then fading out
+        public readonly List<Vector2> hop = new List<Vector2>(); public Vector2 hopGoal, stuckAim; public float stuckT, stuckBest = float.MaxValue; public readonly HashSet<DotMapObject> noReach = new HashSet<DotMapObject>();   // its way round the water; what it found it cannot reach   // the fight decided: about the village till sunrise, then fading out
     }
     bool monstersMade, wasMonsterNight;   // the first ones made (one per ruin building); later ones come from the villages that fall
     readonly List<Monster> monsterList = new List<Monster>();

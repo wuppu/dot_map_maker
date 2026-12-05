@@ -504,10 +504,9 @@ public partial class DotMapWalkers
         return !WetCrossed(a, b);   // (every pixel it passes through)
     }
     // toward a place in the village: straight where the line is dry, else round the water by a way over land (made once
-    // per aim); false when there is no way, or it has not moved for 3 s (stuck): the caller gives up on that aim
+    // per aim); false when there is no way, or it has come no nearer for 3 s (stuck): the caller gives up on that aim
     bool MoveTo(Monster m, Vector2 aim, float step, Band b)
     {
-        var was = m.pos;
         if (DryLineM(m.pos, aim) && !LineOverCastle(m.pos, aim)) { m.hop.Clear(); MoveMonster(m, aim, step); }
         else
         {
@@ -521,9 +520,12 @@ public partial class DotMapWalkers
             while (m.hop.Count > 0 && (m.hop[0] - m.pos).sqrMagnitude < 0.25f) m.hop.RemoveAt(0);
             if (m.hop.Count > 0) MoveMonster(m, m.hop[0], step); else MoveMonster(m, aim, step);
         }
-        if ((m.pos - was).sqrMagnitude > 1e-6f || (m.pos - aim).sqrMagnitude < 0.25f) { m.stuckT = 0; return true; }
+        // stuck: no nearer its next point for 3 s (user: they gathered on a shore across from a house no way leads to,
+        // stepping round the water to and fro; moving, they never counted as stuck)
+        var next = m.hop.Count > 0 ? m.hop[0] : aim; float dn = (m.pos - next).magnitude;
+        if ((next - m.stuckAim).sqrMagnitude > 0.01f || dn < m.stuckBest - 0.3f || dn < 0.5f) { m.stuckAim = next; m.stuckBest = dn; m.stuckT = 0; return true; }
         m.stuckT += step / Mathf.Max(0.01f, monsterSpeed);
-        if (m.stuckT > 3f) { m.stuckT = 0; m.hop.Clear(); return false; }
+        if (m.stuckT > 3f) { m.stuckT = 0; m.stuckBest = float.MaxValue; m.hop.Clear(); return false; }
         return true;
     }
     // how far a point is from the castle's walls (0 inside)
