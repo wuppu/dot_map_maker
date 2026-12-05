@@ -225,7 +225,8 @@ public partial class DotMapWalkers
             if (InZone(z, from) || InZone(z, to)) continue;
             avoid.Add(z);
         }
-        System.Func<int, bool> Free = i => !lgWet[i] && (toCastle || !lgCastle[i]);
+        bool walls = toCastle && castleRects.Count > 0 && !CastleFallen();   // (to the castle: round its walls, not over them)
+        System.Func<int, bool> Free = i => !lgWet[i] && (toCastle ? !(walls && InCastleBlock(LP(i % gw, i / gw))) : !lgCastle[i]);
         System.Func<Vector2, bool> InAvoid = p => { foreach (var z in avoid) if (InZone(z, p)) return true; return false; };
         // the cells of the villages it goes round, marked once (not a check of every village at every step)
         if (dzMark == null || dzMark.Length != gw * gh) { dzMark = new int[gw * gh]; dzGen = 0; }
@@ -282,7 +283,7 @@ public partial class DotMapWalkers
         {
             if (wetMap != null && WetOnly(p)) return true;
             if (!toCastle) foreach (var c in castleRects) if (p.x > c.x - 50 && p.x < c.z + 50 && p.y > c.y - 50 && p.y < c.w + 50) return true;
-            return false;
+            return walls && InCastleBlock(p);
         };
         System.Func<Vector2, Vector2, bool> Clear = (a, b) =>
         {
@@ -424,13 +425,17 @@ public partial class DotMapWalkers
         if (!m.wandering)
         {
             m.timer -= dt; PlaceMonster(m, false); if (m.timer > 0) return;
-            for (int k = 0; k < 12; k++)
+            bool castleDown = CastleFallen(), keepOff = v.kind != DotMapVillage.Kind.Castle && !castleDown;
+            for (int k = 0; k < 24 && !m.wandering; k++)
             {
-                var r = Random.insideUnitCircle * Mathf.Max(8f, v.radius * 0.8f);
-                var q = new Vector2(Mathf.Round(v.centre.x + r.x), Mathf.Round(v.centre.y + r.y));
-                if ((q - m.pos).sqrMagnitude < 9f || wet(q) || Covered(q) || !DryLine(m.pos, q)) continue;
-                if (v.kind != DotMapVillage.Kind.Castle && !CastleFallen() && CastleGap(q) < 30f) continue;
-                m.target = q; m.wandering = true; break;
+                // the village first; none (it stopped across the water from it: it stood there all night) round where it is
+                var r = Random.insideUnitCircle * (k < 12 ? Mathf.Max(8f, v.radius * 0.8f) : 14f);
+                var c = k < 12 ? v.centre : m.pos;
+                var q = new Vector2(Mathf.Round(c.x + r.x), Mathf.Round(c.y + r.y));
+                if ((q - m.pos).sqrMagnitude < 9f || Covered(q)) continue;
+                if (castleDown ? (wetMap != null && WetOnly(q)) || !DryLineM(m.pos, q) : wet(q) || !DryLine(m.pos, q)) continue;   // (the castle fallen: its ground is theirs too - lingering there they found no spot all night)
+                if (keepOff && !LineOffCastle(m.pos, q, 30f)) continue;   // (the way there too: MoveMonster stops a step toward the castle, and it tried the same again and again)
+                m.target = q; m.wandering = true;
             }
             if (!m.wandering) { m.timer = Random.Range(1f, 3f); return; }
         }
@@ -439,6 +444,28 @@ public partial class DotMapWalkers
         PlaceMonster(m, m.wandering);
     }
 
+    // a straight line that keeps `gap` px from the castle's walls all the way (from where it is: no nearer than now)
+    bool LineOffCastle(Vector2 a, Vector2 b, float gap)
+    {
+        int n = Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(a, b) / 2f));
+        for (int k = 1; k <= n; k++) { float g = CastleGap(Vector2.Lerp(a, b, k / (float)n)); if (g < gap && g < CastleGap(a)) return false; }
+        return true;
+    }
+    // the castle's own ground (its walls + 2 px), kept free of monsters while it stands, even when it is the target (they
+    // walked through it on the way to the far side)
+    bool InCastleBlock(Vector2 p) { return castleRects.Count > 0 && p.x > castleBox.x - 2f && p.x < castleBox.z + 2f && p.y > castleBox.y - 2f && p.y < castleBox.w + 2f; }
+    bool OnCastleWall(Vector2 p) { return InCastleBlock(p) && !CastleFallen(); }
+    bool LineOverCastle(Vector2 a, Vector2 b)
+    {
+        if (castleRects.Count == 0) return false;
+        // (only a line whose box touches the walls is walked: this runs for every monster every tick)
+        bool near = false; float lx = Mathf.Min(a.x, b.x) - 2, hx = Mathf.Max(a.x, b.x) + 2, ly = Mathf.Min(a.y, b.y) - 2, hy = Mathf.Max(a.y, b.y) + 2;
+        near = hx >= castleBox.x && lx <= castleBox.z && hy >= castleBox.y && ly <= castleBox.w;
+        if (!near || CastleFallen()) return false;
+        int n = Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(a, b)));
+        for (int k = 1; k <= n; k++) if (InCastleBlock(Vector2.Lerp(a, b, k / (float)n))) return true;
+        return false;
+    }
     // a step that would go into the water turned aside (45, then 90 degrees either way) along the shore; none dry: stay
     Vector2 Around(Vector2 from, Vector2 dir, float len)
     {
@@ -454,11 +481,11 @@ public partial class DotMapWalkers
     Vector2 BurnSpot(DotMapObject b)
     {
         var d = b.foot + new Vector2(0, -2);
-        if (wetMap == null || !WetOnly(d)) return d;
+        if ((wetMap == null || !WetOnly(d)) && !OnCastleWall(d)) return d;
         for (int r = 1; r <= 14; r++) for (int k = 0; k < 16; k++)
         {
             var q = b.foot + new Vector2(Mathf.Round(Mathf.Cos(k * 0.3927f) * r), Mathf.Round(Mathf.Sin(k * 0.3927f) * r));
-            if (!WetOnly(q)) return q;
+            if ((wetMap == null || !WetOnly(q)) && !OnCastleWall(q)) return q;   // (and off the castle's ground while it stands)
         }
         return d;
     }
@@ -475,7 +502,7 @@ public partial class DotMapWalkers
     bool MoveTo(Monster m, Vector2 aim, float step, Band b)
     {
         var was = m.pos;
-        if (DryLineM(m.pos, aim)) { m.hop.Clear(); MoveMonster(m, aim, step); }
+        if (DryLineM(m.pos, aim) && !LineOverCastle(m.pos, aim)) { m.hop.Clear(); MoveMonster(m, aim, step); }
         else
         {
             if (m.hop.Count == 0 || (m.hopGoal - aim).sqrMagnitude > 16f)
@@ -506,6 +533,7 @@ public partial class DotMapWalkers
         if (l < 0.01f) return;
         var to = l <= step ? aim : m.pos + d / l * step;
         if (wetMap != null && WetOnly(to)) { to = Around(m.pos, d / l, Mathf.Min(step, l)); if (to == m.pos) return; }   // never into the water: round it if it can
+        if (OnCastleWall(to) && !OnCastleWall(m.pos)) { to = Around(m.pos, d / l, Mathf.Min(step, l)); if (to == m.pos || OnCastleWall(to)) return; }   // nor onto the castle's ground while it stands
         if (m.band != null && m.band.target != null && m.band.target.kind != DotMapVillage.Kind.Castle && !CastleFallen())
         { float dn = CastleGap(to); if (dn < 30f && dn < CastleGap(m.pos)) return; }   // never toward the castle (user choice: not near it unless it is the target)
         m.pos = to; if (Mathf.Abs(d.x) > 0.01f) m.left = d.x < 0; m.anim += step / 2f;
@@ -766,6 +794,7 @@ public partial class DotMapWalkers
             float r = Mathf.Max(8f, v.radius * Random.Range(0.5f, 0.9f));
             var q = new Vector2(Mathf.Round(v.centre.x + Mathf.Cos(a) * r), Mathf.Round(v.centre.y + Mathf.Sin(a) * r));
             if (wet(q) && (wetMap == null || WetOnly(q))) continue;
+            if (OnCastleWall(q)) continue;   // (the castle's last stand: round it, not on its walls)
             if (v.kind != DotMapVillage.Kind.Castle && !CastleFallen() && CastleGap(q) < 30f) continue;
             return q;
         }
@@ -863,7 +892,7 @@ public partial class DotMapWalkers
             dmg.ruin = true; dmg.place = v; dmg.repairLeft = dmg.repairTotal = RepairHours(dmg);
         }
         // the land around it is a ruin now: the people keep away
-        ruinAreas.Add(new Vector3(v.centre.x, v.centre.y, Mathf.Max(25f, v.radius + 15f)));
+        ruinAreas.Add(new Vector3(v.centre.x, v.centre.y, Mathf.Max(25f, v.radius + 15f))); standDirty = true;
         ClearPaths();
         // its survivors move: to the castle, an old manor or an inn, whichever is nearest along the roads
         var refuges = Refuges(v);
@@ -1269,7 +1298,7 @@ public partial class DotMapWalkers
         foreach (var dm in damages) { if (dm.stain != null) Destroy(dm.stain); if (dm.fire != null) Destroy(dm.fire); }
         damages.Clear();
         foreach (var p in Places()) if (!IsBasePlace(p)) { p.ruined = false; foreach (var b in p.buildings) if (b != null) { b.group = GroupOf0(b); SetMended(b, false); } }
-        ruinAreas.Clear(); if (ruinDoors.Count > 0) ruinAreas.Add(new Vector3(ruinCentre.x, ruinCentre.y, ruinRadius));
+        ruinAreas.Clear(); standDirty = true; if (ruinDoors.Count > 0) ruinAreas.Add(new Vector3(ruinCentre.x, ruinCentre.y, ruinRadius));
         lost = int.Parse(head[1]);
         var places = Places();
         var ruins = Ruins();
@@ -1284,7 +1313,7 @@ public partial class DotMapWalkers
                         p.ruined = true;
                         foreach (var b in p.buildings) if (b != null && b.kind == "building" && b.group != "mine") b.group = "ruin";
                         var ra = new Vector3(p.centre.x, p.centre.y, Mathf.Max(25f, p.radius + 15f));
-                        if (!ruinAreas.Exists(a => (a - ra).sqrMagnitude < 0.01f)) ruinAreas.Add(ra);
+                        if (!ruinAreas.Exists(a => (a - ra).sqrMagnitude < 0.01f)) { ruinAreas.Add(ra); standDirty = true; }
                     }
             ClearPaths();
         }

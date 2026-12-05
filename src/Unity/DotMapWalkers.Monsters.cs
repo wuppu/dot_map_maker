@@ -17,13 +17,39 @@ public partial class DotMapWalkers
     Vector2 ruinCentre; float ruinRadius;   // the ruined village: the middle of its buildings' feet, out past the last one
     // every ruin on the map (x, y, radius): the generator's and the villages that fell to the monsters (DotMapWalkers.Raid)
     readonly List<Vector3> ruinAreas = new List<Vector3>();
-    bool InRuin(Vector2 p) { foreach (var a in ruinAreas) if ((p - new Vector2(a.x, a.y)).sqrMagnitude < a.z * a.z) return true; return false; }
+    // in a ruin's circle and not a standing place's: where a ruin's circle reaches into a standing village (or the castle's
+    // ground) the ground is the place nearer by their sizes (a shop of a standing village counted as in its neighbour's
+    // ruin: its keeper "worked in a ruin", its people lived "in a ruin", nobody traded or fished there)
+    bool InRuin(Vector2 p)
+    {
+        if (ruinAreas.Count == 0) return false;
+        if (standDirty) BuildStandAreas();
+        foreach (var a in ruinAreas)
+        {
+            float d2 = (p - new Vector2(a.x, a.y)).sqrMagnitude; if (d2 >= a.z * a.z) continue;
+            float mine = Mathf.Sqrt(d2) / a.z; bool theirs = false;
+            foreach (var s in standAreas)
+            {
+                float e2 = (p - new Vector2(s.x, s.y)).sqrMagnitude; if (e2 >= s.z * s.z) continue;
+                if (Mathf.Sqrt(e2) / s.z < mine) { theirs = true; break; }
+            }
+            if (!theirs) return true;
+        }
+        return false;
+    }
+    // the standing places (centre, the same reach a fallen one's ruin takes), found again whenever the ruins change
+    readonly List<Vector3> standAreas = new List<Vector3>(); bool standDirty = true;
+    void BuildStandAreas()
+    {
+        standDirty = false; standAreas.Clear();
+        foreach (var pl in Places()) if (pl.kind != DotMapVillage.Kind.Mine && Standing(pl)) standAreas.Add(new Vector3(pl.centre.x, pl.centre.y, Mathf.Max(25f, pl.radius + 15f)));
+    }
 
     void FindRuins(List<DotMapObject> objs)
     {
         ruinDoors.Clear(); Vector2 sum = Vector2.zero;
         foreach (var o in objs) if (o.kind == "building" && o.group == "ruin") { ruinDoors.Add(o.foot + new Vector2(0, -1)); sum += o.foot; }
-        ruinAreas.Clear();
+        ruinAreas.Clear(); standDirty = true;
         if (ruinDoors.Count == 0) return;
         ruinCentre = sum / ruinDoors.Count; float far = 0;
         foreach (var d in ruinDoors) far = Mathf.Max(far, Vector2.Distance(d, ruinCentre));
@@ -146,6 +172,7 @@ public partial class DotMapWalkers
             var p = new Vector2(Mathf.Round(m.area.x + r.x), Mathf.Round(m.area.y + r.y));
             if (Mathf.Abs(p.x) > mapW / 2f - 6f || Mathf.Abs(p.y) > mapH / 2f - 6f) continue;   // not at the map's edge
             if ((p - m.pos).sqrMagnitude < 9f || wet(p) || Covered(p) || !DryLine(m.pos, p)) continue;
+            if (!InRuin(p)) continue;   // (not the part of its circle a standing village next to it holds)
             bool byCastle = false; if (!CastleFallen()) foreach (var c in castleRects) if (p.x > c.x - 30 && p.x < c.z + 30 && p.y > c.y - 30 && p.y < c.w + 30) byCastle = true;
             if (byCastle) continue;   // (never by the castle: a ruin next to it is roamed only on its far side)
             m.target = p; m.state = MState.Moving; return;

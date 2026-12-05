@@ -156,7 +156,7 @@ public partial class DotMapWalkers
         foreach (var b in p.buildings) if (b != null) { b.group = GroupOf0(b); SetMended(b, true); }   // (whole while the land comes back; Defeat clears it)
         var r = Ruins(); if (r != null) r.Restore(vn);   // the ruin draws back over the day
         var area = AreaOf(p);
-        ruinAreas.RemoveAll(a => (a - area).sqrMagnitude < 1f);
+        ruinAreas.RemoveAll(a => (a - area).sqrMagnitude < 1f); standDirty = true;
         ClearPaths();
         // the monsters that rose from its dead are its people again
         foreach (var m in monsterList)

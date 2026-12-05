@@ -68,6 +68,8 @@ public partial class DotMapWalkers : MonoBehaviour
         foreach (var o in objects)
             if (o.spriteName != null && o.spriteName.StartsWith("buildings/castle_", System.StringComparison.Ordinal))
             { var lp = (Vector2)o.transform.localPosition; castleRects.Add(new Vector4(lp.x - 1, lp.y - 1, lp.x + o.boxSize.x + 1, lp.y + o.boxSize.y + 1)); }
+        castleBox = new Vector4(float.MaxValue, float.MaxValue, float.MinValue, float.MinValue);   // (both pieces and the ground between them: one block for the monsters)
+        foreach (var c in castleRects) castleBox = new Vector4(Mathf.Min(castleBox.x, c.x), Mathf.Min(castleBox.y, c.y), Mathf.Max(castleBox.z, c.z), Mathf.Max(castleBox.w, c.w));
         Color32[] wp = waterMask != null && waterMask.isReadable ? waterMask.GetPixels32() : null; int ww = waterMask != null ? waterMask.width : 0, wh = waterMask != null ? waterMask.height : 0;
         var objs = new List<DotMapObject>(objects); objs.Sort((a, b) => a.order.CompareTo(b.order));
         var objPos = new Vector2[objs.Count]; for (int i = 0; i < objs.Count; i++) objPos[i] = objs[i].transform.localPosition;
@@ -157,7 +159,7 @@ public partial class DotMapWalkers : MonoBehaviour
     // the water mask (red = open water), kept for the whole walk: nobody ever crosses water except on a bridge
     // (one flag per map pixel: the mask itself is the 1x map, 2 px per map pixel, about 50 MB as colours on a 4x map)
     bool[] wetMap; int mapW = 440, mapH = 450;
-    readonly List<Vector4> castleRects = new List<Vector4>();   // x0, y0, x1, y1 (local): no walking there, like water
+    readonly List<Vector4> castleRects = new List<Vector4>(); Vector4 castleBox;   // x0, y0, x1, y1 (local): no walking there, like water
     bool wet(Vector2 p)
     {
         foreach (var c in castleRects) if (p.x >= c.x && p.x <= c.z && p.y >= c.y && p.y <= c.w) return true;
@@ -1319,8 +1321,10 @@ public partial class DotMapWalkers : MonoBehaviour
             if (bu < 0) { Unreachable(w, goal, to); return; }   // not connected by road
             Add(w, nodes[bu], (byte)(edges[ea][2] == 1 ? 1 : 0));
             int mark = w.route.Count; var prev = From(bu).prev;
-            for (int n = bv; n != bu && n >= 0; n = prev[n]) w.route.Insert(mark, nodes[n]);   // nodes after bu, in order
-            for (int k = mark; k < w.route.Count; k++) w.bridge.Add(BridgeBetween(w.route[k - 1], w.route[k]));
+            routeIdx.Clear(); for (int n = bv; n != bu && n >= 0; n = prev[n]) routeIdx.Add(n);   // nodes after bu, last first
+            // (by the nodes' own indices: looking each one up by its place scanned every node twice per step, about 0.5 s on a
+            // 2x map when a fight's 190 fighters set off home in one tick)
+            for (int k = routeIdx.Count - 1, from = bu; k >= 0; from = routeIdx[k], k--) { w.route.Add(nodes[routeIdx[k]]); w.bridge.Add(EdgeBridge(from, routeIdx[k])); }
             Add(w, pb, (byte)(edges[eb][2] == 1 ? 1 : 0));
         }
         Add(w, to, 0);
@@ -1370,13 +1374,8 @@ public partial class DotMapWalkers : MonoBehaviour
         if ((w.route[w.route.Count - 1] - p).sqrMagnitude < 0.01f) return;
         w.route.Add(p); w.bridge.Add(bridge);
     }
-    byte BridgeBetween(Vector2 a, Vector2 b)
-    {
-        int na = FindNode(a), nb = FindNode(b); if (na < 0 || nb < 0) return 0;
-        foreach (int e in adj[na]) if (Other(e, na) == nb) return (byte)(edges[e][2] == 1 ? 1 : 0);
-        return 0;
-    }
-    int FindNode(Vector2 p) { for (int i = 0; i < nodes.Count; i++) if ((nodes[i] - p).sqrMagnitude < 0.25f) return i; return -1; }   // look only (Node() adds)
+    readonly List<int> routeIdx = new List<int>();
+    byte EdgeBridge(int na, int nb) { foreach (int e in adj[na]) if (Other(e, na) == nb) return (byte)(edges[e][2] == 1 ? 1 : 0); return 0; }
     void Begin(Walker w)
     {
         w.state = State.Walking; w.seg = 0; w.segDist = 0; w.restAt = -1; w.inMine = false; HideTool(w);
