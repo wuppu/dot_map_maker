@@ -176,6 +176,7 @@ public partial class DotMapWalkers : MonoBehaviour
     // (wp: the water mask's pixels, null without one; runs on a worker thread: no Unity calls)
     void LinkPieces(Color32[] wp, int ww, int wh)
     {
+        lock (dryMemo) dryMemo.Clear();   // (a new map: new roads and water)
         wetMap = null; mapW = 440; mapH = 450;
         if (wp != null)
         {
@@ -309,7 +310,16 @@ public partial class DotMapWalkers : MonoBehaviour
     // the nearest road point reachable from p in a straight line over land (a house by the river must not step onto
     // the far bank's road): the nearest one if that walk is dry, else the next nearest that is; -1 when none is
     readonly List<KeyValuePair<float, int>> nearCand = new List<KeyValuePair<float, int>>();
+    // the answers kept per point (doors, work places and spots are asked about again and again: the first morning of a 2x
+    // map asked every work building's for every house, 3-5 s in one frame); the roads and the water never change on a map
+    readonly Dictionary<Vector2, (int edge, float t, Vector2 at)> dryMemo = new Dictionary<Vector2, (int, float, Vector2)>();
     void NearestDry(Vector2 p, out int edge, out float t, out Vector2 at)
+    {
+        lock (dryMemo) if (dryMemo.TryGetValue(p, out var m)) { edge = m.edge; t = m.t; at = m.at; return; }
+        NearestDryWork(p, out edge, out t, out at);
+        lock (dryMemo) { if (dryMemo.Count > 50000) dryMemo.Clear(); dryMemo[p] = (edge, t, at); }
+    }
+    void NearestDryWork(Vector2 p, out int edge, out float t, out Vector2 at)
     {
         Nearest(p, out edge, out t, out at, out _);
         if (edge < 0 || DryLine(p, at)) return;

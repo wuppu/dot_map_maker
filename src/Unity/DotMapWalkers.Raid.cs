@@ -148,13 +148,6 @@ public partial class DotMapWalkers
         if (target.kind == DotMapVillage.Kind.Castle) BeginFight(band);   // (the last stand: all out at once, user choice)
         return true;
     }
-    // how far a ruin's band has to go to the nearest village still standing (straight)
-    float NearestVillageWay(Vector3 area)
-    {
-        float best = float.MaxValue; var home = new Vector2(area.x, area.y);
-        foreach (var p in Places()) if (p.kind == DotMapVillage.Kind.Village && p.HouseCount > 0 && Standing(p)) best = Mathf.Min(best, Vector2.Distance(home, p.centre));
-        return best == float.MaxValue ? 0f : best;
-    }
     bool NightNow() { if (atmosphere == null) return false; float h = atmosphere.SunHour; return h >= DotMapAtmosphere.ModelSunset || h < DotMapAtmosphere.ModelSunrise; }
 
     // over dry land on a 4 px grid (8 ways, A* with a heap), never near the castle unless it is the target, going round
@@ -320,7 +313,7 @@ public partial class DotMapWalkers
     {
         if (bands.Count == 0) { BuryMonsters(); return; }
         float hours = dt * HoursPerSecond() / Mathf.Max(0.01f, Pace());
-        bandsTick.Clear(); bandsTick.AddRange(bands); foreach (var b in bandsTick) BandTick(b, dt, hours);
+        bandsTick.Clear(); bandsTick.AddRange(bands); fightTargets.Clear(); foreach (var b in bandsTick) BandTick(b, dt, hours);
         BuryMonsters();
     }
     void BandTick(Band b, float dt, float hours)
@@ -574,12 +567,25 @@ public partial class DotMapWalkers
     void FightTick(Band b, List<Monster> band, float dt, List<Monster> foesOfPeople = null)
     {
         var people = foesOfPeople ?? band;   // (whom the fighters go for: the last stand also those still on their way)
-        int vn = VillageNumberOf(b.target);
+        // several bands at one place (each ruin raids on its own, so two or more can come the same night; at the castle's
+        // last stand every one left): its fighters move and strike once a tick, against all of them, not once per band
+        // (they stepped and struck once for each band, and each band's tick sought foes for all of them: 9 bands at the
+        // castle took 100-140 ms a tick on a 2x map)
+        bool lead = fightTargets.Add(b.target), several = false;
+        foreach (var o in bands) if (o != b && o.target == b.target && o.phase == RaidPhase.Fight) several = true;
+        if (several)
+        {
+            bool castle = b.target.kind == DotMapVillage.Kind.Castle;
+            people = peopleTmp; people.Clear();
+            foreach (var o in bands)
+                if (o.target == b.target && o.phase == RaidPhase.Fight)
+                    foreach (var m in o.members) if (m.state == MState.Raid && !m.linger && m.delay <= 0 && (castle ? m.go.activeSelf : m.arrived)) people.Add(m);
+        }
         var fighters = fightersTmp; fighters.Clear(); foreach (var w in walkers) if (w.fighting && LivesIn(w, b.target)) fighters.Add(w);
         var killed = killedTmp; killed.Clear();
         float sp = speed * 1.3f * dt, msp = monsterSpeed * 1.3f * dt;
         // the people: the monster that took them, else the nearest; a blow a second when close
-        foreach (var w in fighters)
+        if (lead) foreach (var w in fighters)
         {
             if (w.outIn > 0)   // not out yet (or still taking it in)
             {
@@ -590,8 +596,8 @@ public partial class DotMapWalkers
             Monster foe = null; float best = float.MaxValue;
             foreach (var m in people) if (m.state == MState.Raid && !m.linger && m.foe == w) { foe = m; break; }
             // else a monster nobody fights yet (they spread over the band instead of all on one), else the nearest
-            if (foe == null) foreach (var m in people) { if (m.state != MState.Raid || m.linger || m.foe != null || !DryLine(w.pos, m.pos)) continue; float d = (m.pos - w.pos).sqrMagnitude; if (d < best) { best = d; foe = m; } }
-            if (foe == null) foreach (var m in people) { if (m.state != MState.Raid || m.linger || !DryLine(w.pos, m.pos)) continue; float d = (m.pos - w.pos).sqrMagnitude; if (d < best) { best = d; foe = m; } }   // (across dry ground only: never stuck at the water)
+            if (foe == null) foe = NearestDryFoe(w, people, true);
+            if (foe == null) foe = NearestDryFoe(w, people, false);   // (across dry ground only: never stuck at the water)
             if (foe == null) foreach (var m in band) { if (m.state != MState.Raid || m.linger) continue; float d = (m.pos - w.pos).sqrMagnitude; if (d < best) { best = d; foe = m; } }
             if (foe == null) { Place(w, w.pos, false, 0); continue; }
             var d2 = foe.pos - w.pos; float l = d2.magnitude;
@@ -648,7 +654,7 @@ public partial class DotMapWalkers
             if (m.burn >= 4f) { SetFire(m.bld); m.bld = null; m.burn = 0; }
         }
         foreach (var w in killed) Kill(w);
-        Spread(fighters, band);
+        if (lead) Spread(fighters, several ? people : band);
         int alive = 0; foreach (var w in walkers) if (w.fighting && LivesIn(w, b.target)) alive++;
         if (alive == 0) Defeat(b);
         // nothing left either side can reach (the last buildings and their fighters over the water from every monster):
@@ -669,6 +675,21 @@ public partial class DotMapWalkers
             bool any = !b.anyFell; foreach (var m in b.members) if (m.state == MState.Raid && !m.linger && (m.arrived || (castleFight && (m.go.activeSelf || m.delay > 0)))) any = true;
             if (!any) { EndBand(b); foreach (var m in b.members) if (m.state == MState.Raid) m.fadeDelay = -1f; }
         }
+    }
+    // the nearest monster across dry ground (free only: one nobody fights yet), as a scan for the smallest distance with a
+    // dry line would find it (ties: the earlier in the list), testing the lines nearest first and stopping at the first dry
+    readonly List<KeyValuePair<float, int>> foeCand = new List<KeyValuePair<float, int>>();
+    Monster NearestDryFoe(Walker w, List<Monster> people, bool freeOnly)
+    {
+        foeCand.Clear();
+        for (int i = 0; i < people.Count; i++)
+        {
+            var m = people[i]; if (m.state != MState.Raid || m.linger || (freeOnly && m.foe != null)) continue;
+            foeCand.Add(new KeyValuePair<float, int>((m.pos - w.pos).sqrMagnitude, i));
+        }
+        foeCand.Sort((x, y) => x.Key != y.Key ? x.Key.CompareTo(y.Key) : x.Value.CompareTo(y.Value));
+        foreach (var c in foeCand) if (DryLine(w.pos, people[c.Value].pos)) return people[c.Value];
+        return null;
     }
     // every monster of the band there and idle (no foe, no building it can reach), none still to come, and no fighter out
     // with a straight dry way to one of them
@@ -692,6 +713,7 @@ public partial class DotMapWalkers
     // (the per-tick lists, kept and reused: no garbage for the collector to sweep every frame of a raid)
     readonly List<Band> bandsTick = new List<Band>(); readonly List<Monster> arrivedTmp = new List<Monster>();
     readonly List<Walker> fightersTmp = new List<Walker>(), killedTmp = new List<Walker>(); readonly HashSet<Walker> takenTmp = new HashSet<Walker>();
+    readonly List<Monster> peopleTmp = new List<Monster>(); readonly HashSet<DotMapVillage> fightTargets = new HashSet<DotMapVillage>();
     readonly List<Vector2> spreadPos = new List<Vector2>(); readonly List<object> spreadWho = new List<object>();
     // the fight spreads out (user choice: not one heap): anyone closer than 3 px to someone who is not its foe steps
     // half a pixel away from them, never into the water
@@ -1034,6 +1056,9 @@ public partial class DotMapWalkers
                 if (day && !UnderAttack(d.house)) { Destroy(d.fire); d.fire = null; if (d.ruin && d.stain != null) { Destroy(d.stain); d.stain = null; } }   // (a fallen village's: a ruin by morning, no burn stain on it)
                 else foreach (Transform f in d.fire.transform) { var r = f.GetComponent<SpriteRenderer>(); if (r != null && r.sharedMaterial != fireGlowMat && flameFrames != null) r.sprite = flameFrames[(int)(Time.time * 6 + f.GetSiblingIndex()) % 3]; }
             }
+            // a building burnt in an earlier raid its village held (no fire now, its stain waiting to be mended) whose village
+            // fell since: a ruin like the rest once it grows light, no burn stain on it (it was never set alight again)
+            if (d.fire == null && d.ruin && d.stain != null && RuinBegun(d)) { Destroy(d.stain); d.stain = null; }
             if (d.worker != null && (d.worker.go == null || d.worker.job != d)) d.worker = null;   // (its repairer died or moved on)
             if (d.repairLeft <= 0 || !day) continue;   // (the raid not over yet; mending by daylight)
             // its own people mend a stained house (all day long); a repairer the rest, while it is there at work
@@ -1093,10 +1118,10 @@ public partial class DotMapWalkers
     void FlashTick() { for (int i = flashes.Count - 1; i >= 0; i--) if (Time.time >= flashes[i].until) { if (flashes[i].g != null) Destroy(flashes[i].g); flashes.RemoveAt(i); } }
 
     // a night begins: each band raids (raidChance, every night by default)
-    // once it is fully dark (user choice) each band that goes tonight gets its own hour: the first within half an hour,
-    // the next `raidGap` after the one before (user choice: not all at once, at intervals); none starts after `lastRaid`
-    // (light hours), so a fight has the night to be fought out
-    [Tooltip("습격 사이의 간격 (게임 시간, 최소~최대)")] public Vector2 raidGap = new Vector2(0.7f, 1.5f);
+    // once it is fully dark (user choice) each band that goes tonight picks its own hour on its own, anywhere before
+    // `lastRaid` (light hours), so a fight has the night to be fought out (user choice: each ruin for itself; the bands
+    // used to go one after another, the farthest first, 0.7-1.5 h apart, and with many ruins the near ones never came
+    // before lastRaid)
     [Tooltip("이 시각(빛의 시간) 뒤에는 습격을 새로 시작하지 않아요")] public float lastRaid = 2f;
     class Pending { public Vector3 area; public float hours; }
     readonly List<Pending> pending = new List<Pending>();
@@ -1111,12 +1136,8 @@ public partial class DotMapWalkers
             rolledTonight = true;
             if (!late)
             {
-                var groups = MonsterGroups();
-                for (int i = groups.Count - 1; i > 0; i--) { int j = Random.Range(0, i + 1); var t = groups[i]; groups[i] = groups[j]; groups[j] = t; }
-                // (the bands with the longest way to a village set out first, so a far village is reached with the night still young; user: far villages are raided too)
-                groups.Sort((x, y) => NearestVillageWay(y[0].area).CompareTo(NearestVillageWay(x[0].area)));
-                float at = Random.Range(0f, 0.5f);
-                foreach (var g in groups) if (g.Count > 0 && Random.value < raidChance) { pending.Add(new Pending { area = g[0].area, hours = at }); at += Random.Range(raidGap.x, raidGap.y); }
+                float window = Mathf.Max(0.5f, Mathf.Repeat(lastRaid - h, 24f) - 0.25f);   // (the time left before lastRaid)
+                foreach (var g in MonsterGroups()) if (g.Count > 0 && Random.value < raidChance) pending.Add(new Pending { area = g[0].area, hours = Random.Range(0f, window) });
             }
         }
         for (int i = pending.Count - 1; i >= 0; i--)

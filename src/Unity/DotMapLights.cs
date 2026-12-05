@@ -184,6 +184,14 @@ public class DotMapLights : MonoBehaviour
         for (int k = 0; k < keep; k++) stayLit.Add(plain[k].order);
     }
     int nightCursor; int pendX0 = int.MaxValue, pendY0 = int.MaxValue, pendX1 = int.MinValue, pendY1 = int.MinValue, pendR;
+    // groups of houses switched on or off, each redone by a local pass of its own (x0, y0, x1, y1, reach)
+    readonly List<int[]> pendList = new List<int[]>();
+    void FlushPend()
+    {
+        if (pendX0 < pendX1) pendList.Add(new[] { pendX0, pendY0, pendX1, pendY1, pendR });
+        pendX0 = pendY0 = int.MaxValue; pendX1 = pendY1 = int.MinValue; pendR = 0;
+    }
+    [Tooltip("밤에 한 번 계산할 때 불을 바꾸는 집 무리 수 (무리마다 서로 48 px 안의 집 8채까지)")] [Range(1, 16)] public int nightGroups = 4;
     static int Reach(double[] e)
     {
         if (e[0] < 0.5) return (int)DotMapMaker.LightLen + 2 + (e[6] > 0.5 ? 48 : 16);
@@ -265,19 +273,35 @@ public class DotMapLights : MonoBehaviour
             foreach (var s in houses) { bool want = WantsDark(s, h); if (want != dark.Contains(s.order)) SetLit(s, !want); }
             return;
         }
-        // one house per pass, and with it any other waiting to change close by (within 48 px: one window of work covers
-        // them all; user: fewer passes, the lights change the same, only a few at a time)
-        int fx0 = 0, fy0 = 0, fx1 = 0, fy1 = 0, got = 0;
-        for (int n = 0; n < houses.Count && got < 4; n++)
+        // up to `nightGroups` groups of houses per pass, each up to 8 houses within 48 px of one another, each group its
+        // own local pass (one window of work covers a group; a group far from another costs no work in between). One group
+        // a pass fell hours of game time behind on 2x maps when many people came and went (8 houses a second at most).
+        int ng = 0; var gb = new int[Mathf.Max(1, nightGroups) * 6];   // per group x0, y0, x1, y1, reach, count
+        for (int n = 0; n < houses.Count; n++)
         {
-            var s = houses[nightCursor]; nightCursor = (nightCursor + 1) % houses.Count;
+            var s = houses[nightCursor];
             bool want = WantsDark(s, h);
-            if (want == dark.Contains(s.order)) continue;
-            if (!Box(s, out int bx, out int by)) { if (got == 0) { SetLit(s, !want); return; } continue; }
-            if (got == 0) { fx0 = bx; fy0 = by; fx1 = bx + s.w; fy1 = by + s.h; }
-            else if (bx > fx1 + 48 || by > fy1 + 48 || bx + s.w < fx0 - 48 || by + s.h < fy0 - 48) continue;   // (far off: a later pass)
-            SetLit(s, !want); got++;
+            if (want == dark.Contains(s.order)) { nightCursor = (nightCursor + 1) % houses.Count; continue; }
+            if (!Box(s, out int bx, out int by)) { SetLit(s, !want); nightCursor = (nightCursor + 1) % houses.Count; continue; }   // (hidden: a full pass)
+            int gi = -1;
+            for (int k = 0; k < ng; k++)
+            {
+                int o = k * 6;
+                if (gb[o + 5] >= 8 || bx > gb[o + 2] + 48 || by > gb[o + 3] + 48 || bx + s.w < gb[o] - 48 || by + s.h < gb[o + 1] - 48) continue;
+                gi = k; break;
+            }
+            if (gi < 0)
+            {
+                if (ng == Mathf.Max(1, nightGroups)) break;   // (the rest: the next pass, from this house on)
+                gi = ng++; int o = gi * 6; gb[o] = bx; gb[o + 1] = by; gb[o + 2] = bx + s.w; gb[o + 3] = by + s.h; gb[o + 4] = 0; gb[o + 5] = 0;
+            }
+            nightCursor = (nightCursor + 1) % houses.Count;
+            int q = gi * 6;
+            gb[q] = Mathf.Min(gb[q], bx); gb[q + 1] = Mathf.Min(gb[q + 1], by); gb[q + 2] = Mathf.Max(gb[q + 2], bx + s.w); gb[q + 3] = Mathf.Max(gb[q + 3], by + s.h);
+            gb[q + 4] = Mathf.Max(gb[q + 4], Reach(s)); gb[q + 5]++;
+            dark.Remove(s.order); if (want) dark.Add(s.order); dirty = true;
         }
+        for (int k = 0; k < ng; k++) { int o = k * 6; pendList.Add(new[] { gb[o], gb[o + 1], gb[o + 2], gb[o + 3], gb[o + 4] }); }
     }
 
     void LateUpdate()
@@ -500,13 +524,23 @@ public class DotMapLights : MonoBehaviour
                 if (on) { x0 = Mathf.Min(x0, bx); y0 = Mathf.Min(y0, by); x1 = Mathf.Max(x1, bx + s.w); y1 = Mathf.Max(y1, by + s.h); }
                 s.boxOn = on; s.boxX = bx; s.boxY = by; any = true;
             }
-            int rIn = x0 < x1 ? int.MaxValue : 0;   // (something moved: every light it may shade)
-            if (pendX0 < pendX1) { x0 = Mathf.Min(x0, pendX0); y0 = Mathf.Min(y0, pendY0); x1 = Mathf.Max(x1, pendX1); y1 = Mathf.Max(y1, pendY1); any = true; rIn = Mathf.Max(rIn, pendR); }   // houses switched on or off: their own lights
-            done = !any || Local(x0, y0, x1, y1, rIn);
+            // what moved first (it may change the occluders the others read), then each group of houses switched on or
+            // off, with their own lights' reach; together most of the map: the full pass
+            FlushPend();
+            int R = (int)DotMapMaker.LightLen + 2 + 48; long area = 0;
+            if (x0 < x1) area += (long)(x1 - x0 + 4 * R + 8) * (y1 - y0 + 4 * R + 8);
+            foreach (var p in pendList) { int r = Mathf.Min(R, p[4]) + R + 4; area += (long)(p[2] - p[0] + 2 * r) * (p[3] - p[1] + 2 * r); any = true; }
+            done = true;
+            if (area > (long)W * H / 3) done = false;
+            else
+            {
+                if (x0 < x1) done = Local(x0, y0, x1, y1, int.MaxValue);
+                foreach (var p in pendList) { if (!done) break; done = Local(p[0], p[1], p[2], p[3], p[4]); }
+            }
             LastWasLocal = done;
         }
         if (!done) Full();
-        extraMoved = false; pendX0 = pendY0 = int.MaxValue; pendX1 = pendY1 = int.MinValue; pendR = 0;
+        extraMoved = false; pendX0 = pendY0 = int.MaxValue; pendX1 = pendY1 = int.MinValue; pendR = 0; pendList.Clear();
         if (atmosphere != null && fullJob == null) { atmosphere.lightMap = LightMap; atmosphere.Apply(); }
         dirty = false; lastTime = Time.realtimeSinceStartup; Recomputes++;
         LastMs = (float)t0.Elapsed.TotalMilliseconds;
