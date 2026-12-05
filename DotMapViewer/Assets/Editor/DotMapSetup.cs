@@ -66,6 +66,7 @@ static class DotMapSetup
         var cam = camGo.AddComponent<Camera>();
         cam.orthographic = true; cam.orthographicSize = 225;
         cam.clearFlags = CameraClearFlags.SolidColor; cam.backgroundColor = new Color(0.08f, 0.09f, 0.11f);
+        cam.allowHDR = false; cam.allowMSAA = false;   // pixel art: neither is needed (DotMapPixelCamera)
         camGo.transform.position = new Vector3(0, 0, -10);
         camGo.AddComponent<DotMapPixelCamera>();   // draw at map resolution, then scale up (lighter on PC and mobile)
         var viewer = new GameObject("MapViewer");

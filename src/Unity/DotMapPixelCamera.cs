@@ -26,7 +26,16 @@ public class DotMapPixelCamera : MonoBehaviour
     /// <summary>Pixels the shaders run for each frame (the RenderTexture's, or the screen's when inactive).</summary>
     public int ShadedPixels => active && rt != null ? rt.width * rt.height : Screen.width * Screen.height;
 
-    void OnEnable() { cam = GetComponent<Camera>(); }
+    // Pixel art needs neither HDR nor MSAA: every sprite pixel is opaque or discarded, nothing goes past 1. With the scene
+    // camera's HDR on (and the PC's Ultra quality giving MSAA 2x) each frame went through a 16-bit multisampled target and
+    // a resolve: measured on PC (Arc 130V, 1600x1000) 1.9 -> 1.3 ms GPU a clear frame, 4.6 -> 3.8 in rain; the picture
+    // the same but for 1/255 on 0.5 % of the pixels (the HDR target's rounding). Play mode only (no scene change in the
+    // Editor).
+    void OnEnable()
+    {
+        cam = GetComponent<Camera>();
+        if (Application.isPlaying && cam != null) { cam.allowHDR = false; cam.allowMSAA = false; }
+    }
 
     void OnDisable()
     {

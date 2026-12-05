@@ -134,8 +134,53 @@ public class DotMapAtmosphere : MonoBehaviour
     }
 
     void OnValidate() { if (!Application.isPlaying) curSet = false; }   // in Play, an Inspector change blends like any other
-    void OnDisable() { Shader.SetGlobalFloat("_DM_On", 0); }
-    void OnDestroy() { FreeSoft(); }
+    void OnDisable() { Shader.SetGlobalFloat("_DM_On", 0); if (weatherQuad != null) weatherQuad.enabled = false; }
+    void OnDestroy() { FreeSoft(); FreeWeather(); }
+
+    // The rain and the falling snow are drawn once over the whole map (DotMap/Weather on a quad above every object and
+    // walker, sortingOrder WeatherOrder) instead of in each layer's fragment (DotMap/Atmosphere keeps only a wet leaf's
+    // glint): a map pixel under a tree paid for them in the terrain, the roads, the outline and each tree over it.
+    // The quad is on only while it rains or snows. Measured in batch (seed 404, 1600x1000, the whole map in view):
+    // see CLAUDE.md (pixel camera).
+    public const int WeatherOrder = 32767;
+    MeshRenderer weatherQuad; Material weatherMat; Mesh weatherMesh; Vector2 weatherFor;
+    void FreeWeather()
+    {
+        if (weatherQuad != null) { var go = weatherQuad.gameObject; weatherQuad = null; if (Application.isPlaying) Destroy(go); else DestroyImmediate(go); }
+        if (weatherMat != null) { DestroyImmediate(weatherMat); weatherMat = null; }
+        if (weatherMesh != null) { DestroyImmediate(weatherMesh); weatherMesh = null; }
+    }
+    void UpdateWeather(bool on)
+    {
+        if (on && weatherMat == null)
+        {
+            var sh = Shader.Find("DotMap/Weather");
+            if (sh != null) weatherMat = new Material(sh) { hideFlags = HideFlags.DontSave, name = "DotMap weather" }; else on = false;
+        }
+        if (!on) { if (weatherQuad != null) weatherQuad.enabled = false; return; }
+        if (weatherQuad == null)
+        {
+            var go = new GameObject("Weather") { hideFlags = HideFlags.DontSave };
+            go.transform.SetParent(transform, false);
+            weatherMesh = new Mesh { name = "DotMap weather", hideFlags = HideFlags.DontSave };
+            go.AddComponent<MeshFilter>().sharedMesh = weatherMesh;
+            weatherQuad = go.AddComponent<MeshRenderer>();
+            weatherQuad.sharedMaterial = weatherMat; weatherQuad.sortingOrder = WeatherOrder;
+            weatherQuad.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; weatherQuad.receiveShadows = false;
+            weatherQuad.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off; weatherQuad.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+            weatherFor = Vector2.zero;
+        }
+        if (weatherFor != mapSize)
+        {
+            float hw = mapSize.x * 0.5f, hh = mapSize.y * 0.5f;   // the map's own rectangle round its centre (the root)
+            weatherMesh.Clear();
+            weatherMesh.vertices = new[] { new Vector3(-hw, -hh, 0), new Vector3(hw, -hh, 0), new Vector3(hw, hh, 0), new Vector3(-hw, hh, 0) };
+            weatherMesh.triangles = new[] { 0, 2, 1, 0, 3, 2 };
+            weatherMesh.bounds = new Bounds(Vector3.zero, new Vector3(mapSize.x, mapSize.y, 1));
+            weatherFor = mapSize;
+        }
+        weatherQuad.enabled = true;
+    }
 
     // Soft lights (user choice, a test: light and shadow may break the pixel rules): the light map stays as it is made
     // (stepped, the same as the generator's), and DotMap/LightSoft blurs it into softLights whenever it changes
@@ -210,6 +255,7 @@ public class DotMapAtmosphere : MonoBehaviour
         if (waterMask != null) Shader.SetGlobalTexture("_DM_Water", waterMask);
         if (lightMap != null) Shader.SetGlobalTexture("_DM_Lights", lightMap);
         UpdateSoft();
+        UpdateWeather(effectsOn && isActiveAndEnabled && (cur.rain > 0 || cur.snow > 0));
         var p = transform.position;
         Shader.SetGlobalVector("_DM_Map", new Vector4(p.x, p.y, mapSize.x, mapSize.y));
         Shader.SetGlobalVector("_DM_Clouds", new Vector4(Mathf.Floor(windTime * 7f), Mathf.Floor(windTime * 2.5f), cur.shadowLevel, cur.reflect));
