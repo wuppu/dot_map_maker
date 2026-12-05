@@ -8,7 +8,8 @@ using UnityEngine;
 //            top right. After `idleSeconds` with no input the clock fades back in.
 //   Settings the gear's window, in the clock's own pixel style (the same letters, a dark plate, white text): map
 //            generation, time and weather, people, screen. A row's value cycles when tapped; numbers have - and +.
-// Two columns on a wide screen (PC, phone on its side), one on a phone held upright; whole-number scales.
+// One tab of the settings at a time, as big as the screen allows; whole-number scales. Everything here (the windows, the
+// place's plate, the raid notice, the buttons) is drawn in Unity UI (DotMapUILayer), the taps read from Input.
 public class DotMapAppUI : MonoBehaviour
 {
     public enum Phase { Clock, Explore, Settings, Places }
@@ -208,6 +209,7 @@ public class DotMapAppUI : MonoBehaviour
         float target = phase == Phase.Clock ? 1f : 0f;
         clockShown = Mathf.MoveTowards(clockShown, target, Time.unscaledDeltaTime / Mathf.Max(0.01f, fadeSeconds));
         if (clock != null) clock.alpha = clockShown * clockShown * (3f - 2f * clockShown);   // eased
+        ReadInput();   // (before the camera's turn: a tap on a window or button never moves the map)
         if (viewer != null) viewer.userCanMove = phase == Phase.Explore;
 
         ApplyLoaded();
@@ -274,11 +276,9 @@ public class DotMapAppUI : MonoBehaviour
     int WalkersCap() { return CapSteps[capIndex]; }
     void SetWalkersCap(int dir) { capIndex = Mathf.Clamp(capIndex + dir, 0, CapSteps.Length - 1); }
 
-    void OnGUI()
+    // one pass over the windows for one event: a tap (MouseDown), a key (KeyDown, the seed pad) or the drawing (Repaint)
+    void Dispatch(Ev e)
     {
-        if (!Application.isPlaying) return;
-        GUI.depth = -10;   // above the clock and the viewer: taps reach this first
-        var e = Event.current;
         int s = Mathf.Max(2, Mathf.Min(Screen.height / 270, Mathf.FloorToInt(Screen.safeArea.width * 0.92f / 120f)));
 
         if (phase == Phase.Clock)
@@ -295,7 +295,7 @@ public class DotMapAppUI : MonoBehaviour
             }
             return;
         }
-        if (e.type == EventType.MouseDown || e.type == EventType.MouseDrag || e.type == EventType.ScrollWheel || e.type == EventType.KeyDown) lastInput = Time.realtimeSinceStartup;
+        if (e.type == EventType.MouseDown || e.type == EventType.KeyDown) lastInput = Time.realtimeSinceStartup;
         // a chosen place stays marked until a tap anywhere but its plate (user choice); that tap still does its own job
         if (phase == Phase.Explore && infoPlace != null && e.type == EventType.MouseDown)
         {
@@ -311,8 +311,54 @@ public class DotMapAppUI : MonoBehaviour
         DrawMenu(s, e);
     }
 
+    // ---- Unity UI (user choice): the windows, the place's plate, the raid notice and the buttons are one list of textured
+    // boxes (DotMapUILayer, over the clock's), laid out by the same code that reads the taps. Input comes from Input in
+    // Update (a press of the first button or a touch, and the seed pad's keys), each a pass of Dispatch; LateUpdate makes
+    // the drawing pass and the layer touches the UI only when the list changed. ----
+    class Ev   // what Dispatch is handed: like an IMGUI event, for the same layout code
+    {
+        public EventType type; public Vector2 mousePosition; public KeyCode keyCode; public bool used;
+        public void Use() { type = EventType.Used; used = true; }
+    }
+    DotMapUILayer layer;
+    DotMapUILayer Layer => layer ?? (layer = new DotMapUILayer("DotMapAppUI UI", 10));
+    Color col = Color.white;   // the colour of what is added next
+    static readonly KeyCode[] PadKeys =
+    {
+        KeyCode.Alpha0, KeyCode.Alpha1, KeyCode.Alpha2, KeyCode.Alpha3, KeyCode.Alpha4, KeyCode.Alpha5, KeyCode.Alpha6, KeyCode.Alpha7, KeyCode.Alpha8, KeyCode.Alpha9,
+        KeyCode.Keypad0, KeyCode.Keypad1, KeyCode.Keypad2, KeyCode.Keypad3, KeyCode.Keypad4, KeyCode.Keypad5, KeyCode.Keypad6, KeyCode.Keypad7, KeyCode.Keypad8, KeyCode.Keypad9,
+        KeyCode.Backspace, KeyCode.Return, KeyCode.KeypadEnter, KeyCode.Escape,
+    };
+    static Vector2 MouseGui() { var m = Input.mousePosition; return new Vector2(m.x, Screen.height - m.y); }   // (GUI coordinates: y down)
+    void ReadInput()
+    {
+        if (Input.mouseScrollDelta.y != 0 && phase != Phase.Clock) lastInput = Time.realtimeSinceStartup;
+        if (Input.GetMouseButtonDown(0))
+        {
+            var e = new Ev { type = EventType.MouseDown, mousePosition = MouseGui() };
+            Dispatch(e);
+            if (e.used && viewer != null) viewer.uiPressFrame = Time.frameCount;   // the viewer leaves that press alone (no double tap)
+        }
+        if (phase == Phase.Settings && seedPad)
+            foreach (var k in PadKeys) if (Input.GetKeyDown(k)) Dispatch(new Ev { type = EventType.KeyDown, keyCode = k, mousePosition = MouseGui() });
+    }
+    void LateUpdate()
+    {
+        if (!Application.isPlaying) return;
+        var L = Layer; L.Clear(); col = Color.white;
+        Dispatch(new Ev { type = EventType.Repaint, mousePosition = MouseGui() });
+        L.Show(transform, L.cmds.Count > 0);
+    }
+    void OnDisable() { if (layer != null) layer.Hide(); }
+    void Fill(Rect r) { Layer.Add(Texture2D.whiteTexture, r, col); }
+    void Img(Rect r, Texture t) { Layer.Add(t, r, col); }
+    void Txt(string text, float x, float y, int scale)   // the clock's pixel letters, 9 sprite pixels apart
+    {
+        foreach (char c in text) { var t = clock.LetterTexture(c); if (t != null) Layer.Add(t, new Rect(x, y, t.width * scale, t.height * scale), col); x += (8 + 1) * scale; }
+    }
+
     // ---- the gear button, top right of the safe area, fading in as the clock goes ----
-    void DrawGear(int s, Event e)
+    void DrawGear(int s, Ev e)
     {
         if (phase == Phase.Settings || phase == Phase.Places) return;   // the windows have their own X
         if (gear == null) gear = MakeGear();
@@ -322,11 +368,9 @@ public class DotMapAppUI : MonoBehaviour
         if (e.type == EventType.MouseDown && gearRect.Contains(e.mousePosition)) { OpenSettings(); e.Use(); return; }
         if (e.type != EventType.Repaint) return;
         float a = 1f - (clock != null ? clock.alpha : 0f);
-        var keep = GUI.color;
-        GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.62f * a); GUI.DrawTexture(gearRect, Texture2D.whiteTexture);
-        GUI.color = new Color(1f, 1f, 1f, a);
-        GUI.DrawTexture(new Rect(gearRect.x + 3 * s, gearRect.y + 3 * s, gear.width * s, gear.height * s), gear);
-        GUI.color = keep;
+        col = new Color(0.04f, 0.05f, 0.07f, 0.62f * a); Fill(gearRect);
+        col = new Color(1f, 1f, 1f, a);
+        Img(new Rect(gearRect.x + 3 * s, gearRect.y + 3 * s, gear.width * s, gear.height * s), gear);
     }
 
     // =====================================================================================================
@@ -339,7 +383,7 @@ public class DotMapAppUI : MonoBehaviour
     int placesPage; DotMapVillage infoPlace; Rect infoRect;
     readonly List<DotMapVillage> places = new List<DotMapVillage>();
 
-    void DrawMenu(int s, Event e)
+    void DrawMenu(int s, Ev e)
     {
         if (phase != Phase.Explore) return;
         if (menuIcon == null) menuIcon = MakeIcon(new[]
@@ -352,11 +396,9 @@ public class DotMapAppUI : MonoBehaviour
         if (e.type == EventType.MouseDown && menuRect.Contains(e.mousePosition)) { OpenPlaces(); e.Use(); return; }
         if (e.type != EventType.Repaint) return;
         float a = 1f - (clock != null ? clock.alpha : 0f);
-        var keep = GUI.color;
-        GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.62f * a); GUI.DrawTexture(menuRect, Texture2D.whiteTexture);
-        GUI.color = new Color(1f, 1f, 1f, a);
-        GUI.DrawTexture(new Rect(menuRect.x + 3 * s, menuRect.y + 3 * s, menuIcon.width * s, menuIcon.height * s), menuIcon);
-        GUI.color = keep;
+        col = new Color(0.04f, 0.05f, 0.07f, 0.62f * a); Fill(menuRect);
+        col = new Color(1f, 1f, 1f, a);
+        Img(new Rect(menuRect.x + 3 * s, menuRect.y + 3 * s, menuIcon.width * s, menuIcon.height * s), menuIcon);
     }
 
     void OpenPlaces()
@@ -391,7 +433,7 @@ public class DotMapAppUI : MonoBehaviour
     void ClearPlace() { if (infoPlace == null) return; infoPlace = null; infoRect = Rect.zero; DotMapHighlight.Clear(); }
 
     const int PlacesW = 176, PlacesRows = 10;
-    void Places(Event e)
+    void Places(Ev e)
     {
         if (clock == null || !clock.HasLetters) return;
         if (e.type != EventType.Repaint && e.type != EventType.MouseDown) return;
@@ -402,19 +444,18 @@ public class DotMapAppUI : MonoBehaviour
         int w = fullW * sc, h = fullH * sc;
         var panel = new Rect(Mathf.Round(safe.x + (safe.width - w) / 2f), Mathf.Round(safeTop + (safe.height - h) / 2f), w, h);
         bool click = e.type == EventType.MouseDown; Vector2 mp = e.mousePosition;
-        var keep = GUI.color;
-        if (!click) { GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.84f); GUI.DrawTexture(panel, Texture2D.whiteTexture); }
+        if (!click) { col = new Color(0.04f, 0.05f, 0.07f, 0.84f); Fill(panel); }
         float x0 = panel.x + Pad * sc, y = panel.y + Pad * sc, right = x0 + PlacesW * sc;
         // header: PLACES ... X
         var close = new Rect(panel.xMax - (Pad + 8) * sc - 3 * sc, y - 3 * sc, 14 * sc, 16 * sc);
         if (click && close.Contains(mp)) { ClosePlaces(); e.Use(); return; }
-        if (!click) { GUI.color = Color.white; clock.PixelText("PLACES", x0, y, sc); clock.PixelText("X", close.x + 3 * sc, y, sc); }
+        if (!click) { col = Color.white; Txt("PLACES", x0, y, sc); Txt("X", close.x + 3 * sc, y, sc); }
         y += headH * sc;
         // the column names, dim
         if (!click)
         {
-            GUI.color = new Color(1f, 1f, 1f, 0.4f); clock.PixelText("NAME", x0, y, sc); clock.PixelText("BUILDINGS", right - DotMapClock.PixelTextWidth("BUILDINGS", sc), y, sc);
-            GUI.color = new Color(1f, 1f, 1f, 0.18f); GUI.DrawTexture(new Rect(x0, y + (RowH + 2) * sc, PlacesW * sc, sc), Texture2D.whiteTexture);
+            col = new Color(1f, 1f, 1f, 0.4f); Txt("NAME", x0, y, sc); Txt("BUILDINGS", right - DotMapClock.PixelTextWidth("BUILDINGS", sc), y, sc);
+            col = new Color(1f, 1f, 1f, 0.18f); Fill(new Rect(x0, y + (RowH + 2) * sc, PlacesW * sc, sc));
         }
         y += colH * sc;
         int pages = Mathf.Max(1, (places.Count + PlacesRows - 1) / PlacesRows); placesPage = Mathf.Clamp(placesPage, 0, pages - 1);
@@ -426,18 +467,18 @@ public class DotMapAppUI : MonoBehaviour
             if (click && hit.Contains(mp)) { SelectPlace(p); e.Use(); return; }
             if (!click)
             {
-                if (hit.Contains(mp)) { GUI.color = new Color(1f, 1f, 1f, 0.08f); GUI.DrawTexture(new Rect(hit.x, y - 2 * sc, hit.width, (RowH + 4) * sc), Texture2D.whiteTexture); }
+                if (hit.Contains(mp)) { col = new Color(1f, 1f, 1f, 0.08f); Fill(new Rect(hit.x, y - 2 * sc, hit.width, (RowH + 4) * sc)); }
                 bool dim = p.kind == DotMapVillage.Kind.Village && p.ruined;
-                GUI.color = new Color(1f, 1f, 1f, dim ? 0.55f : 1f); clock.PixelText(PlaceTitle(p), x0, y, sc);
+                col = new Color(1f, 1f, 1f, dim ? 0.55f : 1f); Txt(PlaceTitle(p), x0, y, sc);
                 // what it is, small and grey one space after the name (user choice), standing on the same line
                 int ts = Mathf.Max(1, sc / 2);
                 string kindWord = p.kind == DotMapVillage.Kind.Castle ? "CASTLE" : p.kind == DotMapVillage.Kind.Mine ? "MINE" : p.ruined ? "RUIN" : "VILLAGE";
-                GUI.color = new Color(1f, 1f, 1f, 0.5f); clock.PixelText(kindWord, x0 + DotMapClock.PixelTextWidth(PlaceTitle(p), sc) + sc + 8 * ts, y + clock.LetterHeight * (sc - ts), ts);
-                string v = PlaceValue(p); GUI.color = new Color(1f, 1f, 1f, 0.62f); clock.PixelText(v, right - DotMapClock.PixelTextWidth(v, sc), y, sc);
+                col = new Color(1f, 1f, 1f, 0.5f); Txt(kindWord, x0 + DotMapClock.PixelTextWidth(PlaceTitle(p), sc) + sc + 8 * ts, y + clock.LetterHeight * (sc - ts), ts);
+                string v = PlaceValue(p); col = new Color(1f, 1f, 1f, 0.62f); Txt(v, right - DotMapClock.PixelTextWidth(v, sc), y, sc);
             }
             y += (RowH + RowGap) * sc;
         }
-        if (places.Count == 0 && !click) { GUI.color = new Color(1f, 1f, 1f, 0.45f); clock.PixelText("NO PLACES", x0, y, sc); }
+        if (places.Count == 0 && !click) { col = new Color(1f, 1f, 1f, 0.45f); Txt("NO PLACES", x0, y, sc); }
         // pages: PREV  1/3  NEXT
         float fy = panel.yMax - (Pad + RowH + 2) * sc;
         if (pages > 1)
@@ -449,19 +490,18 @@ public class DotMapAppUI : MonoBehaviour
             if (click && next.Contains(mp)) { placesPage = (placesPage + 1) % pages; e.Use(); return; }
             if (!click)
             {
-                GUI.color = new Color(1f, 1f, 1f, 0.1f); GUI.DrawTexture(new Rect(prev.x, fy - 2 * sc, prev.width, (RowH + 4) * sc), Texture2D.whiteTexture); GUI.DrawTexture(new Rect(next.x, fy - 2 * sc, next.width, (RowH + 4) * sc), Texture2D.whiteTexture);
-                GUI.color = Color.white; clock.PixelText("PREV", prev.x + 4 * sc, fy, sc); clock.PixelText("NEXT", next.x + 4 * sc, fy, sc);
-                string pg = (placesPage + 1) + "/" + pages; GUI.color = new Color(1f, 1f, 1f, 0.62f); clock.PixelText(pg, x0 + (PlacesW * sc - DotMapClock.PixelTextWidth(pg, sc)) / 2f, fy, sc);
+                col = new Color(1f, 1f, 1f, 0.1f); Fill(new Rect(prev.x, fy - 2 * sc, prev.width, (RowH + 4) * sc)); Fill(new Rect(next.x, fy - 2 * sc, next.width, (RowH + 4) * sc));
+                col = Color.white; Txt("PREV", prev.x + 4 * sc, fy, sc); Txt("NEXT", next.x + 4 * sc, fy, sc);
+                string pg = (placesPage + 1) + "/" + pages; col = new Color(1f, 1f, 1f, 0.62f); Txt(pg, x0 + (PlacesW * sc - DotMapClock.PixelTextWidth(pg, sc)) / 2f, fy, sc);
             }
         }
-        GUI.color = keep;
         if (click && panel.Contains(mp)) e.Use();
         else if (click) { ClosePlaces(); e.Use(); }   // a tap outside closes it
     }
 
     DotMapWalkers RaidWalkers() { return Atm != null ? Atm.GetComponent<DotMapWalkers>() : null; }
     // while the monsters are on a raid: a small line at the top (MARCH ON / FIGHT AT / RETREAT FROM and the village)
-    void DrawRaid(int s, Event e)
+    void DrawRaid(int s, Ev e)
     {
         if (e.type != EventType.Repaint || phase != Phase.Explore || clock == null || !clock.HasLetters) return;
         var w = RaidWalkers(); if (w == null || !w.RaidActive) return;
@@ -470,14 +510,12 @@ public class DotMapAppUI : MonoBehaviour
         int sc = Mathf.Max(1, s / 2) + 1;
         float tw = DotMapClock.PixelTextWidth(t, sc);
         var plate = new Rect(Mathf.Round(safe.x + (safe.width - tw) / 2f - 5 * sc), safeTop + 6 * s, Mathf.Round(tw + 10 * sc), 16 * sc);
-        var keep = GUI.color;
-        GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.8f); GUI.DrawTexture(plate, Texture2D.whiteTexture);
-        GUI.color = new Color(1f, 0.72f, 0.6f, 1f); clock.PixelText(t, plate.x + 5 * sc, plate.y + 3 * sc, sc);
-        GUI.color = keep;
+        col = new Color(0.04f, 0.05f, 0.07f, 0.8f); Fill(plate);
+        col = new Color(1f, 0.72f, 0.6f, 1f); Txt(t, plate.x + 5 * sc, plate.y + 3 * sc, sc);
     }
 
     // the chosen place's plate at the bottom: its name, what it is, its buildings by kind and its people by job
-    void DrawInfo(int s, Event e)
+    void DrawInfo(int s, Ev e)
     {
         if (infoPlace == null) { infoRect = Rect.zero; return; }
         if (phase != Phase.Explore || clock == null || !clock.HasLetters) return;
@@ -519,16 +557,14 @@ public class DotMapAppUI : MonoBehaviour
         int gaps = 0; foreach (var l in lines) if (l.gap) gaps++;
         float h = (6 + RowH + 3) * sc + lines.Count * 11 * ts + gaps * blockGap + 6 * sc;
         infoRect = new Rect(Mathf.Round(safe.x + (safe.width - w) / 2f), Mathf.Round(safeTop + safe.height - h - 6 * sc), Mathf.Round(w), Mathf.Round(h));
-        var keep = GUI.color;
-        GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.8f); GUI.DrawTexture(infoRect, Texture2D.whiteTexture);
+        col = new Color(0.04f, 0.05f, 0.07f, 0.8f); Fill(infoRect);
         float x = infoRect.x + 6 * sc, y = infoRect.y + 6 * sc;
         // the name, and one space after it what it is, small and grey, standing on the same line (user choice)
         string title = PlaceTitle(p);
-        GUI.color = Color.white; clock.PixelText(title, x, y, sc);
-        GUI.color = new Color(1f, 1f, 1f, 0.6f); clock.PixelText(kind, x + DotMapClock.PixelTextWidth(title, sc) + sc + 8 * ts, y + clock.LetterHeight * (sc - ts), ts);
+        col = Color.white; Txt(title, x, y, sc);
+        col = new Color(1f, 1f, 1f, 0.6f); Txt(kind, x + DotMapClock.PixelTextWidth(title, sc) + sc + 8 * ts, y + clock.LetterHeight * (sc - ts), ts);
         y += (RowH + 3) * sc;
-        foreach (var l in lines) { if (l.gap) y += blockGap; GUI.color = l.white ? Color.white : new Color(1f, 1f, 1f, 0.6f); clock.PixelText(l.text, x, y, ts); y += 11 * ts; }
-        GUI.color = keep;
+        foreach (var l in lines) { if (l.gap) y += blockGap; col = l.white ? Color.white : new Color(1f, 1f, 1f, 0.6f); Txt(l.text, x, y, ts); y += 11 * ts; }
     }
 
     static Texture2D MakeIcon(string[] rows, string name)
@@ -567,6 +603,7 @@ public class DotMapAppUI : MonoBehaviour
     void OnDestroy()
     {
         foreach (var t in new[] { gear, menuIcon }) if (t != null) { if (Application.isPlaying) Destroy(t); else DestroyImmediate(t); }
+        if (layer != null) layer.Destroy();
         DotMapHighlight.Clear();
     }
 
@@ -733,7 +770,7 @@ public class DotMapAppUI : MonoBehaviour
     // ---- typing a seed (user choice): a tap on the SEED number opens a number pad in the same pixel style (1-9, DEL, 0,
     // OK; on a PC the number keys, Backspace, Enter and Escape work too); 1..99999 ----
     bool seedPad; string seedText = "";
-    void SeedPad(Event e)
+    void SeedPad(Ev e)
     {
         void Done(bool keep)
         {
@@ -766,21 +803,20 @@ public class DotMapAppUI : MonoBehaviour
         int w = fullW * sc, h = fullH * sc;
         var panel = new Rect(Mathf.Round(safe.x + (safe.width - w) / 2f), Mathf.Round(safeTop + (safe.height - h) / 2f), w, h);
         bool click = e.type == EventType.MouseDown; Vector2 mp = e.mousePosition;
-        var keep = GUI.color;
-        if (!click) { GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.9f); GUI.DrawTexture(panel, Texture2D.whiteTexture); }
+        if (!click) { col = new Color(0.04f, 0.05f, 0.07f, 0.9f); Fill(panel); }
         float x0 = panel.x + Pad * sc, y = panel.y + Pad * sc;
         // header: SEED ... X (closes without changing it)
         var close = new Rect(panel.xMax - (Pad + 8) * sc - 3 * sc, y - 3 * sc, 14 * sc, 16 * sc);
         if (click && close.Contains(mp)) { Done(false); e.Use(); return; }
-        if (!click) { GUI.color = Color.white; clock.PixelText("SEED", x0, y, sc); clock.PixelText("X", close.x + 3 * sc, y, sc); }
+        if (!click) { col = Color.white; Txt("SEED", x0, y, sc); Txt("X", close.x + 3 * sc, y, sc); }
         y += headH * sc;
         // what has been typed, on a light bar (the current seed, dim, before the first key)
         if (!click)
         {
-            GUI.color = new Color(1f, 1f, 1f, 0.12f); GUI.DrawTexture(new Rect(x0 - 2 * sc, y - 3 * sc, (ColW + 4) * sc, (RowH + 6) * sc), Texture2D.whiteTexture);
+            col = new Color(1f, 1f, 1f, 0.12f); Fill(new Rect(x0 - 2 * sc, y - 3 * sc, (ColW + 4) * sc, (RowH + 6) * sc));
             string shown = seedText.Length > 0 ? seedText : seedValue.ToString();
-            GUI.color = new Color(1f, 1f, 1f, seedText.Length > 0 ? 1f : 0.4f);
-            clock.PixelText(shown, x0 + (ColW * sc - DotMapClock.PixelTextWidth(shown, sc)) / 2f, y, sc);
+            col = new Color(1f, 1f, 1f, seedText.Length > 0 ? 1f : 0.4f);
+            Txt(shown, x0 + (ColW * sc - DotMapClock.PixelTextWidth(shown, sc)) / 2f, y, sc);
         }
         y += showH * sc;
         // the keys, three to a row
@@ -792,16 +828,15 @@ public class DotMapAppUI : MonoBehaviour
             if (click && r.Contains(mp)) { Press(keys[i]); e.Use(); return; }
             if (!click)
             {
-                GUI.color = new Color(1f, 1f, 1f, keys[i] == "OK" ? 0.2f : 0.1f); GUI.DrawTexture(r, Texture2D.whiteTexture);
-                GUI.color = Color.white; clock.PixelText(keys[i], Mathf.Round(r.x + (r.width - DotMapClock.PixelTextWidth(keys[i], sc)) / 2f), r.y + 4 * sc, sc);
+                col = new Color(1f, 1f, 1f, keys[i] == "OK" ? 0.2f : 0.1f); Fill(r);
+                col = Color.white; Txt(keys[i], Mathf.Round(r.x + (r.width - DotMapClock.PixelTextWidth(keys[i], sc)) / 2f), r.y + 4 * sc, sc);
             }
         }
-        GUI.color = keep;
         if (click && panel.Contains(mp)) e.Use();
         else if (click) { Done(false); e.Use(); }   // a tap outside: closed, the seed unchanged
     }
 
-    void Settings(Event e)
+    void Settings(Ev e)
     {
         if (clock == null || !clock.HasLetters) return;
         if (seedPad) { SeedPad(e); return; }
@@ -819,14 +854,13 @@ public class DotMapAppUI : MonoBehaviour
         int w = fullW * sc, h = fullH * sc;
         var panel = new Rect(Mathf.Round(safe.x + (safe.width - w) / 2f), Mathf.Round(safeTop + (safe.height - h) / 2f), w, h);
         bool click = e.type == EventType.MouseDown; Vector2 mp = e.mousePosition;
-        var keep = GUI.color;
 
-        if (!click) { GUI.color = new Color(0.04f, 0.05f, 0.07f, 0.84f); GUI.DrawTexture(panel, Texture2D.whiteTexture); }
+        if (!click) { col = new Color(0.04f, 0.05f, 0.07f, 0.84f); Fill(panel); }
         float x0 = panel.x + Pad * sc, y = panel.y + Pad * sc;
         // header: SETTINGS ... X
         var close = new Rect(panel.xMax - (Pad + 8) * sc - 3 * sc, y - 3 * sc, 14 * sc, 16 * sc);
         if (click && close.Contains(mp)) { CloseSettings(); e.Use(); return; }
-        if (!click) { GUI.color = Color.white; clock.PixelText("SETTINGS", x0, y, sc); clock.PixelText("X", close.x + 3 * sc, y, sc); }
+        if (!click) { col = Color.white; Txt("SETTINGS", x0, y, sc); Txt("X", close.x + 3 * sc, y, sc); }
         y += headH * sc;
 
         // the tabs: the chosen one on a light plate, the others dim
@@ -839,12 +873,12 @@ public class DotMapAppUI : MonoBehaviour
             if (!click)
             {
                 string name = TabNames[ti];
-                if (ti == tab) { GUI.color = new Color(1f, 1f, 1f, 0.16f); GUI.DrawTexture(new Rect(tr.x + sc, tr.y, tr.width - 2 * sc, tr.height), Texture2D.whiteTexture); }
-                GUI.color = new Color(1f, 1f, 1f, ti == tab ? 1f : 0.4f);
-                clock.PixelText(name, Mathf.Round(tr.x + (tabW - DotMapClock.PixelTextWidth(name, sc)) / 2f), y, sc);
+                if (ti == tab) { col = new Color(1f, 1f, 1f, 0.16f); Fill(new Rect(tr.x + sc, tr.y, tr.width - 2 * sc, tr.height)); }
+                col = new Color(1f, 1f, 1f, ti == tab ? 1f : 0.4f);
+                Txt(name, Mathf.Round(tr.x + (tabW - DotMapClock.PixelTextWidth(name, sc)) / 2f), y, sc);
             }
         }
-        if (!click) { GUI.color = new Color(1f, 1f, 1f, 0.18f); GUI.DrawTexture(new Rect(x0, y + (RowH + 3) * sc, ColW * sc, sc), Texture2D.whiteTexture); }
+        if (!click) { col = new Color(1f, 1f, 1f, 0.18f); Fill(new Rect(x0, y + (RowH + 3) * sc, ColW * sc, sc)); }
         y += tabH * sc;
 
         float colX = x0;
@@ -864,9 +898,9 @@ public class DotMapAppUI : MonoBehaviour
                     if (click && barHit.Contains(mp)) { if (on) row.tap(); e.Use(); return; }
                     if (!click)
                     {
-                        GUI.color = new Color(1f, 1f, 1f, 0.12f); GUI.DrawTexture(bar, Texture2D.whiteTexture);
-                        string v = row.value(); GUI.color = new Color(1f, 1f, 1f, on ? 1f : 0.35f);
-                        clock.PixelText(v, colX + (ColW * sc - DotMapClock.PixelTextWidth(v, sc)) / 2f, y, sc);
+                        col = new Color(1f, 1f, 1f, 0.12f); Fill(bar);
+                        string v = row.value(); col = new Color(1f, 1f, 1f, on ? 1f : 0.35f);
+                        Txt(v, colX + (ColW * sc - DotMapClock.PixelTextWidth(v, sc)) / 2f, y, sc);
                     }
                 }
                 else
@@ -891,23 +925,23 @@ public class DotMapAppUI : MonoBehaviour
                     {
                         string v = row.value();
                         // the chosen name on a plate just around its letters (user choice: as wide as the name, the same room each side)
-                        if (helpRow == row) { GUI.color = new Color(1f, 1f, 1f, 0.1f); GUI.DrawTexture(new Rect(colX - 2 * sc, y - 2 * sc, DotMapClock.PixelTextWidth(row.label, sc) + 4 * sc, (RowH + 4) * sc), Texture2D.whiteTexture); }
-                        GUI.color = new Color(1f, 1f, 1f, helpRow == row ? 1f : on ? 0.62f : 0.25f); clock.PixelText(row.label, colX, y, sc);
-                        GUI.color = new Color(1f, 1f, 1f, on ? 1f : 0.3f); clock.PixelText(v, valueRight - DotMapClock.PixelTextWidth(v, sc), y, sc);
+                        if (helpRow == row) { col = new Color(1f, 1f, 1f, 0.1f); Fill(new Rect(colX - 2 * sc, y - 2 * sc, DotMapClock.PixelTextWidth(row.label, sc) + 4 * sc, (RowH + 4) * sc)); }
+                        col = new Color(1f, 1f, 1f, helpRow == row ? 1f : on ? 0.62f : 0.25f); Txt(row.label, colX, y, sc);
+                        col = new Color(1f, 1f, 1f, on ? 1f : 0.3f); Txt(v, valueRight - DotMapClock.PixelTextWidth(v, sc), y, sc);
                         // - and + on small plates, so they read as buttons
-                        GUI.color = new Color(1f, 1f, 1f, on ? 0.1f : 0.04f);
-                        if (row.minus != null) GUI.DrawTexture(minusPlate, Texture2D.whiteTexture);
-                        if (row.plus != null) GUI.DrawTexture(plusPlate, Texture2D.whiteTexture);
-                        GUI.color = new Color(1f, 1f, 1f, on ? 1f : 0.3f);
-                        if (row.minus != null) clock.PixelText("-", Mathf.Round(minusPlate.x + (minusPlate.width - DotMapClock.PixelTextWidth("-", sc)) / 2f), y, sc);
-                        if (row.plus != null) clock.PixelText("+", Mathf.Round(plusPlate.x + (plusPlate.width - DotMapClock.PixelTextWidth("+", sc)) / 2f), y, sc);
+                        col = new Color(1f, 1f, 1f, on ? 0.1f : 0.04f);
+                        if (row.minus != null) Fill(minusPlate);
+                        if (row.plus != null) Fill(plusPlate);
+                        col = new Color(1f, 1f, 1f, on ? 1f : 0.3f);
+                        if (row.minus != null) Txt("-", Mathf.Round(minusPlate.x + (minusPlate.width - DotMapClock.PixelTextWidth("-", sc)) / 2f), y, sc);
+                        if (row.plus != null) Txt("+", Mathf.Round(plusPlate.x + (plusPlate.width - DotMapClock.PixelTextWidth("+", sc)) / 2f), y, sc);
                     }
                 }
                 y += (RowH + RowGap) * sc;
             }
             if (si == 0)   // the result line's row, empty until a map is made
             {
-                if (!click && lastGen.Length > 0) { GUI.color = new Color(1f, 1f, 1f, 0.45f); clock.PixelText(lastGen, colX + (ColW * sc - DotMapClock.PixelTextWidth(lastGen, sc)) / 2f, y, sc); }
+                if (!click && lastGen.Length > 0) { col = new Color(1f, 1f, 1f, 0.45f); Txt(lastGen, colX + (ColW * sc - DotMapClock.PixelTextWidth(lastGen, sc)) / 2f, y, sc); }
             }
         }
         // the explanation box: what the tapped option does, in short English in the same pixel letters at half size
@@ -915,18 +949,17 @@ public class DotMapAppUI : MonoBehaviour
         if (click && help.Contains(mp)) { helpRow = null; e.Use(); return; }
         if (!click)
         {
-            GUI.color = new Color(1f, 1f, 1f, 0.18f); GUI.DrawTexture(new Rect(help.x, help.y - 3 * sc, help.width, sc), Texture2D.whiteTexture);
+            col = new Color(1f, 1f, 1f, 0.18f); Fill(new Rect(help.x, help.y - 3 * sc, help.width, sc));
             bool any = helpRow != null && !string.IsNullOrEmpty(helpRow.Help);
             int ts = Mathf.Max(1, sc / 2);
-            GUI.color = new Color(1f, 1f, 1f, any ? 0.9f : 0.4f);
+            col = new Color(1f, 1f, 1f, any ? 0.9f : 0.4f);
             float ly = help.y;
             foreach (var line in Wrap(any ? helpRow.Help : "TAP A NAME TO SEE WHAT IT DOES", Mathf.Max(8, Mathf.FloorToInt((help.width + ts) / (9f * ts)))))
             {
                 if (ly + 8 * ts > help.yMax + ts) break;
-                clock.PixelText(line, help.x, ly, ts); ly += 11 * ts;
+                Txt(line, help.x, ly, ts); ly += 11 * ts;
             }
         }
-        GUI.color = keep;
         if (click && panel.Contains(mp)) e.Use();   // a tap on the plate itself does nothing (and moves no map)
         else if (click) { CloseSettings(); e.Use(); }   // a tap anywhere outside the window closes it
     }

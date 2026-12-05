@@ -536,6 +536,8 @@ public class MapViewer : MonoBehaviour
         zoomIndex = Mathf.Clamp(cur + dir, Mathf.Max(0, min), Zooms.Length - 1);
     }
 
+    /// <summary>The frame a press went to the app's windows or buttons (DotMapAppUI, Unity UI): that press is not the map's.</summary>
+    [System.NonSerialized] public int uiPressFrame = -1;
     void OnGUI()
     {
         if (!Application.isPlaying) return;
@@ -574,7 +576,7 @@ public class MapViewer : MonoBehaviour
                 }
             }
         }
-        else if (e.type == EventType.MouseDown && e.button == 0 && userCanMove)
+        else if (e.type == EventType.MouseDown && e.button == 0 && userCanMove && Time.frameCount != uiPressFrame)
         {
             // a double click (or double tap: two presses within 0.35 s and 30 px) brings back the start view
             float now = Time.realtimeSinceStartup;

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.UI;
 
 // The clock-and-weather face of the viewer: a big pixel clock at the top middle of the screen over the living map,
 // drawn from the letter and digit sprites in Assets/Resources/Clock (alpha1..26 = A..Z, alpha27..34 = ? ! = + - ( ) /,
@@ -294,19 +293,21 @@ public class DotMapClock : MonoBehaviour
         GUI.color = keep;
     }
 
-    // ---- the face as a list of draws: a picture, where (GUI coordinates, top-left origin), its colour (before the
-    // face's fade), and the slot it is clipped to (a rolling digit) ----
-    struct Draw { public Texture tex; public Rect r; public Color col; public int clip; }
-    readonly List<Draw> cmds = new List<Draw>(); readonly List<Rect> clips = new List<Rect>();
+    // ---- the face as a list of draws (DotMapUILayer): a picture, where (GUI coordinates, top-left origin), its colour
+    // (before the face's fade), and the slot it is clipped to (a rolling digit) ----
+    DotMapUILayer face;
+    DotMapUILayer Face => face ?? (face = new DotMapUILayer(UIName, 0));   // (the windows' layer draws over it)
+    List<DotMapUILayer.Draw> cmds => Face.cmds;
+    List<Rect> clips => Face.clips;
     Color cur = Color.white; int curClip = -1;
-    void Add(Texture t, Rect r) { if (t != null) cmds.Add(new Draw { tex = t, r = r, col = cur, clip = curClip }); }
+    void Add(Texture t, Rect r) { Face.Add(t, r, cur, curClip); }
     void FaceText(string text, float x, float y, int scale)
     {
         foreach (char ch in text) { var t = Letter(ch); if (t != null) Add(t, new Rect(x, y, t.width * scale, t.height * scale)); x += (8 + 1) * scale; }
     }
     bool BuildFace()
     {
-        cmds.Clear(); clips.Clear(); cur = Color.white; curClip = -1;
+        Face.Clear(); cur = Color.white; curClip = -1;
         Reading(out int hour, out int minute, out int second, out DateTime date);
         bool pm = hour >= 12; int h12 = hour % 12; if (h12 == 0) h12 = 12;
         int weekday = ((int)date.DayOfWeek + 6) % 7;   // Monday = 0
@@ -383,96 +384,23 @@ public class DotMapClock : MonoBehaviour
     }
 
 
-    // ---- Play mode: the face in Unity UI ----
-    Canvas uiCanvas; CanvasGroup uiGroup; RectTransform uiRoot;
-    readonly List<RectTransform> uiNodes = new List<RectTransform>(); readonly List<RawImage> uiImages = new List<RawImage>(); readonly List<RectMask2D> uiMasks = new List<RectMask2D>();
-    int uiHash; int uiScreen;
-    void LateUpdate() { if (Application.isPlaying) UpdateUI(); }
-    void UpdateUI()
-    {
-        bool on = show && tex.Count > 0 && alpha > 0.005f && BuildFace();
-        if (uiCanvas != null && uiNodes.Count == 0 && uiRoot != null && uiRoot.childCount > 0) { DropCanvas(); }   // (its draws forgotten: made anew)
-        if (uiCanvas == null) { if (!on) return; MakeCanvas(); }
-        if (uiCanvas.enabled != on) uiCanvas.enabled = on;
-        if (!on) return;
-        uiGroup.alpha = alpha;
-        int h = cmds.Count;
-        unchecked
-        {
-            foreach (var c in cmds) h = h * 31 + c.tex.GetHashCode() * 7 + c.r.GetHashCode() * 3 + c.col.GetHashCode() + c.clip;
-            foreach (var g in clips) h = h * 17 + g.GetHashCode();
-        }
-        int scr = Screen.width * 65536 + Screen.height;
-        if (h == uiHash && scr == uiScreen) return;   // (nothing changed on the face: nothing to do)
-        uiHash = h; uiScreen = scr;
-        for (int k = 0; k < cmds.Count; k++)
-        {
-            if (k >= uiNodes.Count) AddNode();
-            var c = cmds[k]; var node = uiNodes[k]; var img = uiImages[k];
-            if (!node.gameObject.activeSelf) node.gameObject.SetActive(true);
-            Rect box = c.clip >= 0 ? clips[c.clip] : c.r;
-            Place(node, box.x, box.y, box.width, box.height);
-            uiMasks[k].enabled = c.clip >= 0;
-            Place(img.rectTransform, c.r.x - box.x, c.r.y - box.y, c.r.width, c.r.height);
-            if (img.texture != c.tex) img.texture = c.tex;
-            img.color = c.col;
-        }
-        for (int k = cmds.Count; k < uiNodes.Count; k++) if (uiNodes[k].gameObject.activeSelf) uiNodes[k].gameObject.SetActive(false);
-    }
-    static void Place(RectTransform t, float x, float y, float w, float h)
-    {
-        t.anchoredPosition = new Vector2(x, -y); t.sizeDelta = new Vector2(w, h);   // (GUI coordinates: y down from the top)
-    }
+    // ---- Play mode: the face in Unity UI (DotMapUILayer: touched only when the face changed) ----
     const string UIName = "DotMapClock UI";
-    void MakeCanvas()
+    void LateUpdate()
     {
-        // a face left from before (a script reload in Play mode forgets the canvas but keeps it on screen, frozen: two
-        // clocks over each other) goes first
-        for (int i = transform.childCount - 1; i >= 0; i--)
-        {
-            var c = transform.GetChild(i);
-            if (c.name == UIName) { c.gameObject.SetActive(false); Destroy(c.gameObject); }
-        }
-        uiNodes.Clear(); uiImages.Clear(); uiMasks.Clear(); uiHash = 0;
-        var go = new GameObject(UIName) { hideFlags = HideFlags.DontSave };
-        go.transform.SetParent(transform, false);
-        uiCanvas = go.AddComponent<Canvas>(); uiCanvas.renderMode = RenderMode.ScreenSpaceOverlay; uiCanvas.pixelPerfect = true; uiCanvas.sortingOrder = 0;   // (the settings' IMGUI draws over it)
-        var scaler = go.AddComponent<CanvasScaler>(); scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize; scaler.scaleFactor = 1;   // one canvas unit = one screen pixel
-        uiGroup = go.AddComponent<CanvasGroup>(); uiGroup.interactable = false; uiGroup.blocksRaycasts = false;   // (taps are DotMapAppUI's)
-        uiRoot = go.GetComponent<RectTransform>();
+        if (!Application.isPlaying) return;
+        bool on = show && tex.Count > 0 && alpha > 0.005f && BuildFace();
+        Face.Show(transform, on, alpha);
     }
-    void AddNode()
-    {
-        var n = new GameObject("draw " + uiNodes.Count, typeof(RectTransform)) { hideFlags = HideFlags.DontSave };
-        var rt = n.GetComponent<RectTransform>(); rt.SetParent(uiRoot, false); TopLeft(rt);
-        var mask = n.AddComponent<RectMask2D>(); mask.enabled = false;
-        var im = new GameObject("image", typeof(RectTransform)) { hideFlags = HideFlags.DontSave };
-        var irt = im.GetComponent<RectTransform>(); irt.SetParent(rt, false); TopLeft(irt);
-        var raw = im.AddComponent<RawImage>(); raw.raycastTarget = false;
-        uiNodes.Add(rt); uiImages.Add(raw); uiMasks.Add(mask);
-    }
-    static void TopLeft(RectTransform t) { t.anchorMin = t.anchorMax = new Vector2(0, 1); t.pivot = new Vector2(0, 1); }
-    void DropCanvas()
-    {
-        uiCanvas.gameObject.SetActive(false); Destroy(uiCanvas.gameObject); uiCanvas = null; uiGroup = null; uiRoot = null;
-        uiNodes.Clear(); uiImages.Clear(); uiMasks.Clear(); uiHash = 0;
-    }
-    void OnDisable() { if (uiCanvas != null) uiCanvas.enabled = false; }
-    void OnDestroy()
-    {
-        if (uiCanvas != null) { if (Application.isPlaying) Destroy(uiCanvas.gameObject); else DestroyImmediate(uiCanvas.gameObject); }
-        uiNodes.Clear(); uiImages.Clear(); uiMasks.Clear(); uiHash = 0;
-    }
+    void OnDisable() { if (face != null) face.Hide(); }
+    void OnDestroy() { if (face != null) face.Destroy(); }
 
     static int TextW(string text, int scale) { return text.Length == 0 ? 0 : (text.Length * (8 + 1) - 1) * scale; }
-    // the same pixel letters for other screens (DotMapAppUI's settings): A..Z, 0..9, ? ! = + - ( ) / : and spaces
+    // the same pixel letters for other screens (DotMapAppUI's windows): A..Z, 0..9, ? ! = + - ( ) / : and spaces
     public bool HasLetters => tex.Count > 0;
     public static int PixelTextWidth(string text, int scale) { return TextW(text, scale); }
-    public void PixelText(string text, float x, float y, int scale) { Text(text, x, y, scale); }
-    void Text(string text, float x, float y, int scale)
-    {
-        foreach (char c in text) { var t = Letter(c); if (t != null) GUI.DrawTexture(new Rect(x, y, t.width * scale, t.height * scale), t); x += (8 + 1) * scale; }
-    }
+    /// <summary>The pixel letter's picture (null for a space or a sign it has none of).</summary>
+    public Texture2D LetterTexture(char c) { return Letter(c); }
 
     // ---- rolling: when a slot's value changes, the old sprite slides up and out while the new one slides in from below,
     // whole sprite pixels at a time over `rollSeconds` (stepped, no smooth tween), clipped to the slot ----
