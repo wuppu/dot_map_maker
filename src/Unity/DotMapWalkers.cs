@@ -485,7 +485,7 @@ public partial class DotMapWalkers : MonoBehaviour
         public Vector2 spot; public bool spotLeft; public SpriteRenderer tool;   // fishers and woodcutters: their place and tool
         public SpriteRenderer bobber, ripple; public int castK; public float castTimer, rippleAt;   // the fisher's float and rings
         public float dusk, dawn; public bool wasNight;
-        public bool fighting, hiding, repairing, fleeing; public int hp = 3, lane; public float atk;   // a raid: fighting, hiding at home; mending the house; fleeing: saw a monster, running home
+        public bool fighting, hiding, repairing, fleeing, hurrying; public int hp = 3, lane; public float atk;   // a raid: fighting, hiding at home; mending the house; fleeing: saw a monster, running home
         public int origHome = -1; public bool stayIn; public Damage job; public float outIn; public int evacTo = -1;   // evacTo: the shelter it leaves for when its own time comes (a raid seen)   // outIn: a fighter's seconds before it comes out   // a refugee's own house; a shelter day spent indoors; a repairer's house to mend
         public bool doneToday, lodging, onBreak, sitting, dayOff, mustGoHome; public float homeTrip; public int market;   // the workers' day: work done, a night at the inn, a break, sitting; the walk home; the merchant's village   // its own hours: home this long after sunset (less than 0: before), out this long after sunrise
     }
@@ -677,7 +677,7 @@ public partial class DotMapWalkers : MonoBehaviour
             for (int i = 0; i < w.route.Count; i++)
                 sb.Append(' ').Append(Num(w.route[i].x)).Append(' ').Append(Num(w.route[i].y)).Append(' ').Append(i == 0 ? 0 : w.bridge[i - 1]);
             sb.Append(' ').Append(w.personName);   // (after the route: older saves simply have none)
-            sb.Append(' ').Append((w.doneToday ? 1 : 0) | (w.lodging ? 2 : 0) | (w.onBreak ? 4 : 0) | (w.sitting ? 8 : 0) | (w.dayOff ? 16 : 0) | (w.mustGoHome ? 32 : 0) | (w.repairing ? 64 : 0) | (w.stayIn ? 128 : 0)).Append(' ').Append(w.market).Append(' ').Append(w.origHome)
+            sb.Append(' ').Append((w.doneToday ? 1 : 0) | (w.lodging ? 2 : 0) | (w.onBreak ? 4 : 0) | (w.sitting ? 8 : 0) | (w.dayOff ? 16 : 0) | (w.mustGoHome ? 32 : 0) | (w.repairing ? 64 : 0) | (w.stayIn ? 128 : 0) | (w.hurrying ? 256 : 0)).Append(' ').Append(w.market).Append(' ').Append(w.origHome)
               .Append(' ').Append((w.fighting ? 1 : 0) | (w.hiding ? 2 : 0) | (w.fleeing ? 4 : 0) | (w.state == State.Fighting && !w.go.activeSelf ? 8 : 0)).Append(' ').Append(w.lane).Append(' ').Append(w.hp).Append(' ').Append(Num(w.atk))
               .Append(' ').Append(w.job != null && w.job.house != null ? w.job.house.order : -1).Append(' ').Append(Num(w.castTimer)).Append(' ').Append(Num(w.rippleAt)).Append(' ').Append(Num(w.outIn)).Append(' ').Append(w.evacTo);   // a raid, a repairer's house, the fisher's float   // the workers' day
             sb.Append('\n');
@@ -735,7 +735,7 @@ public partial class DotMapWalkers : MonoBehaviour
                 if (i > 0) w.bridge.Add((byte)(f[25 + 3 * i] == "1" ? 1 : 0));
             }
             string saved = f.Length > 23 + 3 * n ? f[23 + 3 * n] : "";
-            if (f.Length > 25 + 3 * n) { int fl = int.Parse(f[24 + 3 * n]); w.doneToday = (fl & 1) != 0; w.lodging = (fl & 2) != 0; w.onBreak = (fl & 4) != 0; w.sitting = (fl & 8) != 0; w.dayOff = (fl & 16) != 0; w.mustGoHome = (fl & 32) != 0; w.repairing = (fl & 64) != 0; w.stayIn = (fl & 128) != 0; w.market = int.Parse(f[25 + 3 * n]); }
+            if (f.Length > 25 + 3 * n) { int fl = int.Parse(f[24 + 3 * n]); w.doneToday = (fl & 1) != 0; w.lodging = (fl & 2) != 0; w.onBreak = (fl & 4) != 0; w.sitting = (fl & 8) != 0; w.dayOff = (fl & 16) != 0; w.mustGoHome = (fl & 32) != 0; w.repairing = (fl & 64) != 0; w.stayIn = (fl & 128) != 0; w.hurrying = (fl & 256) != 0; w.market = int.Parse(f[25 + 3 * n]); }
             if (f.Length > 26 + 3 * n) { w.origHome = int.Parse(f[26 + 3 * n]); if (w.origHome >= doorsAtInit) w.origHome = -1; }
             bool unseen = false;   // (a fighter still in its house)
             if (f.Length > 33 + 3 * n)   // a raid: fighting, hiding, fleeing; a repairer's house; the fisher's float
@@ -953,7 +953,7 @@ public partial class DotMapWalkers : MonoBehaviour
         bool atHome = (w.pos - doors[w.home]).sqrMagnitude < 4f;
         bool owl = w.pattern == Pattern.NightOwl;
         bool restTime = owl ? !night : night;   // night owls rest by day
-        w.sitting = false; w.repairing = false;
+        w.sitting = false; w.repairing = false; w.hurrying = false;
         if (w.evacTo >= 0)   // its time to leave for the shelter (a raid seen): off for the night
         {
             int d = w.evacTo; w.evacTo = -1;
@@ -1750,7 +1750,7 @@ public partial class DotMapWalkers : MonoBehaviour
                 break;
         }
         // walking along the route
-        w.segDist += speed * dt * (w.fleeing ? 1.7f : 1f);   // (running from a monster)
+        w.segDist += speed * dt * (w.fleeing || w.hurrying ? 1.7f : 1f);   // (running from a monster; home at a run after a fight at night)
         while (w.seg < w.route.Count - 1)
         {
             float len = Vector2.Distance(w.route[w.seg], w.route[w.seg + 1]);

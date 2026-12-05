@@ -28,6 +28,9 @@ public partial class DotMapWalkers
     class Band { public Vector3 area; public DotMapVillage target; public RaidPhase phase; public float clock, dawnClock; public bool atNight, anyFell; public readonly List<Monster> members = new List<Monster>(); }
     readonly List<Band> bands = new List<Band>();
     bool rolledTonight;
+    // a village fell tonight: the castle's last stand waits for the next night (user choice: its survivors get to the castle,
+    // instead of finding it at war and staying on in their ruined houses)
+    bool fellTonight;
     public bool RaidActive => bands.Count > 0;
     /// <summary>What the raids are doing, for a status line ("" with none).</summary>
     public string RaidStatus
@@ -132,7 +135,7 @@ public partial class DotMapWalkers
         // at night only those it can reach with two hours left before sunrise (the walk over land about 1.3 times the
         // straight way, an hour's start); the button's raid by day goes anyway
         var target = vs.Count > 0 ? vs[Random.Range(0, Mathf.Min(3, vs.Count))] : castle;
-        if (target == null) return false;
+        if (target == null || (target == castle && fellTonight)) return false;
         var band = new Band { area = group[0].area, target = target, phase = RaidPhase.March, atNight = NightNow() };
         // each on its own (user choice): its own start (within the first game hour), pace and way, to its own spot in the village
         foreach (var m in group)
@@ -853,6 +856,8 @@ public partial class DotMapWalkers
         if (!otherThere && b.target != null)
         {
             int vn = VillageNumberOf(b.target);
+            int fields = 0; var fieldPath = new List<Vector2>(); hfOk = false;
+            float reach = 0; foreach (var w in walkers) if (w.fighting && w.go.activeSelf) reach = Mathf.Max(reach, Vector2.Distance(w.pos, doors[w.home]));
             foreach (var w in walkers)
             {
                 if (!LivesIn(w, b.target) && !w.fighting) continue;
@@ -860,7 +865,23 @@ public partial class DotMapWalkers
                 {
                     w.fighting = false; w.timer = 0;
                     if (!w.go.activeSelf) { w.outIn = 0; GoIn(w, Random.Range(10f, 30f)); }
-                    else { w.outIn = 0; w.state = State.Standing; Walk(w, Goal.Home, doors[w.home]); }
+                    else
+                    {
+                        w.outIn = 0; w.state = State.Standing; var door = doors[w.home]; var from = w.pos;
+                        Walk(w, Goal.Home, door); w.hurrying = true;   // (at a run, user choice: after the castle's last stand a hundred walked home 40 min in the small hours)
+                        // a road way much longer than the way over land (round a lake or the ruins): over land, if it is shorter
+                        float road = 0; for (int k = 1; k < w.route.Count; k++) road += Vector2.Distance(w.route[k - 1], w.route[k]);
+                        if (w.state == State.Walking && road > 1.5f * Vector2.Distance(from, door) + 30f)
+                        {
+                            if ((!hfOk || (hfTo - door).sqrMagnitude > 0.01f) && fields < 3) { HomeField(door, Mathf.Min(reach, 250f)); fields++; }
+                            if (hfOk && (hfTo - door).sqrMagnitude <= 0.01f && FieldPath(from, fieldPath, out float land) && land < road * 0.8f)
+                            {
+                                w.route.Clear(); w.bridge.Clear(); w.route.Add(from);
+                                foreach (var q in fieldPath) Add(w, q, 0);
+                                Begin(w);
+                            }
+                        }
+                    }
                 }
                 w.hiding = false; w.evacTo = -1;   // (one not yet gone for the shelter stays home: it is over)
             }
@@ -880,6 +901,7 @@ public partial class DotMapWalkers
         if (v.ruined) return;   // (already fallen: the band burns on)
         int vn = VillageNumberOf(v);
         v.ruined = true;
+        if (v.kind != DotMapVillage.Kind.Castle) fellTonight = true;
         foreach (var o in v.buildings) if (o != null && o.kind == "building" && o.group != "mine") { o.group = "ruin"; SetMended(o, false); }
         var r = Ruins(); if (r != null) r.Fall(v);
         // every building of it waits for a repairer now (its stain, if it has one, stays till then)
@@ -1169,7 +1191,7 @@ public partial class DotMapWalkers
     {
         if (atmosphere == null || monsterList.Count == 0) return;
         float h = atmosphere.SunHour; bool night = h >= FullDark || h < DarkUntil;   // (user choice: only once it is fully dark - the night stop of the sky, 21:00 to 4:30 light hours)
-        if (!night) { rolledTonight = false; pending.Clear(); return; }
+        if (!night) { rolledTonight = false; fellTonight = false; pending.Clear(); return; }
         bool late = h >= lastRaid && h < FullDark;
         if (!rolledTonight)
         {
@@ -1195,7 +1217,7 @@ public partial class DotMapWalkers
         foreach (var d in damages) { if (d.stain != null) Destroy(d.stain); if (d.fire != null) Destroy(d.fire); }
         damages.Clear();
         foreach (var f in flashes) if (f.g != null) Destroy(f.g);
-        flashes.Clear(); bands.Clear(); pending.Clear();
+        flashes.Clear(); bands.Clear(); pending.Clear(); fellTonight = false;
     }
     static void Destroy(GameObject g) { if (g == null) return; if (Application.isPlaying) Object.Destroy(g); else Object.DestroyImmediate(g); }
 
@@ -1206,6 +1228,7 @@ public partial class DotMapWalkers
     {
         sb.Append("bands ").Append(rolledTonight ? 1 : 0).Append(' ').Append(wasMonsterNight ? 1 : 0).Append(' ').Append(bands.Count).Append(' ').Append(Lights() != null ? Lights().NightNumber : -1).Append(' ').Append(pending.Count);
         foreach (var pd in pending) sb.Append(' ').Append(Num(pd.area.x)).Append(' ').Append(Num(pd.area.y)).Append(' ').Append(Num(pd.area.z)).Append(' ').Append(Num(pd.hours));
+        sb.Append(' ').Append(fellTonight ? 1 : 0);
         sb.Append('\n');
         foreach (var b in bands)
             sb.Append("band ").Append(b.target == null ? -999 : VillageNumberOf(b.target)).Append(' ').Append((int)b.phase).Append(' ').Append(Num(b.clock)).Append(' ').Append(b.atNight ? 1 : 0).Append(' ')
@@ -1223,7 +1246,8 @@ public partial class DotMapWalkers
                 if (f.Length > 2) { rolledTonight = f[1] == "1"; wasMonsterNight = f[2] == "1"; }
                 if (f.Length > 4 && Lights() != null && int.Parse(f[4]) >= 0) Lights().NightNumber = int.Parse(f[4]);
                 pending.Clear();
-                if (f.Length > 5) { int pc = int.Parse(f[5]); for (int k = 0; k < pc && 9 + 4 * k < f.Length; k++) pending.Add(new Pending { area = new Vector3(Flt(f[6 + 4 * k]), Flt(f[7 + 4 * k]), Flt(f[8 + 4 * k])), hours = Flt(f[9 + 4 * k]) }); }
+                fellTonight = false;
+                if (f.Length > 5) { int pc = int.Parse(f[5]); for (int k = 0; k < pc && 9 + 4 * k < f.Length; k++) pending.Add(new Pending { area = new Vector3(Flt(f[6 + 4 * k]), Flt(f[7 + 4 * k]), Flt(f[8 + 4 * k])), hours = Flt(f[9 + 4 * k]) }); if (f.Length > 6 + 4 * pc) fellTonight = f[6 + 4 * pc] == "1"; }
                 continue;
             }
             if (f.Length < 8) continue;
