@@ -428,7 +428,7 @@ public static class DotMapCompose
                     {
                         if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != rr) continue;
                         int nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-                        int n = ny * W + nx; if (sunShadow[n] || stamped[n] || kind[n] != kind[j]) continue;
+                        int n = ny * W + nx; if (sunShadow[n] || stamped[n] || ring[n] != 0 || kind[n] != kind[j]) continue;   // (never an outline ring: SunlessGround)
                         sunless[j] = px[n]; found = true; break;
                     }
             }

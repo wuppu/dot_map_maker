@@ -247,7 +247,7 @@ public class DotMapLiveGround : MonoBehaviour
                     {
                         if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != rr) continue;
                         int nx = mx + dx, ny = my + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-                        int q = (ny - by) * bw + nx - bx; if (ss[q] || st[q] || kind[ny * W + nx] != kind[i]) continue;
+                        int q = (ny - by) * bw + nx - bx; if (ss[q] || st[q] || ring[q] != 0 || kind[ny * W + nx] != kind[i]) continue;   // (never an outline ring: SunlessGround)
                         sun = vis[q]; found = true; break;
                     }
             }

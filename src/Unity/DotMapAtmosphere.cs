@@ -176,6 +176,13 @@ public class DotMapAtmosphere : MonoBehaviour
         Shader.SetGlobalTexture("_DM_LightsSoft", softLights); Shader.SetGlobalFloat("_DM_Smooth", 1);
     }
 
+    // Translucent shadows (user choice): the buildings' and trees' daylight drop shadows keep their pixels (where the ground
+    // differs from the ground without sun shadows), but show as a translucent dark film over the ground under them
+    // (shadowColor, its alpha the film's strength) in place of the made palette colour, so the ground's own colours show
+    // through; the walkers' shadows are the same film (DotMap/Shadow). Off: the made colours (the generator's Darker).
+    [Tooltip("해 그림자를 반투명한 어두운 막으로 그려요 (끄면 만든 그대로: 팔레트의 어두운 색)")] public bool translucentShadows = true;
+    [Tooltip("반투명 그림자의 색 (알파 = 진하기)")] public Color shadowColor = new Color(0.06f, 0.08f, 0.13f, 0.38f);
+
     // how strong the daylight drop shadows show at a darkness (time + weather): full in bright daylight, 0.5 cloudy,
     // 0.5 at a clear dusk, gone before night; four steps. The same as DotMapMaker.SunShadowShare (the condition shots)
     public static float ShadowShare(float dark)
@@ -211,6 +218,7 @@ public class DotMapAtmosphere : MonoBehaviour
         Shader.SetGlobalColor("_DM_DarkCol", darkCol);
         Shader.SetGlobalColor("_DM_MistCol", mistCol);
         Shader.SetGlobalVector("_DM_Light", new Vector4(light, shadowShare, cur.rain, Application.isPlaying ? Time.time : 0));
+        Shader.SetGlobalVector("_DM_ShadowTint", translucentShadows ? new Vector4(shadowColor.r, shadowColor.g, shadowColor.b, shadowColor.a) : Vector4.zero);
         Shader.SetGlobalVector("_DM_Snow", new Vector4(cur.snow, night ? 1 : 0, Mathf.Floor(snowCover * 12f) / 12f, 0));   // strength, night, cover (12 steps)
     }
 }

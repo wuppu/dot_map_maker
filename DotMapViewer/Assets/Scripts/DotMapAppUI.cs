@@ -32,7 +32,7 @@ public class DotMapAppUI : MonoBehaviour
     const int PrefsVersion = 1;
     bool hasPrefs, clockLoaded, musicLoaded, camLoaded, atmLoaded, mapLoaded;
     DotMapAtmosphere lastAtm; float dayLen = 120f; bool effects = true;   // kept across new maps (a new map resets them)
-    int pTimeSrc, pWeatherSrc, pSun, pSky, pMusic, pTexels; float pHour, pVolume; bool pFlow;
+    int pTimeSrc, pWeatherSrc, pSun, pSky, pMusic, pTexels, pH24; float pHour, pVolume; bool pFlow;
     // the moment the app was left (UTC) and the game clock then: on the way back the scene runs quickly up to now
     long pAt; float pGameHour; bool pGameFlow; long pGameDate;
     bool coldPending, walkersLoaded; DotMapWalkers triedWalkers; string walkersText;
@@ -49,7 +49,7 @@ public class DotMapAppUI : MonoBehaviour
         villageIndex = Mathf.Clamp(I("village", villageIndex), 0, VillageValues.Length - 1);
         amountIndex = Mathf.Clamp(I("amount", amountIndex), 0, AmountValues.Length - 1);
         mapSizeIndex = Mathf.Clamp(I("size", mapSizeIndex), 0, MapSizes.GetLength(0) - 1);
-        pTimeSrc = I("timeSrc", 0); pFlow = I("flow", 0) == 1; pHour = Mathf.Repeat(F("hour", 12f), 24f); dayLen = F("dayLen", 120f); pSun = I("sun", 1);
+        pTimeSrc = I("timeSrc", 0); pFlow = I("flow", 0) == 1; pHour = Mathf.Repeat(F("hour", 12f), 24f); dayLen = F("dayLen", 120f); pSun = I("sun", 1); pH24 = I("h24", 0);
         pWeatherSrc = I("weatherSrc", 0); pSky = Mathf.Clamp(I("sky", 0), 0, 4); snowSettles = I("settle", 0) == 1;
         randomWeather = I("auto", 0) == 1; randomWeatherSeconds = F("every", randomWeatherSeconds); effects = I("effects", 1) == 1;
         walkersOn = I("people", 1) == 1; monstersOn = I("monsters", 1) == 1; attackOn = I("attack", 0) == 1; capIndex = Mathf.Clamp(I("outside", capIndex), 0, CapSteps.Length - 1);
@@ -69,7 +69,7 @@ public class DotMapAppUI : MonoBehaviour
         {
             clock.timeSource = pTimeSrc == 1 ? DotMapClock.Source.Game : DotMapClock.Source.Real;
             clock.weatherSource = pWeatherSrc == 1 ? DotMapClock.Source.Game : DotMapClock.Source.Real;
-            clock.realSun = pSun == 1; clockLoaded = true;
+            clock.realSun = pSun == 1; clock.hours24 = pH24 == 1; clockLoaded = true;
             if (pGameDate > 0) clock.GameDate = new DateTime(pGameDate);
             if (clock.timeSource == DotMapClock.Source.Real) clock.SetGameClock(pGameHour, pGameFlow);
         }
@@ -146,7 +146,7 @@ public class DotMapAppUI : MonoBehaviour
             if (!coldPending) { F("hour", atm.timeOfDay); I("flow", (clock != null && clock.timeSource == DotMapClock.Source.Game ? clock.GameFlow : atm.timeFlows) ? 1 : 0); }
         }
         F("dayLen", dayLen); I("effects", effects ? 1 : 0);
-        if (clock != null) { I("timeSrc", clock.timeSource == DotMapClock.Source.Game ? 1 : 0); I("weatherSrc", clock.weatherSource == DotMapClock.Source.Game ? 1 : 0); I("sun", clock.realSun ? 1 : 0); }
+        if (clock != null) { I("timeSrc", clock.timeSource == DotMapClock.Source.Game ? 1 : 0); I("weatherSrc", clock.weatherSource == DotMapClock.Source.Game ? 1 : 0); I("sun", clock.realSun ? 1 : 0); I("h24", clock.hours24 ? 1 : 0); }
         I("settle", snowSettles ? 1 : 0); I("auto", randomWeather ? 1 : 0); F("every", randomWeatherSeconds); F("wxLeft", nextWeather > 0 ? Mathf.Max(0f, nextWeather - Time.realtimeSinceStartup) : -1f);   // (how long till the weather changes)
         I("people", walkersOn ? 1 : 0); I("monsters", monstersOn ? 1 : 0); I("attack", attackOn ? 1 : 0); I("outside", capIndex); F("idle", idleSeconds);
         if (PixelCam() != null) I("texels", PixelCam().texelsPerMapPixel);
@@ -698,6 +698,8 @@ public class DotMapAppUI : MonoBehaviour
         {
             R("TIME", () => clock != null && clock.timeSource == DotMapClock.Source.Game ? "GAME" : "REAL", () => { if (clock != null) clock.timeSource = clock.timeSource == DotMapClock.Source.Real ? DotMapClock.Source.Game : DotMapClock.Source.Real; })
                 .H("REAL: YOUR CLOCK   GAME: MAP TIME (FLOW HOUR DAY)"),
+            R("FORMAT", () => clock != null && clock.hours24 ? "24H" : "12H", () => { if (clock != null) clock.hours24 = !clock.hours24; })
+                .H("12H: 1 TO 12 WITH AM AND PM   24H: 00 TO 23"),
             // (the game clock's own flow: a catch-up or the real clock holds the scene's, so it goes through the clock; user: it would not toggle)
             R("FLOW", () => Atm == null ? "-" : OnOff(clock != null ? clock.GameFlow : Atm.timeFlows),
               () => { if (Atm == null) return; if (clock != null) clock.SetGameFlow(!clock.GameFlow); else Atm.timeFlows = !Atm.timeFlows; })

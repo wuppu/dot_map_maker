@@ -32,6 +32,7 @@ Shader "DotMap/Atmosphere"
             float4 _DM_Clouds;   // shift x, shift y (px), shadow level (1: thin and thick, 2: thick only, 3: none), reflections (0/1)
             float4 _DM_Grade;    // desaturate, time tint amount, darken amount, mist strength
             float4 _DM_TintCol, _DM_DarkCol, _DM_MistCol;
+            float4 _DM_ShadowTint;   // translucent shadows (DotMapAtmosphere.translucentShadows): the film's colour, alpha its strength (0: the made colours)
             float4 _DM_Light;    // light strength, sun (how strong daylight shadows show, 0..1 in quarters), rain strength, time (s)
             float4 _DM_Snow;     // snow strength, night (1: the cold cast is darker)
             float _DM_On;
@@ -239,7 +240,14 @@ Shader "DotMap/Atmosphere"
                 // house's pool (a slow noise of about 11 px drifting with time)
                 float wf = 1;
                 if (_DM_Smooth > 0.5 && v > 0 && bm.g < 0.5) { wf = 1 - 0.2 * vnoise(float2(mx, my) * 0.09 + float2(_DM_Light.w * 1.7, _DM_Light.w * 1.1)); v *= wf; }
-                float3 c = v > 0 ? bare : lerp(bare, day.rgb, _DM_Light.y);   // daylight shadows only where the sun is the light, fainter as it grows dark
+                // translucent shadows: where the made ground has a daylight shadow, a dark film over the ground without it
+                float3 shaded = day.rgb;
+                if (_DM_ShadowTint.a > 0 && _Ground > 0.5)
+                {
+                    float3 dd = abs(day.rgb - bare);
+                    if (max(dd.r, max(dd.g, dd.b)) > 0.002) shaded = lerp(bare, _DM_ShadowTint.rgb, _DM_ShadowTint.a);
+                }
+                float3 c = v > 0 ? bare : lerp(bare, shaded, _DM_Light.y);   // daylight shadows only where the sun is the light, fainter as it grows dark
 
                 // settled snow (SnowCover in DotMapMaker.cs is the same rule): a pixel turns white once the cover passes
                 // its own threshold. Tops of objects (nothing of the sprite right above) go first, then the ground in

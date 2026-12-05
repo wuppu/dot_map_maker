@@ -1332,7 +1332,7 @@ public static class DotMapMaker
         px = new int[W * H]; kind = new byte[W * H]; wdist = new float[W * H];
         // the object masks are first used after Downsample, which makes them at native size: none at core size (a 4x
         // map saved 150 MB here)
-        stamped = new bool[0]; sunShadow = new bool[0]; treeMask = new bool[0]; owner = new int[0];
+        stamped = new bool[0]; sunShadow = new bool[0]; treeMask = new bool[0]; owner = new int[0]; ringMask = new bool[0];
         sunless = null; lightI = null; master = null; curOwner = 0; curObj = 0; objId = new int[0]; roadEdge = new bool[0]; bridgePx = new bool[0]; roadPut = false; bridgeRefl.Clear(); objInfos.Clear(); clumpBack = new double[1]; Variant = 0;
         lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear(); waterMemo = null;
         manorX = 85; manorY = 84;
@@ -1352,7 +1352,7 @@ public static class DotMapMaker
     {
         LastCompose = null;   // (a host takes it before this)
         px = new int[0]; kind = new byte[0]; wdist = new float[0]; stamped = new bool[0]; sunShadow = new bool[0]; treeMask = new bool[0];
-        owner = new int[0]; objId = new int[0]; roadEdge = new bool[0]; bridgePx = new bool[0]; sunless = null; lightI = null; master = null;
+        owner = new int[0]; objId = new int[0]; roadEdge = new bool[0]; bridgePx = new bool[0]; ringMask = new bool[0]; sunless = null; lightI = null; master = null;
         objInfos.Clear(); bridgeRefl.Clear(); lakes.Clear(); river.Clear(); river2.Clear(); paths.Clear(); bridges.Clear(); genB.Clear();
         rgWater = null; rgBlock = null; rgGoal = null; rgDist = null; rgBridges = null; rgCost = null; rgPrev = null; rgPrevBr = null; rgDone = null; waterMemo = null;
         packColors.Clear(); bRects.Clear(); spriteCols.Clear(); spriteColOrder.Clear(); bldCols.Clear(); darkCache.Clear();
@@ -2557,9 +2557,11 @@ public static class DotMapMaker
     // The day map with every daylight drop shadow lifted: each shadowed ground pixel takes the colour of the nearest
     // unshadowed ground of the same kind. Used wherever the sun isn't the light: night, rain, and any pixel lit by a
     // window (a lamp can't leave the sun's shadow on the spot it lights).
+    // the outline rings (OutlineClusters): not ground, so a shadow pixel beside one never takes its colour at night
+    static bool[] ringMask = new bool[0];
     static int[] SunlessGround()
     {
-        var o = (int[])px.Clone();
+        var o = (int[])px.Clone(); var ring = ringMask.Length == W * H ? ringMask : new bool[W * H];
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
         {
             int j = y * W + x; if (!sunShadow[j] || stamped[j]) continue;
@@ -2569,7 +2571,7 @@ public static class DotMapMaker
                 {
                     if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != r) continue;
                     int nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-                    int n = ny * W + nx; if (sunShadow[n] || stamped[n] || kind[n] != kind[j]) continue;
+                    int n = ny * W + nx; if (sunShadow[n] || stamped[n] || ring[n] || kind[n] != kind[j]) continue;   // (a ring is the object's dark outline, not ground: taking it drew the shadow again in outline colour at night)
                     o[j] = px[n]; found = true; break;
                 }
         }
@@ -3445,7 +3447,7 @@ public static class DotMapMaker
             }
             area.Add(a); hasBld.Add(bld);
         }
-        var src = (int[])px.Clone();
+        var src = (int[])px.Clone(); ringMask = new bool[W * H];
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
         {
             int i = y * W + x; if (stamped[i]) continue;
@@ -3460,7 +3462,7 @@ public static class DotMapMaker
                 // at 42% is about as bright as a path and vanished into it (houses looked unlined)
                 int ring = Mul(src[n], 0.42), under = Mul(src[i], 0.55);
                 if (R(ring) * 30 + G(ring) * 59 + B(ring) * 11 > R(under) * 30 + G(under) * 59 + B(under) * 11) ring = under;
-                px[i] = Nearest(ring); objId[i] = objId[n]; sunShadow[i] = false; if (objId[n] == 0 && roadEdge[n]) roadEdge[i] = true; break;   // the ring belongs to the object (or bridge) it outlines; no longer shaded ground (SunlessGround would lift it away at night)
+                px[i] = Nearest(ring); objId[i] = objId[n]; sunShadow[i] = false; ringMask[i] = true; if (objId[n] == 0 && roadEdge[n]) roadEdge[i] = true; break;   // the ring belongs to the object (or bridge) it outlines; no longer shaded ground (SunlessGround would lift it away at night)
             }
         }
     }

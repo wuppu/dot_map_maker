@@ -5,9 +5,10 @@ using UnityEngine;
 // The clock-and-weather face of the viewer: a big pixel clock at the top middle of the screen over the living map,
 // drawn from the letter and digit sprites in Assets/Resources/Clock (alpha1..26 = A..Z, alpha27..34 = ? ! = + - ( ) /,
 // alpha35..44 = 1..9,0, alpha45 = colon, day1..7 = MON..SUN, am_pm1/2 = AM/PM).
-//   HH:MM  (big)  am             the time; AM/PM small beside it (no seconds, user choice)
+//   HH:MM  (big)  am             the time; AM/PM beside it, as big as the row below (no seconds, user choice);
+//                                with hours24 00-23 and no AM/PM
 //   SUN NOV 29                   weekday and date
-//   SUNNY 12C                    the weather and, for the real weather, the temperature
+//   SUNNY 12°C                   the weather and, for the real weather, the temperature
 //   TIME REAL  WEATHER GAME      where each comes from (small)
 // Time and weather each come from the real world or from the game, chosen apart: C switches the time (a click on the
 // clock too), V the weather. Real time is the computer's clock; real weather is DotMapRealWeather (GPS or IP, Open-Meteo).
@@ -29,6 +30,7 @@ public class DotMapClock : MonoBehaviour
     [Tooltip("숫자가 바뀔 때 굴러 넘어가는 시간 (초). 0이면 바로 바뀌어요")] [Range(0, 1)] public float rollSeconds = 0.2f;
     [Tooltip("화면 위에서 시계까지의 거리 (화면 높이의 비율)")] [Range(0f, 0.4f)] public float topMargin = 0.05f;
     public bool show = true;
+    [Tooltip("24시간제 (끄면 12시간제: 1~12시와 AM/PM)")] public bool hours24 = false;   // settings TIME > HOURS (user choice)
     /// <summary>0..1: how much of the face shows (DotMapAppUI fades it out and in, in place).</summary>
     [System.NonSerialized] public float alpha = 1f;
 
@@ -310,25 +312,28 @@ public class DotMapClock : MonoBehaviour
         Face.Clear(); cur = Color.white; curClip = -1;
         Reading(out int hour, out int minute, out int second, out DateTime date);
         bool pm = hour >= 12; int h12 = hour % 12; if (h12 == 0) h12 = 12;
+        int shownHour = hours24 ? hour : h12;   // 24H: 00-23 and no AM/PM
         int weekday = ((int)date.DayOfWeek + 6) % 7;   // Monday = 0
         string weather = weatherSource == Source.Real ? (real != null ? real.Word : "") : (atm != null ? GameWeatherWord(atm.weather) : "");
         string temp = weatherSource == Source.Real && real != null && real.HasTemperature && weather.Length > 0 ? real.Temperature.ToString() : "";   // the unit is drawn apart, small and raised
         string tags = "TIME " + (timeSource == Source.Real ? "REAL" : "GAME") + "  WEATHER " + (weatherSource == Source.Real ? "REAL" : "GAME");
 
         // The safe area (no notch, no rounded corners; in GUI coordinates, top-left origin) and the scales: s for the small
-        // rows, B (twice s) for the big time, hs (half s) for AM/PM and the source tags. s grows with the screen but the
+        // rows, AM/PM and the temperature, B (twice s) for the big time. s grows with the screen but the
         // face (about 120 sprite pixels wide) always fits the safe width: big on a phone held upright like a lock screen,
         // smaller on a phone on its side and on PC.
         var safe = Screen.safeArea;
         float safeTop = Screen.height - (safe.y + safe.height), safeLeft = safe.x;
-        int s = Mathf.Max(2, Mathf.Min(Screen.height / 270, Mathf.FloorToInt(safe.width * 0.92f / 120f))), B = s * 2, hs = Mathf.Max(1, s / 2);
+        float fill = Screen.height > Screen.width ? 0.8f : 0.92f;   // an upright screen: a little smaller (user choice), not the whole width
+        int s = Mathf.Max(2, Mathf.Min(Screen.height / 270, Mathf.FloorToInt(safe.width * fill / 120f))), B = s * 2;
         const int gap = 1, pad = 6;
-        var ampm = T(pm ? "am_pm2" : "am_pm1");
+        var ampm = hours24 ? null : T(pm ? "am_pm2" : "am_pm1");
         int bigW = (8 * 5 + gap * 4) * B;                                            // H H : M M
-        int sideW = ampm != null ? ampm.width * hs : 0;   // am (no seconds, user choice)
-        int row1 = bigW + 3 * s + sideW;
+        int sideW = ampm != null ? ampm.width * s : 0;   // am, as big as the date row's letters (user choice; no seconds)
+        int row1 = bigW + (ampm != null ? 3 * s + sideW : 0);
         int row2 = (26 + 5 + 26 + 5 + 17) * s;                                        // SUN NOV 29
-        int unitW = (2 + 1 + 8) * hs;                                                  // ".C": a 2x2 dot and a half-size C, raised
+        var degree = DegreeTexture();
+        int unitW = (degree.width + 1 + 8) * s;                                        // "°C" as usually written (user choice): a small raised ring, then C
         int row3 = TextW(weather, s) + (temp.Length > 0 ? (weather.Length > 0 ? 7 * s : 0) + TextW(temp, s) + 1 * s + unitW : 0);
         int ts = Mathf.Max(1, s / 3);                                                   // the source tags: a third of s, like a footnote
         int row4 = TextW(tags, ts);
@@ -344,13 +349,13 @@ public class DotMapClock : MonoBehaviour
 
         // 1: HH:MM big, AM/PM beside it
         float x = Mathf.Round(cx - row1 / 2f);
-        x += Roll(slots[0], h12 / 10, Digit, x, y, B) + gap * B;
-        x += Roll(slots[1], h12 % 10, Digit, x, y, B) + gap * B;
+        x += Roll(slots[0], shownHour / 10, Digit, x, y, B) + gap * B;
+        x += Roll(slots[1], shownHour % 10, Digit, x, y, B) + gap * B;
         var colon = Letter(':'); if (colon != null) Add(colon, new Rect(x, y, colon.width * B, colon.height * B));
         x += 8 * B + gap * B;
         x += Roll(slots[2], minute / 10, Digit, x, y, B) + gap * B;
         x += Roll(slots[3], minute % 10, Digit, x, y, B) + 3 * s;
-        if (ampm != null) Roll(slots[6], pm ? 1 : 0, v => T(v == 1 ? "am_pm2" : "am_pm1"), x, y + 10 * B - ampm.height * hs, hs);   // on the digits' baseline
+        if (ampm != null) Roll(slots[6], pm ? 1 : 0, v => T(v == 1 ? "am_pm2" : "am_pm1"), x, y + 10 * B - ampm.height * s, s);   // on the digits' baseline
         y += 10 * B + 5 * s;
 
         // 2: SUN NOV 29
@@ -370,8 +375,8 @@ public class DotMapClock : MonoBehaviour
             if (temp.Length > 0)
             {
                 FaceText(temp, x, y, s); x += TextW(temp, s) + 1 * s;
-                Add(Texture2D.whiteTexture, new Rect(x, y, 2 * hs, 2 * hs)); x += 3 * hs;   // the degree dot, at the top
-                var cel = Letter('C'); if (cel != null) Add(cel, new Rect(x, y, cel.width * hs, cel.height * hs));
+                Add(degree, new Rect(x, y, degree.width * s, degree.height * s)); x += (degree.width + 1) * s;   // the ring, at the top of the line
+                var cel = Letter('C'); if (cel != null) Add(cel, new Rect(x, y, cel.width * s, cel.height * s));
             }
             y += 10 * s;
         }
@@ -393,7 +398,24 @@ public class DotMapClock : MonoBehaviour
         Face.Show(transform, on, alpha);
     }
     void OnDisable() { if (face != null) face.Hide(); }
-    void OnDestroy() { if (face != null) face.Destroy(); }
+    void OnDestroy()
+    {
+        if (face != null) face.Destroy();
+        if (degreeTex != null) { if (Application.isPlaying) Destroy(degreeTex); else DestroyImmediate(degreeTex); }
+    }
+
+    // the degree sign: a 4x4 ring of pixels (the letters have none), made once
+    Texture2D degreeTex;
+    Texture2D DegreeTexture()
+    {
+        if (degreeTex != null) return degreeTex;
+        string[] rows = { ".XX.", "X..X", "X..X", ".XX." };
+        degreeTex = new Texture2D(4, 4, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave, name = "DotMap degree" };
+        var px = new Color32[16];
+        for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) px[(3 - y) * 4 + x] = rows[y][x] == 'X' ? new Color32(255, 255, 255, 255) : new Color32(0, 0, 0, 0);
+        degreeTex.SetPixels32(px); degreeTex.Apply(false);
+        return degreeTex;
+    }
 
     static int TextW(string text, int scale) { return text.Length == 0 ? 0 : (text.Length * (8 + 1) - 1) * scale; }
     // the same pixel letters for other screens (DotMapAppUI's windows): A..Z, 0..9, ? ! = + - ( ) / : and spaces
