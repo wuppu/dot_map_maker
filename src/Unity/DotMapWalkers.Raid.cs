@@ -317,6 +317,7 @@ public partial class DotMapWalkers
     // ---- each tick (game-paced dt) ----
     void RaidTick(float dt)
     {
+        HomeQTick(dt);
         if (bands.Count == 0) { BuryMonsters(); return; }
         float hours = dt * HoursPerSecond() / Mathf.Max(0.01f, Pace());
         bandsTick.Clear(); bandsTick.AddRange(bands); fightTargets.Clear(); foreach (var b in bandsTick) BandTick(b, dt, hours);
@@ -848,6 +849,35 @@ public partial class DotMapWalkers
         deadMonsters.Clear();
     }
 
+    // the fighters of a fight that is over set off home a few a tick, at a run (user choice: after the castle's last stand a
+    // hundred walked home 40 min in the small hours), over land where the road way is much longer (round a lake or the
+    // ruins); all in one tick took 75-85 ms on a 2x map with 135-170 out (the routes)
+    readonly List<Walker> homeQ = new List<Walker>(); float homeQReach; readonly List<Vector2> homeQPath = new List<Vector2>();
+    void HomeQTick(float dt)
+    {
+        if (homeQ.Count == 0) { homeQReach = 0; return; }
+        int n = 0, fields = 0, i = 0, most = Mathf.Clamp(Mathf.CeilToInt(12f * dt / 0.2f), 12, 40);   // (a fast clock: more a tick, or the last stood a quarter of an hour)
+        for (; i < homeQ.Count && n < most; i++)
+        {
+            var w = homeQ[i];
+            if (w.fighting || w.state != State.Standing || w.go == null || !w.go.activeSelf || !walkers.Contains(w)) continue;   // (it moved on meanwhile, or died)
+            n++;
+            var door = doors[w.home]; var from = w.pos;
+            Walk(w, Goal.Home, door); w.hurrying = true;
+            float road = 0; for (int k = 1; k < w.route.Count; k++) road += Vector2.Distance(w.route[k - 1], w.route[k]);
+            if (w.state == State.Walking && road > 1.5f * Vector2.Distance(from, door) + 30f)
+            {
+                if ((!hfOk || (hfTo - door).sqrMagnitude > 0.01f) && fields < 1) { HomeField(door, Mathf.Min(homeQReach, 250f)); fields++; }   // (one new field a tick)
+                if (hfOk && (hfTo - door).sqrMagnitude <= 0.01f && FieldPath(from, homeQPath, out float land) && land < road * 0.8f)
+                {
+                    w.route.Clear(); w.bridge.Clear(); w.route.Add(from);
+                    foreach (var q in homeQPath) Add(w, q, 0);
+                    Begin(w);
+                }
+            }
+        }
+        homeQ.RemoveRange(0, i);
+    }
     // the night is over, or one side is gone: the band goes home, each the way it came; the people come out of hiding
     void EndBand(Band b)
     {
@@ -856,32 +886,16 @@ public partial class DotMapWalkers
         if (!otherThere && b.target != null)
         {
             int vn = VillageNumberOf(b.target);
-            int fields = 0; var fieldPath = new List<Vector2>(); hfOk = false;
-            float reach = 0; foreach (var w in walkers) if (w.fighting && w.go.activeSelf) reach = Mathf.Max(reach, Vector2.Distance(w.pos, doors[w.home]));
+            hfOk = false;   // (the land field afresh: the dangers have changed)
+            foreach (var w in walkers) if (w.fighting && w.go.activeSelf) homeQReach = Mathf.Max(homeQReach, Vector2.Distance(w.pos, doors[w.home]));
             foreach (var w in walkers)
             {
                 if (!LivesIn(w, b.target) && !w.fighting) continue;
                 if (w.fighting)   // (the fight over: home first; one that never came out stays in)
                 {
-                    w.fighting = false; w.timer = 0;
+                    w.fighting = false; w.timer = 0; w.onBreak = false; w.sitting = false; if (IsWorker(w.pattern) && !w.wasNight) w.doneToday = true;   // (the fight ends a late worker's day: one on a break went home from it and out to work again; once its own night has come the day is over anyway, and the flag would keep it home tomorrow)
                     if (!w.go.activeSelf) { w.outIn = 0; GoIn(w, Random.Range(10f, 30f)); }
-                    else
-                    {
-                        w.outIn = 0; w.state = State.Standing; var door = doors[w.home]; var from = w.pos;
-                        Walk(w, Goal.Home, door); w.hurrying = true;   // (at a run, user choice: after the castle's last stand a hundred walked home 40 min in the small hours)
-                        // a road way much longer than the way over land (round a lake or the ruins): over land, if it is shorter
-                        float road = 0; for (int k = 1; k < w.route.Count; k++) road += Vector2.Distance(w.route[k - 1], w.route[k]);
-                        if (w.state == State.Walking && road > 1.5f * Vector2.Distance(from, door) + 30f)
-                        {
-                            if ((!hfOk || (hfTo - door).sqrMagnitude > 0.01f) && fields < 3) { HomeField(door, Mathf.Min(reach, 250f)); fields++; }
-                            if (hfOk && (hfTo - door).sqrMagnitude <= 0.01f && FieldPath(from, fieldPath, out float land) && land < road * 0.8f)
-                            {
-                                w.route.Clear(); w.bridge.Clear(); w.route.Add(from);
-                                foreach (var q in fieldPath) Add(w, q, 0);
-                                Begin(w);
-                            }
-                        }
-                    }
+                    else { w.outIn = 0; w.state = State.Standing; w.timer = 20f; w.hurrying = true; Place(w, w.pos, false, 0); homeQ.Add(w); }   // (home a few a tick: HomeQTick)
                 }
                 w.hiding = false; w.evacTo = -1;   // (one not yet gone for the shelter stays home: it is over)
             }
@@ -1217,7 +1231,7 @@ public partial class DotMapWalkers
         foreach (var d in damages) { if (d.stain != null) Destroy(d.stain); if (d.fire != null) Destroy(d.fire); }
         damages.Clear();
         foreach (var f in flashes) if (f.g != null) Destroy(f.g);
-        flashes.Clear(); bands.Clear(); pending.Clear(); fellTonight = false;
+        flashes.Clear(); bands.Clear(); pending.Clear(); fellTonight = false; homeQ.Clear(); homeQReach = 0;
     }
     static void Destroy(GameObject g) { if (g == null) return; if (Application.isPlaying) Object.Destroy(g); else Object.DestroyImmediate(g); }
 
