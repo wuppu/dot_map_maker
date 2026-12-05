@@ -44,7 +44,7 @@ public class DotMapAtmosphere : MonoBehaviour
     static readonly W[] Presets =
     {
         new W { desat = 0f,    dark = 0f,    light = 0f,    shadowLevel = 2, reflect = 1, mist = 0, rain = 0 },   // sunny: thick clouds cast shadows
-        new W { desat = 0.3f,  dark = 0.12f, light = 0.15f, shadowLevel = 1, reflect = 1, mist = 0, rain = 0 },   // cloudy: thin ones too
+        new W { desat = 0.3f,  dark = 0.2f,  light = 0.15f, shadowLevel = 1, reflect = 1, mist = 0, rain = 0 },   // cloudy: thin ones too
         new W { desat = 0.4f,  dark = 0.3f,  light = 0.45f, shadowLevel = 3, reflect = 0, mist = 0, rain = 1 },   // rain: diffuse light
         new W { desat = 0.35f, dark = 0.08f, light = 0.25f, shadowLevel = 3, reflect = 1, mist = 1, rain = 0 },   // mist
         new W { desat = 0.3f,  dark = 0.06f, light = 0.3f,  shadowLevel = 3, reflect = 0, mist = 0, rain = 0, snow = 1 },   // snow: overcast, a cold pale cast, flakes
@@ -56,14 +56,14 @@ public class DotMapAtmosphere : MonoBehaviour
     static Color Hex(string s) { ColorUtility.TryParseHtmlString(s, out var c); return c; }
     static readonly T[] Stops =
     {
-        new T { h = 0,  tint = Hex("#0d1222"), amt = 0,    darkCol = Hex("#0d1222"), dark = 0.62f, light = 1f,    lamps = 1 },
-        new T { h = 4.5f, tint = Hex("#0d1222"), amt = 0,  darkCol = Hex("#0d1222"), dark = 0.62f, light = 1f,    lamps = 1 },
+        new T { h = 0,  tint = Hex("#0d1222"), amt = 0,    darkCol = Hex("#0d1222"), dark = 0.74f, light = 1f,    lamps = 1 },
+        new T { h = 4.5f, tint = Hex("#0d1222"), amt = 0,  darkCol = Hex("#0d1222"), dark = 0.74f, light = 1f,    lamps = 1 },
         new T { h = 7,  tint = Hex("#ffd2a0"), amt = 0.1f, darkCol = Hex("#1e2836"), dark = 0f,    light = 0f,    lamps = 1 },   // morning
         new T { h = 10, tint = Hex("#ffffff"), amt = 0,    darkCol = Hex("#1e2836"), dark = 0f,    light = 0f,    lamps = 0 },   // day
         new T { h = 16, tint = Hex("#ffffff"), amt = 0,    darkCol = Hex("#1e2836"), dark = 0f,    light = 0f,    lamps = 0 },
         new T { h = 18.5f, tint = Hex("#ff8048"), amt = 0.2f, darkCol = Hex("#1e2836"), dark = 0.18f, light = 0.55f, lamps = 1 },   // dusk
-        new T { h = 21, tint = Hex("#0d1222"), amt = 0,    darkCol = Hex("#0d1222"), dark = 0.62f, light = 1f,    lamps = 1 },   // night
-        new T { h = 24, tint = Hex("#0d1222"), amt = 0,    darkCol = Hex("#0d1222"), dark = 0.62f, light = 1f,    lamps = 1 },
+        new T { h = 21, tint = Hex("#0d1222"), amt = 0,    darkCol = Hex("#0d1222"), dark = 0.74f, light = 1f,    lamps = 1 },   // night
+        new T { h = 24, tint = Hex("#0d1222"), amt = 0,    darkCol = Hex("#0d1222"), dark = 0.74f, light = 1f,    lamps = 1 },
     };
 
     static T Sample(float h)
@@ -136,7 +136,7 @@ public class DotMapAtmosphere : MonoBehaviour
     void OnValidate() { if (!Application.isPlaying) curSet = false; }   // in Play, an Inspector change blends like any other
     void OnDisable() { Shader.SetGlobalFloat("_DM_On", 0); }
 
-    // how strong the daylight drop shadows show at a darkness (time + weather): full in bright daylight, 0.75 cloudy,
+    // how strong the daylight drop shadows show at a darkness (time + weather): full in bright daylight, 0.5 cloudy,
     // 0.5 at a clear dusk, gone before night; four steps. The same as DotMapMaker.SunShadowShare (the condition shots)
     public static float ShadowShare(float dark)
     {
@@ -148,7 +148,7 @@ public class DotMapAtmosphere : MonoBehaviour
         float h = steppedTime ? Mathf.Floor(SunHour * 4f) / 4f : SunHour;
         var t = Sample(h);
         bool night = t.dark > 0.4f;
-        float dark = Mathf.Min(0.8f, t.dark + cur.dark);
+        float dark = Mathf.Min(0.88f, t.dark + cur.dark);
         float lamps = Mathf.Max(t.lamps, Mathf.Max(cur.rain, cur.snow));    // rain and snow turn the lamps on even at noon
         float light = Mathf.Min(1f, t.light + cur.light) * lamps;
         LampLight = light;

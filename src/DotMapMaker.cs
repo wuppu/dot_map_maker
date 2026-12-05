@@ -2446,7 +2446,7 @@ public static class DotMapMaker
             double v = 0, amp = 0.5, n = 0; int per = 4;
             for (int o = 0; o < 4; o++) { v += TileNoise(x * per / (double)T, y * per / (double)T, per, 700 + o) * amp; n += amp; amp *= 0.5; per *= 2; }
             v /= n;
-            int lvl = v > 0.62 ? 255 : v > 0.54 ? 128 : 0;
+            int lvl = v > 0.58 ? 255 : v > 0.49 ? 128 : 0;
             int c = unchecked((int)0xFF000000) | (lvl << 16) | (lvl << 8) | lvl;
             tile[(y * 2) * T * 2 + x * 2] = c; tile[(y * 2) * T * 2 + x * 2 + 1] = c; tile[(y * 2 + 1) * T * 2 + x * 2] = c; tile[(y * 2 + 1) * T * 2 + x * 2 + 1] = c;
         }
@@ -2944,7 +2944,7 @@ public static class DotMapMaker
         // previews: the map darkened, then lit by the light map (surfaces keep their own texture, tinted warm)
         if (Previews) foreach (var mode in new[] { "rain", "night" })
         {
-            double dark = mode == "rain" ? 0.42 : 0.62; int tint = mode == "rain" ? C("#1e2836") : C("#0d1222"); double li = mode == "rain" ? 0.85 : 1.0;
+            double dark = mode == "rain" ? 0.42 : 0.74; int tint = mode == "rain" ? C("#1e2836") : C("#0d1222"); double li = mode == "rain" ? 0.85 : 1.0;
             var outPx = new int[W * H];
             for (int j = 0; j < W * H; j++)
             {
@@ -3049,23 +3049,23 @@ public static class DotMapMaker
         {
             double v = 0, amp = 0.5, n = 0; int per = 4;
             for (int o = 0; o < 4; o++) { v += TileNoise(x * per / (double)T, y * per / (double)T, per, 700 + o) * amp; n += amp; amp *= 0.5; per *= 2; }
-            v /= n; cl[y * T + x] = v > 0.62 ? 2 : v > 0.54 ? 1 : 0;
+            v /= n; cl[y * T + x] = v > 0.58 ? 2 : v > 0.49 ? 1 : 0;
         }
         if (sunless == null) sunless = SunlessGround();
         string[] times = { "morning", "day", "dusk", "night" }; string[] weathers = { "sunny", "cloudy", "rain", "mist", "snow" };
         // time: tint colour, tint amount, darkness, light strength
         int[] tTint = { C("#ffd2a0"), C("#ffffff"), C("#ff8048"), C("#0d1222") };
-        double[] tAmt = { 0.1, 0.0, 0.2, 0.0 }, tDark = { 0.0, 0.0, 0.18, 0.62 }, tLight = { 0.0, 0.0, 0.55, 1.0 };
+        double[] tAmt = { 0.1, 0.0, 0.2, 0.0 }, tDark = { 0.0, 0.0, 0.18, 0.74 }, tLight = { 0.0, 0.0, 0.55, 1.0 };
         int nw = weathers.Length, shotW = W, shotH = H; var grid = new int[shotW * nw * shotH * 4];
         for (int ti = 0; ti < 4; ti++) for (int wi = 0; wi < nw; wi++)
         {
             string wth = weathers[wi]; var o = new int[W * H];
             double desat = wth == "cloudy" ? 0.3 : wth == "rain" ? 0.4 : wth == "mist" ? 0.35 : wth == "snow" ? 0.3 : 0;
-            double wDark = wth == "cloudy" ? 0.12 : wth == "rain" ? 0.3 : wth == "mist" ? 0.08 : wth == "snow" ? 0.06 : 0;
+            double wDark = wth == "cloudy" ? 0.2 : wth == "rain" ? 0.3 : wth == "mist" ? 0.08 : wth == "snow" ? 0.06 : 0;
             double light = Math.Min(1, tLight[ti] + (wth == "rain" ? 0.45 : wth == "mist" ? 0.25 : wth == "cloudy" ? 0.15 : wth == "snow" ? 0.3 : 0));
             if (ti == 1 && wth != "rain" && wth != "snow") light = 0; // no lights in clear-ish daytime
             double shadowCover = wth == "sunny" ? 1 : wth == "cloudy" ? 2 : 0; // which cloud levels cast shadows (rain/mist: diffuse, none)
-            double shadowShare = SunShadowShare(Math.Min(0.8, tDark[ti] + wDark));
+            double shadowShare = SunShadowShare(Math.Min(0.88, tDark[ti] + wDark));
             int ox = 37 * (ti * 4 + wi), oy = 19 * (ti * 4 + wi); // different cloud position per shot
             for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
             {
@@ -3081,7 +3081,7 @@ public static class DotMapMaker
                 if (water && lv > 0 && wth != "rain" && wth != "snow") c = Mix(c, C("#8a96a8"), lv == 2 ? 0.22 : 0.12);
                 if (desat > 0) { int l = (R(c) * 30 + G(c) * 59 + B(c) * 11) / 100; c = Mix(c, unchecked((int)0xFF000000) | (l << 16) | (l << 8) | l, desat); }
                 if (tAmt[ti] > 0) c = Mix(c, tTint[ti], tAmt[ti]);
-                double dark = Math.Min(0.8, tDark[ti] + wDark); if (dark > 0) c = Mix(c, ti == 3 ? tTint[3] : C("#1e2836"), dark);
+                double dark = Math.Min(0.88, tDark[ti] + wDark); if (dark > 0) c = Mix(c, ti == 3 ? tTint[3] : C("#1e2836"), dark);
                 if (wth == "mist") c = Mix(c, ti == 3 ? C("#2a3242") : C("#a3abb5"), MistAmount(x, y));
                 if (v > 0)
                 {
