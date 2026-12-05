@@ -203,7 +203,7 @@ public partial class DotMapWalkers
                 int nx = gx + LDX[k], ny = gy + LDY[k], ni = ny * gw + nx; if (lgWet[ni]) continue;
                 if (k >= 4 && (lgWet[gy * gw + nx] || lgWet[ny * gw + gx])) continue;   // (no cutting a corner of the water)
                 bool dry = true; var pb = LP(nx, ny);
-                if (wetMap != null) for (int q = 1; q < 8 && dry; q++) if (WetOnly(Vector2.Lerp(pa, pb, q / 8f))) dry = false;   // (nor a stream narrower than a cell)
+                if (wetMap != null && WetCrossed(pa, pb)) dry = false;   // (nor a stream narrower than a cell: every pixel between)
                 if (dry) bits |= (byte)(1 << k);
             }
             lgDir[i] = bits;
@@ -287,6 +287,7 @@ public partial class DotMapWalkers
         };
         System.Func<Vector2, Vector2, bool> Clear = (a, b) =>
         {
+            if (wetMap != null && WetCrossed(a, b)) return false;   // (every pixel it passes through: a sample a pixel cut the shore's corners)
             int m = Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(a, b)));
             for (int k = 1; k < m; k++) { var q = Vector2.Lerp(a, b, k / (float)m); if (Blocked(q) || (avoid.Count > 0 && InAvoid(q) && !InAvoid(a) && !InAvoid(b))) return false; }
             return true;
@@ -466,14 +467,14 @@ public partial class DotMapWalkers
         for (int k = 1; k <= n; k++) if (InCastleBlock(Vector2.Lerp(a, b, k / (float)n))) return true;
         return false;
     }
-    // a step that would go into the water turned aside (45, then 90 degrees either way) along the shore; none dry: stay
+    // a step that would go into the water (or cut a corner of it) turned aside (45, then 90 degrees either way) along the shore; none dry: stay
     Vector2 Around(Vector2 from, Vector2 dir, float len)
     {
         float[] turns = { 0.785f, -0.785f, 1.571f, -1.571f };
         foreach (float a in turns)
         {
             float c = Mathf.Cos(a), s = Mathf.Sin(a); var d = new Vector2(dir.x * c - dir.y * s, dir.x * s + dir.y * c);
-            var to = from + d * len; if (!wet(to)) return to;
+            var to = from + d * len; if (!wet(to) && !WetCrossed(from, to)) return to;
         }
         return from;
     }
@@ -492,10 +493,7 @@ public partial class DotMapWalkers
     // a straight line over land (water only: a monster may cross the castle's ground where it is allowed)
     bool DryLineM(Vector2 a, Vector2 b)
     {
-        if (wetMap == null) return true;
-        int n = Mathf.CeilToInt(Vector2.Distance(a, b));
-        for (int k = 1; k < n; k++) if (WetOnly(Vector2.Lerp(a, b, k / (float)n))) return false;
-        return true;
+        return !WetCrossed(a, b);   // (every pixel it passes through)
     }
     // toward a place in the village: straight where the line is dry, else round the water by a way over land (made once
     // per aim); false when there is no way, or it has not moved for 3 s (stuck): the caller gives up on that aim
@@ -532,7 +530,7 @@ public partial class DotMapWalkers
         var d = aim - m.pos; float l = d.magnitude;
         if (l < 0.01f) return;
         var to = l <= step ? aim : m.pos + d / l * step;
-        if (wetMap != null && WetOnly(to)) { to = Around(m.pos, d / l, Mathf.Min(step, l)); if (to == m.pos) return; }   // never into the water: round it if it can
+        if (wetMap != null && (WetOnly(to) || WetCrossed(m.pos, to))) { to = Around(m.pos, d / l, Mathf.Min(step, l)); if (to == m.pos) return; }   // never into the water: round it if it can
         if (OnCastleWall(to) && !OnCastleWall(m.pos)) { to = Around(m.pos, d / l, Mathf.Min(step, l)); if (to == m.pos || OnCastleWall(to)) return; }   // nor onto the castle's ground while it stands
         if (m.band != null && m.band.target != null && m.band.target.kind != DotMapVillage.Kind.Castle && !CastleFallen())
         { float dn = CastleGap(to); if (dn < 30f && dn < CastleGap(m.pos)) return; }   // never toward the castle (user choice: not near it unless it is the target)

@@ -258,12 +258,15 @@ public class DotMapLights : MonoBehaviour
         else extraMoved = true;
         dirty = true;
     }
+    readonly List<int> changedIdx = new List<int>(); readonly List<bool> changedWant = new List<bool>();
     void StepNight()
     {
         // a ruin (a village fallen to the monsters) gives no light at all, its inn, smithy, chapel and boathouse too (user
-        // choice): one goes dark per pass, as the houses do
+        // choice): all at once (one went dark a pass: a fallen village's twenty buildings took twenty passes, seconds lit)
         bool all = settleAll; settleAll = false;
-        foreach (var s in emitting) if (s.obj != null && s.obj.group == "ruin" && !dark.Contains(s.order)) { SetLit(s, false); if (!all) return; }
+        bool ruinOff = false;
+        foreach (var s in emitting) if (s.obj != null && s.obj.group == "ruin" && !dark.Contains(s.order)) { SetLit(s, false); ruinOff = true; }
+        if (ruinOff && !all) return;
         if (houses.Count == 0 || atmosphere == null) return;
         float h = atmosphere.SunHour;
         if (lastSunHour >= 0f && lastSunHour < 12f && h >= 12f && h < 18f) { night++; PickNight(); }   // a new day: tonight is drawn anew
@@ -276,12 +279,17 @@ public class DotMapLights : MonoBehaviour
         // up to `nightGroups` groups of houses per pass, each up to 8 houses within 48 px of one another, each group its
         // own local pass (one window of work covers a group; a group far from another costs no work in between). One group
         // a pass fell hours of game time behind on 2x maps when many people came and went (8 houses a second at most).
+        // Many at once (the sunset's lordly houses, a raid's fighters and refugees leaving, 45 houses on a 2x map): all in
+        // one pass (their box takes the full pass, on a worker thread or the GPU); group by group they lagged seconds behind.
+        changedIdx.Clear(); changedWant.Clear();
+        for (int n = 0, i = nightCursor; n < houses.Count; n++, i = (i + 1) % houses.Count) { bool want = WantsDark(houses[i], h); if (want != dark.Contains(houses[i].order)) { changedIdx.Add(i); changedWant.Add(want); } }
+        if (changedIdx.Count == 0) return;
+        if (changedIdx.Count > Mathf.Max(1, nightGroups) * 3) { for (int k = 0; k < changedIdx.Count; k++) SetLit(houses[changedIdx[k]], !changedWant[k]); return; }
         int ng = 0; var gb = new int[Mathf.Max(1, nightGroups) * 6];   // per group x0, y0, x1, y1, reach, count
-        for (int n = 0; n < houses.Count; n++)
+        for (int c = 0; c < changedIdx.Count; c++)
         {
-            var s = houses[nightCursor];
-            bool want = WantsDark(s, h);
-            if (want == dark.Contains(s.order)) { nightCursor = (nightCursor + 1) % houses.Count; continue; }
+            nightCursor = changedIdx[c]; var s = houses[nightCursor];
+            bool want = changedWant[c];
             if (!Box(s, out int bx, out int by)) { SetLit(s, !want); nightCursor = (nightCursor + 1) % houses.Count; continue; }   // (hidden: a full pass)
             int gi = -1;
             for (int k = 0; k < ng; k++)

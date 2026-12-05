@@ -168,12 +168,39 @@ public partial class DotMapWalkers : MonoBehaviour
         if (mx < 0 || my < 0 || mx >= mapW || my >= mapH) return true;
         return wetMap[my * mapW + mx];
     }
-    // a straight walk from a to b stays on land (checked every map pixel)
+    // a straight walk from a to b stays on land: every map pixel the line passes through between its two ends (a sample
+    // a pixel missed the corners it cut: people walked 1 px into the water on the shore), and off the castle's ground
     bool DryLine(Vector2 a, Vector2 b)
     {
-        int n = Mathf.CeilToInt(Vector2.Distance(a, b));
-        for (int k = 1; k < n; k++) if (wet(Vector2.Lerp(a, b, k / (float)n))) return false;
-        return true;
+        if (castleRects.Count > 0)
+        {
+            int n = Mathf.CeilToInt(Vector2.Distance(a, b) * 2f);
+            for (int k = 1; k < n; k++)
+            {
+                var p = Vector2.Lerp(a, b, k / (float)n);
+                foreach (var c in castleRects) if (p.x >= c.x && p.x <= c.z && p.y >= c.y && p.y <= c.w) return false;
+            }
+        }
+        return !WetCrossed(a, b);
+    }
+    // any water pixel (or off the map) the line a-b passes through, its two end pixels left out (grid traversal)
+    bool WetCrossed(Vector2 a, Vector2 b)
+    {
+        if (wetMap == null) return false;
+        float u0 = a.x + mapW / 2f, v0 = mapH / 2f - a.y, u1 = b.x + mapW / 2f, v1 = mapH / 2f - b.y;
+        int x = Mathf.FloorToInt(u0), y = Mathf.FloorToInt(v0), xe = Mathf.FloorToInt(u1), ye = Mathf.FloorToInt(v1);
+        float du = u1 - u0, dv = v1 - v0;
+        int sx = du > 0 ? 1 : -1, sy = dv > 0 ? 1 : -1;
+        float tdx = du != 0 ? Mathf.Abs(1f / du) : float.MaxValue, tdy = dv != 0 ? Mathf.Abs(1f / dv) : float.MaxValue;
+        float tx = du != 0 ? (du > 0 ? x + 1 - u0 : u0 - x) * tdx : float.MaxValue;
+        float ty = dv != 0 ? (dv > 0 ? y + 1 - v0 : v0 - y) * tdy : float.MaxValue;
+        for (int guard = Mathf.Abs(xe - x) + Mathf.Abs(ye - y); guard > 0; guard--)
+        {
+            if (tx < ty) { x += sx; tx += tdx; } else { y += sy; ty += tdy; }
+            if (x == xe && y == ye) return false;
+            if (x < 0 || y < 0 || x >= mapW || y >= mapH || wetMap[y * mapW + x]) return true;
+        }
+        return false;
     }
     // (wp: the water mask's pixels, null without one; runs on a worker thread: no Unity calls)
     void LinkPieces(Color32[] wp, int ww, int wh)
